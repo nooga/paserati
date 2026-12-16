@@ -1421,6 +1421,9 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 	}
 
 	// Set the computed type for the ObjectLiteral node itself
+	if c.jsSource {
+		objType.JSLiteral = true
+	}
 	node.SetComputedType(objType)
 	if checkerDebug {
 		debugPrintf("// [Checker ObjectLit] Computed type: %s\n", objType.String())
@@ -2047,6 +2050,9 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 								if checkerDebug {
 									debugPrintf("// [Checker MemberExpr] Found object prototype method '%s': %s\n", propertyName, methodType.String())
 								}
+							} else if obj.JSLiteral && !c.noImplicitAny {
+								// a JS object literal is open-ended (tsc's isJSLiteralType)
+								resultType = types.Any
 							} else {
 								// Property not found
 								c.reportPropertyNotFound(node.Property, node.Object, propertyName, obj.String())

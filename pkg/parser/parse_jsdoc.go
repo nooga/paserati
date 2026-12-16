@@ -432,7 +432,13 @@ func (p *Parser) applyJSDocToFunction(rng [2]int, params *[]*Parameter, ret *Exp
 				if rest {
 					break
 				}
-				ty := p.parseJSDocTypeIn(src, docPad(p.l.Input(), t.typOff), locals)
+				var ty Expression
+				if lit := jsdocNestedObjectType(tags, name, t.typ); lit != "" {
+					// `@param {Object} o` + `@param {string} o.x`: { x: string }
+					ty = p.parseJSDocTypeIn(lit, docPad(p.l.Input(), t.typOff), locals)
+				} else {
+					ty = p.parseJSDocTypeIn(src, docPad(p.l.Input(), t.typOff), locals)
+				}
 				if ty == nil && strings.TrimSpace(src) != "" {
 					// A type the parser cannot express (a `function(...)` type,
 					// a template parameter of an enclosing declaration) still
@@ -678,4 +684,73 @@ func (p *Parser) applyJSDocToObjectMember(start int, prop *ObjectProperty) {
 			p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &fn.TypeParameters)
 		}
 	}
+}
+
+// jsdocNestedObjectType builds the type literal of an `Object` (or
+// `Object[]`) @param whose properties are documented by `name.prop` (or
+// `name[].prop`) tags, like tsc's nested JSDoc type literals; "" when the tag
+// has no such properties.
+func jsdocNestedObjectType(tags []jsdocRawTag, name, typ string) string {
+	typ = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(typ), "="))
+	var prefix, suffix string
+	switch typ {
+	case "Object", "object":
+		prefix = name + "."
+	case "Object[]", "object[]", "Array.<Object>", "Array<Object>", "Array.<object>", "Array<object>":
+		prefix, suffix = name+"[].", "[]"
+	default:
+		return ""
+	}
+	var props []string
+	seen := map[string]bool{}
+	for _, t := range tags {
+		switch t.name {
+		case "param", "arg", "argument", "property", "prop":
+		default:
+			continue
+		}
+		rest := strings.TrimSpace(t.rest)
+		optional := false
+		if strings.HasPrefix(rest, "[") {
+			optional = true
+			rest = rest[1:]
+			if end := strings.IndexAny(rest, "=]"); end >= 0 {
+				rest = rest[:end]
+			}
+		}
+		if i := strings.IndexAny(rest, " \t"); i >= 0 {
+			rest = rest[:i]
+		}
+		if !strings.HasPrefix(rest, prefix) {
+			continue
+		}
+		prop := rest[len(prefix):]
+		if prop == "" || strings.ContainsAny(prop, ".[") || seen[prop] || !jsdocWord.MatchString(prop) || len(jsdocWord.FindString(prop)) != len(prop) {
+			continue
+		}
+		seen[prop] = true
+		ptyp := strings.TrimSpace(t.typ)
+		if strings.HasSuffix(ptyp, "=") {
+			optional = true
+		}
+		var pts string
+		if nested := jsdocNestedObjectType(tags, prefix+prop, ptyp); nested != "" {
+			pts = nested
+		} else {
+			conv, _, _ := jsdocTypeToTS(ptyp)
+			if strings.TrimSpace(conv) == "" {
+				conv = "any"
+			}
+			pts = conv
+		}
+		q := ""
+		if optional {
+			q = "?"
+		}
+		props = append(props, prop+q+": "+pts)
+	}
+	if len(props) == 0 {
+		return ""
+	}
+	return "{ " + strings.Join(props, "; ") + " }" + suffix
 }
