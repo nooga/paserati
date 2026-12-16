@@ -580,9 +580,10 @@ func (vm *VM) getPropertyWithReceiver(obj Value, propName string, receiver Value
 		if regexObj != nil {
 			// Handle lastIndex as own data property
 			if propName == "lastIndex" {
-				return NumberValue(float64(regexObj.GetLastIndex())), nil
+				return regexObj.LastIndexValue(), nil
 			}
-			// Check own properties (for overridden methods like custom exec)
+			// Check own properties (for overridden methods like custom exec),
+			// accessors first: their getter runs with this = receiver.
 			if regexObj.Properties != nil {
 				if g, _, _, _, ok := regexObj.Properties.GetOwnAccessor(propName); ok {
 					if g.Type() == TypeUndefined {
@@ -1631,7 +1632,10 @@ func (vm *VM) SetProperty(obj Value, propName string, value Value) error {
 		// Handle RegExp's lastIndex property specially
 		if propName == "lastIndex" {
 			regexObj := obj.AsRegExpObject()
-			regexObj.SetLastIndex(int(value.ToFloat()))
+			if !regexObj.LastIndexWritable() {
+				return vm.NewTypeError("Cannot assign to read only property 'lastIndex'")
+			}
+			regexObj.SetLastIndexValue(value)
 			return nil
 		}
 		// For other properties, store on the wrapper Properties object

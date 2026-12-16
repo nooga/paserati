@@ -2442,39 +2442,6 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 	return ctx.DefineGlobal("String", stringCtor)
 }
 
-// createMatchAllIterator creates an iterator for String.prototype.matchAll
-func createMatchAllIterator(vmInstance *vm.VM, regex *vm.RegExpObject, str string, allMatches [][]int) vm.Value {
-	// Create iterator object inheriting from %RegExpStringIteratorPrototype%
-	iterator := vm.NewObject(vmInstance.RegExpStringIteratorPrototype).AsPlainObject()
-
-	// Iterator state: current match index
-	currentMatchIndex := 0
-
-	// Add next() method to iterator
-	iterator.SetOwnNonEnumerable("next", vm.NewNativeFunction(0, false, "next", func(args []vm.Value) (vm.Value, error) {
-		// Create iterator result object {value, done}
-		result := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-		if currentMatchIndex >= len(allMatches) {
-			// Iterator is exhausted
-			result.SetOwn("value", vm.Undefined)
-			result.SetOwn("done", vm.BooleanValue(true))
-		} else {
-			// Each value is shaped like a RegExp.prototype.exec result:
-			// captures, index, input, groups (and indices under the d flag).
-			matchResult := buildRegExpExecResult(regex, str, allMatches[currentMatchIndex])
-
-			result.SetOwn("value", matchResult)
-			result.SetOwn("done", vm.BooleanValue(false))
-			currentMatchIndex++
-		}
-
-		return vm.NewValueFromPlainObject(result), nil
-	}))
-
-	return vm.NewValueFromPlainObject(iterator)
-}
-
 // createStringIterator creates an iterator object for string iteration
 func createStringIterator(vmInstance *vm.VM, str string) vm.Value {
 	// Create iterator object inheriting from StringIteratorPrototype
