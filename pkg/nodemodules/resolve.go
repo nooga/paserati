@@ -687,3 +687,31 @@ func isJSFile(rel string) bool {
 	}
 	return false
 }
+
+// ResolveUntyped resolves specifier to the JavaScript file it would load at
+// run time, for a module tsc finds no declarations for: such an import is
+// an untyped module (any, or TS7016 under noImplicitAny) rather than an
+// unresolved one. ok is false when no JavaScript file answers.
+func ResolveUntyped(specifier, fromDir string, opts Options) (path string, ok bool) {
+	opts.Mode = Runtime
+	if isRelative(specifier) {
+		base, err := filepath.Abs(filepath.Join(fromDir, filepath.FromSlash(specifier)))
+		if err != nil {
+			return "", false
+		}
+		if path, ok = tryFile(opts.fs, "", base, Runtime); !ok {
+			return "", false
+		}
+	} else if IsBareSpecifier(specifier) {
+		var err error
+		if path, err = Resolve(specifier, fromDir, opts); err != nil {
+			return "", false
+		}
+	} else {
+		return "", false
+	}
+	if !isJSFile(path) {
+		return "", false
+	}
+	return path, true
+}
