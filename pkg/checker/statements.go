@@ -1561,7 +1561,7 @@ func (c *Checker) checkForOfStatement(node *parser.ForOfStatement) {
 		if exprStmt, ok := node.Variable.(*parser.ExpressionStatement); ok {
 			if ident, ok := exprStmt.Expression.(*parser.Identifier); ok && ident.Value == "async" {
 				if exprStmt.Token.Type == lexer.ASYNC {
-					c.addError(ident, "The left-hand side of a 'for...of' statement may not be 'async'.")
+					c.addErrorWithCode(ident, "TS1106", "The left-hand side of a 'for...of' statement may not be 'async'.")
 				}
 			}
 		}
@@ -1573,8 +1573,17 @@ func (c *Checker) checkForOfStatement(node *parser.ForOfStatement) {
 	// for-await-of can only be used in async contexts
 	if node.IsAsync && !c.isInAsyncContext() {
 		debugPrintf("// [Checker ForOfStmt] IsAsync check: node.IsAsync=%v, c.inAsyncFunction=%v, c.inGeneratorFunction=%v\n", node.IsAsync, c.inAsyncFunction, c.inGeneratorFunction)
-		c.addError(node, "for-await-of can only be used in async functions or async generator functions")
+		c.addErrorWithCode(node, "TS1103", "'for await' loops are only allowed within async functions and at the top levels of modules.")
 		return
+	}
+	if node.IsAsync && c.functionNestingDepth == 0 && c.tscCompat {
+		// checkGrammarForInOrForOfStatement at the top level
+		if !c.isModule {
+			c.addErrorWithCode(node, "TS1431", "'for await' loops are only allowed at the top level of a file when that file is a module, but this file has no imports or exports. Consider adding an empty 'export {}' to make this file a module.")
+		}
+		if c.topLevelAwaitDisallowed {
+			c.addErrorWithCode(node, "TS1432", "Top-level 'for await' loops are only allowed when the 'module' option is set to 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', 'nodenext', or 'preserve', and the 'target' option is set to 'es2017' or higher.")
+		}
 	}
 
 	c.checkForOfSelfReference(node)
@@ -2047,6 +2056,8 @@ func (c *Checker) checkForInStatement(node *parser.ForInStatement) {
 							c.addErrorWithCode(ident, "TS2405", "The left-hand side of a 'for...in' statement must be of type 'string' or 'any'.")
 						}
 						ident.SetComputedType(elementType)
+					} else if c.tscCompat {
+						c.checkForInExpressionTarget(exprStmt.Expression, elementType)
 					}
 				}
 			}
@@ -2554,4 +2565,33 @@ func aliasNamesWrittenType(written parser.Expression, resolved types.Type) bool 
 		return ok
 	}
 	return false
+}
+
+// checkForInExpressionTarget is tsc's checkForInStatement for an initializer
+// that is an expression other than a name: a literal pattern is TS2491, a
+// target string keys cannot be assigned to TS2405, and anything that is not a
+// variable or property access TS2406.
+func (c *Checker) checkForInExpressionTarget(expr parser.Expression, keyType types.Type) {
+	switch expr.(type) {
+	case *parser.ArrayLiteral, *parser.ObjectLiteral, *parser.ArrayDestructuringAssignment, *parser.ObjectDestructuringAssignment:
+		c.addErrorWithCode(expr, "TS2491", "The left-hand side of a 'for...in' statement cannot be a destructuring pattern.")
+		return
+	}
+	c.visit(expr)
+	t := expr.GetComputedType()
+	_, isThis := expr.(*parser.ThisExpression)
+	if isThis && c.functionNestingDepth == 0 && c.getCurrentClassName() == "" {
+		// A top-level `this` is typeof globalThis.
+		c.addErrorWithCode(expr, "TS2405", "The left-hand side of a 'for...in' statement must be of type 'string' or 'any'.")
+		return
+	}
+	if t != nil && !c.rel.IsAssignable(keyType, t) {
+		c.addErrorWithCode(expr, "TS2405", "The left-hand side of a 'for...in' statement must be of type 'string' or 'any'.")
+		return
+	}
+	switch expr.(type) {
+	case *parser.Identifier, *parser.MemberExpression, *parser.IndexExpression:
+		return
+	}
+	c.addErrorWithCode(expr, "TS2406", "The left-hand side of a 'for...in' statement must be a variable or a property access.")
 }

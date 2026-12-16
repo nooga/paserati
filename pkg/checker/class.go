@@ -437,7 +437,7 @@ func (c *Checker) validateClassMemberConstraints(body *parser.ClassBody) {
 		}
 		if method.Kind == "constructor" {
 			if method.IsStatic {
-				c.addError(method.Key, "'static' modifier cannot appear on a constructor declaration.")
+				c.addErrorWithCode(method.Key, "TS1089", "'static' modifier cannot appear on a constructor declaration.")
 			}
 			if method.Value != nil {
 				if method.Value.TypeParameters != nil {

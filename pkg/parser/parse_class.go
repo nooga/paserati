@@ -751,6 +751,22 @@ func (p *Parser) parseClassBody() *ClassBody {
 				if p.peekTokenIs(lexer.SEMICOLON) || p.peekTokenIs(lexer.ASSIGN) ||
 					p.peekTokenIs(lexer.COLON) || p.peekTokenIs(lexer.QUESTION) ||
 					p.peekTokenIs(lexer.RBRACE) || p.peekTokenIs(lexer.EOF) {
+					if p.tscDiagnostics && p.curToken.Type == lexer.IDENT && !p.curToken.HasEscape && !p.peekTokenIs(lexer.ASSIGN) && !p.peekTokenIs(lexer.QUESTION) {
+						// tsc's parseConstructorName: the keyword always begins a
+						// constructor, whose '(' is then missing.
+						ctorTok := p.curToken
+						p.addErrorWithCode(p.peekToken, "TS1005", "'(' expected.")
+						var ret Expression
+						if p.peekTokenIs(lexer.COLON) {
+							p.nextToken()
+							p.nextToken()
+							ret = p.parseTypeExpression()
+						}
+						p.consumeSignatureEnd()
+						constructorSigs = append(constructorSigs, &ConstructorSignature{Token: ctorTok, Parameters: []*Parameter{},
+							ReturnTypeAnnotation: ret, IsStatic: isStatic, IsPublic: isPublic, IsPrivate: isPrivate, IsProtected: isProtected})
+						continue
+					}
 					p.addGrammarErrorWithCode(p.curToken, "TS18006", "Classes may not have a field named 'constructor'.")
 					// Skip past the problematic field
 					p.nextToken()
@@ -935,15 +951,18 @@ func (p *Parser) parseConstructor(isStatic, isPublic, isPrivate, isProtected boo
 	}
 
 	// This is a constructor implementation - continue parsing the body
-	if !p.expectPeek(lexer.LBRACE) {
+	missingBody := p.missingMemberBody()
+	if !missingBody && !p.expectPeek(lexer.LBRACE) {
 		return nil
 	}
 
-	p.tscCtorBody = true
-	body := p.parseFunctionBody(parameters, restParameter, bodyMethod)
-
-	// parseBlockStatement leaves us at '}', advance past it
-	p.nextToken()
+	body := &BlockStatement{Token: p.curToken}
+	if !missingBody {
+		p.tscCtorBody = true
+		body = p.parseFunctionBody(parameters, restParameter, bodyMethod)
+		// parseBlockStatement leaves us at '}', advance past it
+		p.nextToken()
+	}
 
 	// Create function literal for the implementation
 	functionLiteral := &FunctionLiteral{
@@ -1072,7 +1091,8 @@ func (p *Parser) parseMethod(isStatic, isPublic, isPrivate, isProtected, isAbstr
 	}
 
 	// This is a method implementation - continue parsing the body
-	if !p.expectPeek(lexer.LBRACE) {
+	missingBody := p.missingMemberBody()
+	if !missingBody && !p.expectPeek(lexer.LBRACE) {
 		return nil
 	}
 
@@ -1085,14 +1105,19 @@ func (p *Parser) parseMethod(isStatic, isPublic, isPrivate, isProtected, isAbstr
 		p.inNonAsyncFunction++
 	}
 
-	body := p.parseFunctionBody(parameters, restParameter, bodyMethod)
+	body := &BlockStatement{Token: p.curToken}
+	if !missingBody {
+		body = p.parseFunctionBody(parameters, restParameter, bodyMethod)
+	}
 
 	// Restore context
 	p.inAsyncFunction = savedAsyncContext
 	p.inNonAsyncFunction = savedNonAsyncContext
 
 	// parseBlockStatement leaves us at '}', advance past it
-	p.nextToken()
+	if !missingBody {
+		p.nextToken()
+	}
 
 	// Create function literal for the implementation
 	functionLiteral := &FunctionLiteral{
@@ -1736,7 +1761,8 @@ func (p *Parser) parseComputedMethod(bracketToken *lexer.Token, keyExpr Expressi
 	}
 
 	// This is a method implementation - continue parsing the body
-	if !p.expectPeek(lexer.LBRACE) {
+	missingBody := p.missingMemberBody()
+	if !missingBody && !p.expectPeek(lexer.LBRACE) {
 		return nil
 	}
 
@@ -1749,14 +1775,19 @@ func (p *Parser) parseComputedMethod(bracketToken *lexer.Token, keyExpr Expressi
 		p.inNonAsyncFunction++
 	}
 
-	body := p.parseFunctionBody(parameters, restParameter, bodyMethod)
+	body := &BlockStatement{Token: p.curToken}
+	if !missingBody {
+		body = p.parseFunctionBody(parameters, restParameter, bodyMethod)
+	}
 
 	// Restore context
 	p.inAsyncFunction = savedAsyncContext
 	p.inNonAsyncFunction = savedNonAsyncContext
 
 	// parseBlockStatement leaves us at '}', advance past it
-	p.nextToken()
+	if !missingBody {
+		p.nextToken()
+	}
 
 	// Create function literal for the implementation
 	functionLiteral := &FunctionLiteral{
@@ -1949,7 +1980,10 @@ func (p *Parser) parseGeneratorMethod(isStatic, isPublic, isPrivate, isProtected
 	var parameters []*Parameter
 	var restParameter *RestParameter
 	var err error
+	// Parameters are in the generator's [Yield] context.
+	p.inGenerator++
 	parameters, restParameter, err = p.parseFunctionParameters(false) // No parameter properties in generator methods
+	p.inGenerator--
 	if err != nil {
 		p.addError(p.curToken, fmt.Sprintf("failed to parse generator method parameters: %s", err.Error()))
 		return nil
@@ -2418,4 +2452,17 @@ func memberKeyToken(key Expression, fallback *lexer.Token) *lexer.Token {
 		return fallback
 	}
 	return fallback
+}
+
+// missingMemberBody handles a method or constructor whose body does not start
+// at the next token (tsc's parseFunctionBlockOrSemicolon with "'{' or ';'
+// expected."): the error is reported and the body is empty, the token left for
+// the class body to deal with (its own error there is deduplicated).
+func (p *Parser) missingMemberBody() bool {
+	if !p.tscDiagnostics || !p.canRecover() || p.peekTokenIs(lexer.LBRACE) {
+		return false
+	}
+	p.addErrorWithCode(p.peekToken, "TS1144", "'{' or ';' expected.")
+	p.nextToken()
+	return true
 }
