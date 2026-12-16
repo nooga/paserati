@@ -122,7 +122,7 @@ func (p *Parser) parseAmbientModule(nested bool) *NamespaceDeclaration {
 	if kwToken.Literal == "module" && !p.peekTokenIs(lexer.LBRACE) &&
 		(p.peekTokenIs(lexer.SEMICOLON) || p.peekTokenIs(lexer.EOF) || p.peekToken.Line > p.curToken.Line) {
 		// Shorthand ambient module: `declare module "foo";`
-		return &NamespaceDeclaration{Token: kwToken, Name: name, Body: &BlockStatement{Token: kwToken, Statements: []Statement{}, HoistedDeclarations: make(map[string]Expression)}, Declare: true, AmbientModule: true}
+		return &NamespaceDeclaration{Token: kwToken, Name: name, Body: &BlockStatement{Token: kwToken, Statements: []Statement{}, HoistedDeclarations: make(map[string]Expression)}, Declare: true, AmbientModule: true, Shorthand: true}
 	}
 	if !p.expectPeek(lexer.LBRACE) {
 		return nil

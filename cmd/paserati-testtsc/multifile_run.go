@@ -183,7 +183,14 @@ func runMultiJob(conformanceDir string, req workerReq, source string, resp *work
 
 	pas := driver.NewPaseratiWithInitializersAndBaseDir(tscInitializers(), disk("/.src"))
 	defer pas.Cleanup()
-	pas.AddResolver(nodemodules.NewResolver(nodemodules.Options{Mode: nodemodules.Types, ImporterFormat: nodeFormatResolution(opts), NoHashSlashImports: opts.moduleIs("node16", "node18"), AllowJS: allowJS}))
+	pas.AddResolver(nodemodules.NewResolver(nodemodules.Options{
+		Mode:               nodemodules.Types,
+		ImporterFormat:     nodeFormatResolution(opts),
+		NoHashSlashImports: opts.moduleIs("node16", "node18"),
+		AllowJS:            allowJS,
+		NoNodeCondition:    moduleResolutionKind(opts) == "bundler",
+		Conditions:         customConditions(opts),
+	}))
 	if strings.EqualFold(strings.TrimSpace(opts["moduleresolution"]), "classic") {
 		pas.AddResolver(&classicResolver{root: root, fs: modules.NewOSFileSystemResolver(root)})
 	}
@@ -247,6 +254,40 @@ func (o Options) moduleIs(kinds ...string) bool {
 		}
 	}
 	return false
+}
+
+// moduleResolutionKind is the --moduleResolution in effect, defaulted from
+// --module as tsc 6 does: classic for none/amd/umd/system, node16 or
+// nodenext for the node module kinds, bundler otherwise.
+func moduleResolutionKind(o Options) string {
+	res := strings.ToLower(strings.TrimSpace(o["moduleresolution"]))
+	switch res {
+	case "node", "node10":
+		return "node10"
+	case "":
+	default:
+		return res
+	}
+	switch strings.ToLower(strings.TrimSpace(o["module"])) {
+	case "none", "amd", "umd", "system":
+		return "classic"
+	case "nodenext":
+		return "nodenext"
+	case "node16", "node18", "node20":
+		return "node16"
+	}
+	return "bundler"
+}
+
+// customConditions is --customConditions, a comma-separated list.
+func customConditions(o Options) []string {
+	var out []string
+	for _, c := range strings.Split(o["customconditions"], ",") {
+		if c = strings.TrimSpace(c); c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // nodeFormatResolution reports whether imports resolve per importing file's

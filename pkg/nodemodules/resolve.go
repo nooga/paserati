@@ -50,6 +50,9 @@ type Options struct {
 	NoHashSlashImports bool
 	// AllowJS lets an exports or imports target resolve to a JavaScript file.
 	AllowJS bool
+	// NoNodeCondition leaves the "node" export condition out, as tsc's
+	// bundler resolution does.
+	NoNodeCondition bool
 
 	// fs, when set, caches directory listings across resolutions.
 	fs *fsCache
@@ -513,7 +516,7 @@ func (o Options) active(key string) bool {
 	case "default":
 		return true
 	case "node":
-		return true
+		return !o.NoNodeCondition
 	case "types":
 		return o.Mode == Types
 	case "require":

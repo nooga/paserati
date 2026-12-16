@@ -85,6 +85,10 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 			// module "m", merged with its other declarations.
 			ambientMod = c.sharedGlobals.ambientModuleFor(name)
 			nsType = ambientMod.ns
+			c.sharedGlobals.mu.Lock()
+			ambientMod.shorthand = node.Shorthand && (!ambientMod.declared || ambientMod.shorthand)
+			ambientMod.declared = true
+			c.sharedGlobals.mu.Unlock()
 		default:
 			nsType = types.NewNamespaceType(name)
 			nsType.Declare = true
