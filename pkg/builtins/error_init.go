@@ -361,41 +361,20 @@ func (e *AggregateErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// AggregateError constructor: AggregateError(errors, message?, options?)
 	ctor := vm.NewNativeFunction(1, true, "AggregateError", func(args []vm.Value) (vm.Value, error) {
-		// Get errors iterable (first argument)
-		var errorsArray vm.Value
-		if len(args) > 0 {
-			// Convert iterable to array using IterableToArray
-			errorsArg := args[0]
-			if errorsArg.Type() == vm.TypeArray {
-				errorsArray = errorsArg
-			} else {
-				// Try to convert iterable to array
-				arr, err := vmInstance.IterableToArray(errorsArg)
-				if err != nil {
-					// If not iterable, use empty array
-					errorsArray = vm.NewArray()
-				} else {
-					errorsArray = arr
-				}
-			}
-		} else {
-			errorsArray = vm.NewArray()
-		}
-
-		// Get message (second argument)
-		var message string
-		hasMessage := false
-		if len(args) > 1 && args[1].Type() != vm.TypeUndefined {
-			message = args[1].ToString()
-			hasMessage = true
-		}
-
-		// Create instance
+		// ES 20.5.7.1.1 AggregateError(errors, message, options), in spec
+		// order: message (ToString may throw), cause, then the errors list.
 		inst := vm.NewObject(vm.NewValueFromPlainObject(proto)).AsPlainObject()
 		inst.SetInternal("[[ErrorData]]", vm.Undefined)
 		// "name" lives only on the prototype (see Error constructor).
-		if hasMessage {
-			inst.SetOwnNonEnumerable("message", vm.NewString(message))
+		if len(args) > 1 && args[1].Type() != vm.TypeUndefined {
+			msgStr, msgErr := getStringValueWithVM(vmInstance, args[1])
+			if msgErr != nil {
+				if msgErr == ErrVMUnwinding {
+					return vm.Undefined, nil
+				}
+				return vm.Undefined, msgErr
+			}
+			inst.SetOwnNonEnumerable("message", vm.NewString(msgStr))
 		}
 		stackValue, stackErr := vmInstance.CaptureStackValue(vm.NewValueFromPlainObject(inst))
 		if stackErr != nil {
@@ -403,18 +382,34 @@ func (e *AggregateErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 		}
 		inst.SetOwnNonEnumerable("stack", stackValue)
 
-		// Set errors property (per ECMAScript spec, this is an own data property)
-		inst.SetOwn("errors", errorsArray)
-
-		// Handle options.cause if provided
-		if len(args) > 2 && args[2].IsObject() {
-			if args[2].Type() == vm.TypeObject {
-				optObj := args[2].AsPlainObject()
-				if cause, hasCause := optObj.Get("cause"); hasCause {
-					inst.SetOwnNonEnumerable("cause", cause)
-				}
+		// InstallErrorCause: options.cause, only when present.
+		if len(args) > 2 && args[2].IsObject() && args[2].Type() == vm.TypeObject {
+			optObj := args[2].AsPlainObject()
+			if cause, hasCause := optObj.Get("cause"); hasCause {
+				inst.SetOwnNonEnumerable("cause", cause)
 			}
 		}
+
+		// errorsList = IterableToList(errors); "errors" is a fresh array,
+		// installed as a non-enumerable own data property.
+		var errorsArg vm.Value = vm.Undefined
+		if len(args) > 0 {
+			errorsArg = args[0]
+		}
+		errorsArray, err := vmInstance.IterableToArray(errorsArg)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if errorsArg.Type() == vm.TypeArray {
+			// IterableToArray hands an array back as is; errors must be a copy.
+			src := errorsArg.AsArray()
+			elems := make([]vm.Value, src.Length())
+			for i := range elems {
+				elems[i] = src.Get(i)
+			}
+			errorsArray = vmInstance.NewArrayFromSlice(elems)
+		}
+		inst.SetOwnNonEnumerable("errors", errorsArray)
 
 		return vm.NewValueFromPlainObject(inst), nil
 	})

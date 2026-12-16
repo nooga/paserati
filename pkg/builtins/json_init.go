@@ -148,7 +148,7 @@ func (j *JSONInitializer) InitRuntime(ctx *RuntimeContext) error {
 							// Negative zero should be "0" not "-0"
 							item = "0"
 						} else {
-							item = strconv.FormatFloat(num, 'f', -1, 64)
+							item = vm.Number(num).ToString()
 						}
 					} else if elem.Type() == vm.TypeObject {
 						// Check if it's a String or Number wrapper object

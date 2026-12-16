@@ -455,7 +455,10 @@ func (r *RegExpObject) FindAllStringSubmatchIndex(s string, n int) [][]int {
 			groups := match.Groups()
 			runeIndices := make([]int, len(groups)*2)
 			for i, g := range groups {
-				if g.Length > 0 {
+				// A group took part in the match iff it recorded a capture;
+				// an empty capture (or an empty whole match, e.g. a bare
+				// lookbehind) still has a valid position.
+				if i == 0 || len(g.Captures) > 0 {
 					runeIndices[i*2] = g.Index
 					runeIndices[i*2+1] = g.Index + g.Length
 				} else {

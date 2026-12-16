@@ -274,6 +274,7 @@ func (g *GlobalsInitializer) InitRuntime(ctx *RuntimeContext) error {
 		return vm.NumberValue(float64(sign) * result), nil
 	})
 
+	ctx.SetIntrinsic("parseInt", parseIntFunc)
 	if err := ctx.DefineGlobal("parseInt", parseIntFunc); err != nil {
 		return err
 	}
@@ -384,6 +385,7 @@ func (g *GlobalsInitializer) InitRuntime(ctx *RuntimeContext) error {
 		return vm.NumberValue(math.NaN()), nil
 	})
 
+	ctx.SetIntrinsic("parseFloat", parseFloatFunc)
 	if err := ctx.DefineGlobal("parseFloat", parseFloatFunc); err != nil {
 		return err
 	}

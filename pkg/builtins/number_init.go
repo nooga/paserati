@@ -752,55 +752,66 @@ func (n *NumberInitializer) InitRuntime(ctx *RuntimeContext) error {
 		return vm.BooleanValue(!math.IsInf(f, 0) && !math.IsNaN(f) && math.Floor(f) == f && f >= -maxSafe && f <= maxSafe), nil
 	}))
 
-	numberConstructor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("parseFloat", vm.NewNativeFunction(1, false, "parseFloat", func(args []vm.Value) (vm.Value, error) {
-		if len(args) == 0 {
+	// Number.parseFloat and Number.parseInt are the same function objects as
+	// the global parseFloat and parseInt (ES 21.1.2.12-13). The fallbacks
+	// below only run when the globals initializer did not (unit-test contexts).
+	if fn, ok := ctx.Intrinsic("parseFloat"); ok {
+		numberConstructor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("parseFloat", fn)
+	} else {
+		numberConstructor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("parseFloat", vm.NewNativeFunction(1, false, "parseFloat", func(args []vm.Value) (vm.Value, error) {
+			if len(args) == 0 {
+				return vm.NaN, nil
+			}
+			str := args[0].ToString()
+			if val, err := strconv.ParseFloat(str, 64); err == nil {
+				return vm.NumberValue(val), nil
+			}
 			return vm.NaN, nil
-		}
-		str := args[0].ToString()
-		if val, err := strconv.ParseFloat(str, 64); err == nil {
-			return vm.NumberValue(val), nil
-		}
-		return vm.NaN, nil
-	}))
+		}))
+	}
 
-	numberConstructor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("parseInt", vm.NewNativeFunction(2, false, "parseInt", func(args []vm.Value) (vm.Value, error) {
-		if len(args) == 0 {
+	if fn, ok := ctx.Intrinsic("parseInt"); ok {
+		numberConstructor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("parseInt", fn)
+	} else {
+		numberConstructor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("parseInt", vm.NewNativeFunction(2, false, "parseInt", func(args []vm.Value) (vm.Value, error) {
+			if len(args) == 0 {
+				return vm.NaN, nil
+			}
+
+			str := args[0].ToString()
+			radix := 10
+			// Per spec (18.2.5 parseInt, which Number.parseInt is required to be
+			// the same function object as), radix goes through ToInt32 - which
+			// spec-mandates +0 for NaN and either Infinity (see toInt32/toUint32
+			// in math_init.go: NaN/±Infinity/±0 all map to 0). A radix of 0 is
+			// then treated as "unspecified" and defaults to 10 below. The
+			// previous code did an unconditional `int(args[1].ToFloat())`, which
+			// for a non-finite radix (an omitted argument padded to `undefined`
+			// by the compiler before paserati#310, or a real `Infinity`/NaN the
+			// caller wrote) relies on Go's implementation-defined float64->int
+			// conversion of a non-finite value - happens to yield 0 on this
+			// platform (coincidentally falling into the `radix == 0` default
+			// below), but is not portable and doesn't cover every non-finite
+			// input (Infinity, -Infinity, 1e20 all reproduced the same bug
+			// empirically, not just NaN). Route through the real ToInt32
+			// instead.
+			if len(args) > 1 {
+				radix = int(toInt32(args[1].ToFloat()))
+			}
+
+			if radix == 0 {
+				radix = 10 // Default radix
+			}
+			if radix < 2 || radix > 36 {
+				return vm.NaN, nil
+			}
+
+			if val, err := strconv.ParseInt(str, radix, 64); err == nil {
+				return vm.NumberValue(float64(val)), nil
+			}
 			return vm.NaN, nil
-		}
-
-		str := args[0].ToString()
-		radix := 10
-		// Per spec (18.2.5 parseInt, which Number.parseInt is required to be
-		// the same function object as), radix goes through ToInt32 - which
-		// spec-mandates +0 for NaN and either Infinity (see toInt32/toUint32
-		// in math_init.go: NaN/±Infinity/±0 all map to 0). A radix of 0 is
-		// then treated as "unspecified" and defaults to 10 below. The
-		// previous code did an unconditional `int(args[1].ToFloat())`, which
-		// for a non-finite radix (an omitted argument padded to `undefined`
-		// by the compiler before paserati#310, or a real `Infinity`/NaN the
-		// caller wrote) relies on Go's implementation-defined float64->int
-		// conversion of a non-finite value - happens to yield 0 on this
-		// platform (coincidentally falling into the `radix == 0` default
-		// below), but is not portable and doesn't cover every non-finite
-		// input (Infinity, -Infinity, 1e20 all reproduced the same bug
-		// empirically, not just NaN). Route through the real ToInt32
-		// instead.
-		if len(args) > 1 {
-			radix = int(toInt32(args[1].ToFloat()))
-		}
-
-		if radix == 0 {
-			radix = 10 // Default radix
-		}
-		if radix < 2 || radix > 36 {
-			return vm.NaN, nil
-		}
-
-		if val, err := strconv.ParseInt(str, radix, 64); err == nil {
-			return vm.NumberValue(float64(val)), nil
-		}
-		return vm.NaN, nil
-	}))
+		}))
+	}
 
 	// Set Number.prototype with proper property descriptor (writable:false, enumerable:false, configurable:false)
 	protoWritable := false

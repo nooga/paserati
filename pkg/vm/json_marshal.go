@@ -28,7 +28,7 @@ func (v Value) MarshalJSON() ([]byte, error) {
 		if num == float64(int64(num)) {
 			return []byte(strconv.FormatInt(int64(num), 10)), nil
 		}
-		return []byte(strconv.FormatFloat(num, 'g', -1, 64)), nil
+		return []byte(Number(num).ToString()), nil // Number::toString
 	case TypeString:
 		return []byte(QuoteJSONString(v.ToString())), nil
 	case TypeArray:

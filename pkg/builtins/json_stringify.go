@@ -168,7 +168,9 @@ func jsonAppendValue(vmInstance *vm.VM, value vm.Value, visited map[uintptr]bool
 			*out = strconv.AppendInt(*out, int64(num), 10)
 			return true, nil
 		}
-		*out = strconv.AppendFloat(*out, num, 'f', -1, 64)
+		// Everything else is Number::toString (ES 25.5.2.2 step 9), which
+		// switches to exponent form below 1e-6 and from 1e21 up.
+		*out = append(*out, vm.Number(num).ToString()...)
 		return true, nil
 	case vm.TypeString:
 		// Custom escaping to preserve lone surrogates
