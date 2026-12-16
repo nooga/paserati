@@ -90,6 +90,13 @@ func configureTscChecker(c *checker.Checker, opts Options) {
 	c.SetNodeModuleResolution(nodeFormatResolution(opts), opts.moduleIs("node16", "node18"))
 	c.SetModuleKind(strings.ToLower(strings.TrimSpace(opts["module"])))
 	c.SetClassicModuleResolution(moduleResolutionKind(opts) == "classic")
+	c.SetJSXOptions(checker.JSXOptions{
+		Mode:            strings.ToLower(strings.TrimSpace(opts["jsx"])),
+		Factory:         strings.TrimSpace(opts["jsxfactory"]),
+		FragmentFactory: strings.TrimSpace(opts["jsxfragmentfactory"]),
+		ImportSource:    strings.TrimSpace(opts["jsximportsource"]),
+		ReactNamespace:  strings.TrimSpace(opts["reactnamespace"]),
+	})
 	experimental, _ := opts.boolOpt("experimentaldecorators")
 	c.SetExperimentalDecorators(experimental)
 	importHelpers, _ := opts.boolOpt("importhelpers")

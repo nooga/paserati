@@ -119,6 +119,7 @@ func (c *Checker) checkJSXElement(node *parser.JSXElement) {
 	if result == nil {
 		result = types.Any
 	}
+	c.checkJSXPreconditions(node)
 	if node.IsFragment() {
 		for _, child := range node.Children {
 			if e := jsxChildExpression(child); e != nil {
