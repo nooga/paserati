@@ -82,14 +82,13 @@ func (b *BigIntInitializer) InitRuntime(ctx *RuntimeContext) error {
 	bigintProto := vm.NewObject(objectProto).AsPlainObject()
 
 	// Add BigInt prototype methods
-	bigintProto.SetOwnNonEnumerable("toString", vm.NewNativeFunction(1, false, "toString", func(args []vm.Value) (vm.Value, error) {
+	bigintProto.SetOwnNonEnumerable("toString", vm.NewNativeFunction(0, false, "toString", unwindSafe(func(args []vm.Value) (vm.Value, error) {
 		thisBigInt := vmInstance.GetThis()
 
 		// Get the primitive BigInt value
 		primitiveBigInt, ok := thisBigIntValue(thisBigInt)
 		if !ok {
-			// For non-BigInts, try to convert or throw error
-			return vm.NewString(thisBigInt.ToString()), nil
+			return vm.Undefined, vmInstance.NewTypeError("BigInt.prototype.toString requires that 'this' be a BigInt")
 		}
 
 		// Radix per BigInt.prototype.toString: undefined means 10, otherwise
@@ -114,7 +113,7 @@ func (b *BigIntInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		// Handle different radix
 		return vm.NewString(bigIntVal.Text(radix)), nil
-	}))
+	})))
 
 	bigintProto.SetOwnNonEnumerable("toLocaleString", vm.NewNativeFunction(0, false, "toLocaleString", func(args []vm.Value) (vm.Value, error) {
 		primitiveBigInt, ok := thisBigIntValue(vmInstance.GetThis())
@@ -150,58 +149,44 @@ func (b *BigIntInitializer) InitRuntime(ctx *RuntimeContext) error {
 	vmInstance.BigIntPrototype = vm.NewValueFromPlainObject(bigintProto)
 
 	// Create BigInt constructor function
-	bigintConstructor := vm.NewNativeFunctionWithProps(1, false, "BigInt", func(args []vm.Value) (vm.Value, error) {
-		if len(args) == 0 {
-			// BigInt() without arguments should throw TypeError
-			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined to a BigInt")
+	bigintConstructor := vm.NewNativeFunctionWithProps(1, false, "BigInt", unwindSafe(func(args []vm.Value) (vm.Value, error) {
+		// BigInt ( value ) - 21.2.1.1
+		if vmInstance.IsConstructorCall() {
+			return vm.Undefined, vmInstance.NewTypeError("BigInt is not a constructor")
 		}
-
-		arg := args[0]
-
-		// If argument is already a BigInt, return its primitive value. This
-		// covers both a primitive and an object wrapper, per ToBigInt.
-		if primitive, ok := thisBigIntValue(arg); ok {
-			return primitive, nil
+		prim := argAt(args, 0)
+		if prim.IsObject() || prim.IsCallable() {
+			vmInstance.EnterHelperCall()
+			prim = vmInstance.ToPrimitive(prim, "number")
+			vmInstance.ExitHelperCall()
+			if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
+				return vm.Undefined, ErrVMUnwinding
+			}
 		}
-
-		// Convert argument to primitive BigInt
-		switch arg.Type() {
-		case vm.TypeString:
-			bigVal, ok := vm.StringToBigInt(arg.ToString())
-			if !ok {
-				return vm.Undefined, vmInstance.NewSyntaxError("Cannot convert " + arg.ToString() + " to a BigInt")
+		if prim.IsNumber() {
+			// NumberToBigInt: only integral Numbers convert.
+			f := prim.ToFloat()
+			if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+				return vm.Undefined, vmInstance.NewRangeError("The number " + prim.ToString() + " cannot be converted to a BigInt because it is not an integer")
 			}
-			return vm.NewBigInt(bigVal), nil
-		case vm.TypeIntegerNumber:
-			// Convert integer to BigInt
-			intVal := arg.AsInteger()
-			bigVal := big.NewInt(int64(intVal))
-			return vm.NewBigInt(bigVal), nil
-		case vm.TypeFloatNumber:
-			// Check if float is actually an integer
-			floatVal := arg.ToFloat()
-			if floatVal != float64(int64(floatVal)) {
-				return vm.Undefined, vmInstance.NewRangeError("Cannot convert non-integer number to BigInt")
-			}
-			bigVal := big.NewInt(int64(floatVal))
-			return vm.NewBigInt(bigVal), nil
-		case vm.TypeBoolean:
-			if arg.AsBoolean() {
-				return vm.NewBigInt(big.NewInt(1)), nil
-			}
-			return vm.NewBigInt(big.NewInt(0)), nil
-		case vm.TypeNull, vm.TypeUndefined:
-			return vm.Undefined, vmInstance.NewTypeError("Cannot convert null/undefined to BigInt")
-		default:
-			return vm.Undefined, vmInstance.NewTypeError("Cannot convert to BigInt")
+			n, _ := new(big.Float).SetFloat64(f).Int(nil)
+			return vm.NewBigInt(n), nil
 		}
-	})
+		n, err := toBigIntWithVM(vmInstance, prim)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		return vm.NewBigInt(n), nil
+	}))
+	// BigInt has [[Construct]] only to throw from it (it is a constructor
+	// for IsConstructor, and `new BigInt()` is a TypeError).
+	bigintConstructor.AsNativeFunctionWithProps().IsConstructor = true
 
 	// Add BigInt static methods
 	// BigInt.asIntN / asUintN (21.2.2.1-2): wrap to the low `bits` bits,
 	// as a two's-complement signed value or as an unsigned one.
 	asN := func(name string, signed bool) vm.Value {
-		return vm.NewNativeFunction(2, false, name, func(args []vm.Value) (vm.Value, error) {
+		return vm.NewNativeFunction(2, false, name, unwindSafe(func(args []vm.Value) (vm.Value, error) {
 			var bitsArg, bigintArg vm.Value = vm.Undefined, vm.Undefined
 			if len(args) > 0 {
 				bitsArg = args[0]
@@ -218,7 +203,7 @@ func (b *BigIntInitializer) InitRuntime(ctx *RuntimeContext) error {
 				return vm.Undefined, err
 			}
 			return vm.NewBigInt(wrapBigIntBits(n, bits, signed)), nil
-		})
+		}))
 	}
 	bigintConstructor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("asIntN", asN("asIntN", true))
 	bigintConstructor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("asUintN", asN("asUintN", false))
@@ -268,11 +253,9 @@ func toIndexWithVM(vmInstance *vm.VM, v vm.Value) (int, error) {
 	if v.Type() == vm.TypeBigInt {
 		return 0, vmInstance.NewTypeError("Cannot convert a BigInt value to a number")
 	}
-	vmInstance.EnterHelperCall()
-	f := vmInstance.ToNumber(v)
-	vmInstance.ExitHelperCall()
-	if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
-		return 0, ErrVMUnwinding
+	f, err := toNumberWithVM(vmInstance, v)
+	if err != nil {
+		return 0, err
 	}
 	if math.IsNaN(f) {
 		f = 0

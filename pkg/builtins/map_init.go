@@ -41,10 +41,10 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("clear", types.NewSimpleFunction([]types.Type{}, types.Void)).
 		WithProperty("forEach", types.NewOptionalFunction(
 			[]types.Type{types.NewSimpleFunction([]types.Type{vType, kType, mapType}, types.Void), types.Any},
-												types.Void, []bool{false, true})).
-		WithProperty("keys", types.NewSimpleFunction([]types.Type{}, types.Any)).    // IterableIterator<K>
-		WithProperty("values", types.NewSimpleFunction([]types.Type{}, types.Any)).  // IterableIterator<V>
-		WithProperty("entries", types.NewSimpleFunction([]types.Type{}, types.Any)). // IterableIterator<[K, V]>
+																												types.Void, []bool{false, true})).
+		WithProperty("keys", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                                                                                // IterableIterator<K>
+		WithProperty("values", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                                                                              // IterableIterator<V>
+		WithProperty("entries", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                                                                             // IterableIterator<[K, V]>
 		WithProperty("__COMPUTED_PROPERTY__", types.NewSimpleFunction(nil, types.NewInstantiatedType(types.IterableIteratorGeneric, []types.Type{&types.TupleType{ElementTypes: []types.Type{kType, vType}}}))). // [Symbol.iterator]()
 		WithProperty("size", types.Number)
 
@@ -427,7 +427,11 @@ func (m *MapInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}
 
 	// Create Map constructor function (before setting prototype, so we can reference it)
+	arrayValues := arrayValuesIntrinsic(vmInstance)
 	mapConstructor := vm.NewConstructorWithProps(0, false, "Map", func(args []vm.Value) (vm.Value, error) {
+		if !vmInstance.IsConstructorCall() {
+			return vm.Undefined, vmInstance.NewTypeError("Constructor Map requires 'new'")
+		}
 		// Create new Map instance
 		newMap := vm.NewMap()
 		mapObj := newMap.AsMap()
@@ -442,36 +446,8 @@ func (m *MapInitializer) InitRuntime(ctx *RuntimeContext) error {
 			}
 		}
 
-		// If an iterable argument is provided, add all its [key, value] pairs
-		if len(args) > 0 && !args[0].IsUndefined() && args[0].Type() != vm.TypeNull {
-			iterable := args[0]
-
-			// Handle different iterable types
-			switch iterable.Type() {
-			case vm.TypeArray:
-				// Array: expect array of [key, value] pairs
-				arr := iterable.AsArray()
-				for i := 0; i < arr.Length(); i++ {
-					entry := arr.Get(i)
-					// Each entry should be an array with [key, value]
-					if entry.Type() == vm.TypeArray {
-						entryArr := entry.AsArray()
-						if entryArr.Length() >= 2 {
-							key := entryArr.Get(0)
-							value := entryArr.Get(1)
-							mapObj.Set(key, value)
-						}
-					}
-				}
-			case vm.TypeMap:
-				// Map: copy all entries from the source map
-				srcMap := iterable.AsMap()
-				srcMap.ForEach(func(key vm.Value, val vm.Value) {
-					mapObj.Set(key, val)
-				})
-				// For other types, we'd need full iterator protocol support
-				// For now, silently ignore non-iterable arguments
-			}
+		if err := collectionFromIterable(vmInstance, newMap, argAt(args, 0), "set", true, arrayValues); err != nil {
+			return vm.Undefined, err
 		}
 
 		return newMap, nil

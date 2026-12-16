@@ -26,10 +26,10 @@ import (
 // regexpRT carries the per-realm intrinsics the protocol methods compare
 // against to decide whether the fast path is observable.
 type regexpRT struct {
-	vm          *vm.VM
-	proto       *vm.PlainObject
-	ctor        vm.Value
-	execFn      vm.Value
+	vm     *vm.VM
+	proto  *vm.PlainObject
+	ctor   vm.Value
+	execFn vm.Value
 	// original getters of the accessors the algorithms read
 	getters map[string]vm.Value
 	species vm.Value

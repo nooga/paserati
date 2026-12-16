@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"unicode"
 
@@ -216,6 +217,10 @@ func (f *FunctionInitializer) InitRuntime(ctx *RuntimeContext) error {
 		return vm.Undefined, vmInstance.NewTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them")
 	})
 	vmInstance.ThrowTypeErrorFunc = throwTypeErrorFunc
+	// Function.prototype.caller/arguments use this same %ThrowTypeError%
+	// (10.2.4 AddRestrictedFunctionProperties): one intrinsic, one identity.
+	functionProtoObj.Properties.DefineAccessorProperty("caller", throwTypeErrorFunc, true, throwTypeErrorFunc, true, &e, &c)
+	functionProtoObj.Properties.DefineAccessorProperty("arguments", throwTypeErrorFunc, true, throwTypeErrorFunc, true, &e, &c)
 
 	// Define globally
 	return ctx.DefineGlobal("Function", functionCtor)
@@ -284,13 +289,25 @@ func functionPrototypeApplyImpl(vmInstance *vm.VM, homeRealm *vm.Realm, args []v
 			// Handle any ECMAScript Object (plain objects, functions, maps, etc.)
 			// Per spec: CreateListFromArrayLike works on any Object type
 			// Use VM property access which handles all types generically
-			lengthVal, _ := vmInstance.GetProperty(argsArray, "length")
-			if lengthVal.Type() != vm.TypeUndefined {
-				length := int(lengthVal.ToInteger())
-				functionArgs = make([]vm.Value, length)
-				for i := 0; i < length; i++ {
-					functionArgs[i], _ = vmInstance.GetProperty(argsArray, fmt.Sprintf("%d", i))
+			// CreateListFromArrayLike: LengthOfArrayLike, then [[Get]] of
+			// each index - accessors run and abrupt completions propagate.
+			length, err := arrayLikeLength(vmInstance, argsArray)
+			if err != nil {
+				if err == ErrVMUnwinding {
+					return vm.Undefined, nil
 				}
+				return vm.Undefined, err
+			}
+			if err := checkArrayCreateLength(vmInstance, length); err != nil {
+				return vm.Undefined, err
+			}
+			functionArgs = make([]vm.Value, length)
+			for i := 0; i < length; i++ {
+				v, _, err := arrayLikeGet(vmInstance, argsArray, i)
+				if err != nil {
+					return vm.Undefined, err
+				}
+				functionArgs[i] = v
 			}
 		} else {
 			// Per spec: CreateListFromArrayLike throws TypeError if arg is not an object
@@ -318,63 +335,39 @@ func functionPrototypeBindImpl(vmInstance *vm.VM, args []vm.Value) (vm.Value, er
 		partialArgs = args[1:] // Remaining arguments are partial arguments
 	}
 
-	// Create function name for debugging
-	functionName := "bound"
-	switch originalFunc.Type() {
-	case vm.TypeNativeFunction:
-		if originalFunc.Type() == vm.TypeNativeFunction {
-			nativeFunc := originalFunc.AsNativeFunction()
-			functionName = "bound " + nativeFunc.Name
-		}
-	case vm.TypeNativeFunctionWithProps:
-		if originalFunc.Type() == vm.TypeNativeFunctionWithProps {
-			nativeFuncWithProps := originalFunc.AsNativeFunctionWithProps()
-			functionName = "bound " + nativeFuncWithProps.Name
-		}
-	case vm.TypeFunction:
-		if originalFunc.Type() == vm.TypeFunction {
-			fn := originalFunc.AsFunction()
-			functionName = "bound " + fn.Name
-		}
-	case vm.TypeClosure:
-		if closure := originalFunc.AsClosure(); closure != nil && closure.Fn != nil {
-			functionName = "bound " + closure.Fn.Name
-		}
-	case vm.TypeBoundFunction:
-		if originalFunc.Type() == vm.TypeBoundFunction {
-			boundFn := originalFunc.AsBoundFunction()
-			functionName = "bound " + boundFn.Name
-		}
+	// BoundFunctionCreate, then steps 4-8 of Function.prototype.bind
+	// (20.2.3.2): length from the target's own "length" when it is a Number,
+	// name from its "name" when it is a String - both read with [[Get]], so
+	// accessors and Proxy traps run and may throw.
+	boundLength := 0.0
+	lenDesc, err := objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{originalFunc, vm.NewString("length")})
+	if err != nil {
+		return vm.Undefined, err
 	}
-
-	// Compute bound function length per ECMAScript spec:
-	// Let targetHasLength be ? HasOwnProperty(Target, "length").
-	// If targetHasLength is true, then let targetLen be ? Get(Target, "length").
-	// If targetLen is not a Number, set L to 0. Else set L to max(0, targetLen - argCount).
-	// Else set L to 0.
-	var originalLength int
-	switch originalFunc.Type() {
-	case vm.TypeFunction:
-		originalLength = originalFunc.AsFunction().Length
-	case vm.TypeClosure:
-		originalLength = originalFunc.AsClosure().Fn.Length
-	case vm.TypeNativeFunction:
-		originalLength = originalFunc.AsNativeFunction().Arity
-	case vm.TypeNativeFunctionWithProps:
-		originalLength = originalFunc.AsNativeFunctionWithProps().Arity
-	case vm.TypeAsyncNativeFunction:
-		originalLength = originalFunc.AsAsyncNativeFunction().Arity
-	case vm.TypeBoundFunction:
-		bf := originalFunc.AsBoundFunction()
-		if bf.Properties != nil {
-			if lv, ok := bf.Properties.GetOwn("length"); ok && lv.IsNumber() {
-				originalLength = int(lv.ToFloat())
+	if lenDesc.Type() != vm.TypeUndefined {
+		targetLen, err := vmInstance.GetProperty(originalFunc, "length")
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if targetLen.IsNumber() {
+			f := targetLen.ToFloat()
+			switch {
+			case math.IsInf(f, 1):
+				boundLength = math.Inf(1)
+			case math.IsInf(f, -1) || math.IsNaN(f):
+				boundLength = 0
+			default:
+				boundLength = math.Max(math.Trunc(f)-float64(len(partialArgs)), 0)
 			}
 		}
 	}
-	boundLength := originalLength - len(partialArgs)
-	if boundLength < 0 {
-		boundLength = 0
+	targetName, err := vmInstance.GetProperty(originalFunc, "name")
+	if err != nil {
+		return vm.Undefined, err
+	}
+	functionName := "bound "
+	if targetName.Type() == vm.TypeString {
+		functionName += targetName.ToString()
 	}
 
 	// Create a bound function using the new BoundFunction type
@@ -384,7 +377,7 @@ func functionPrototypeBindImpl(vmInstance *vm.VM, args []vm.Value) (vm.Value, er
 	// with {writable: false, enumerable: false, configurable: true}
 	bf := result.AsBoundFunction()
 	w, e, c := false, false, true
-	bf.Properties.DefineOwnProperty("length", vm.NumberValue(float64(boundLength)), &w, &e, &c)
+	bf.Properties.DefineOwnProperty("length", vm.NumberValue(boundLength+0), &w, &e, &c)
 	bf.Properties.DefineOwnProperty("name", vm.NewString(functionName), &w, &e, &c)
 
 	return result, nil
@@ -531,19 +524,21 @@ func functionConstructorImpl(vmInstance *vm.VM, driver interface{}, args []vm.Va
 	var params []string
 	var body string
 
-	if len(args) == 0 {
-		// Function() - no parameters, empty body
-		body = ""
-	} else if len(args) == 1 {
-		// Function(body) - no parameters, just body
-		// Per spec: use ToString abstract operation (calls ToPrimitive for objects)
-		body = vmInstance.ToPrimitive(args[0], "string").ToString()
-	} else {
-		// Function(param1, ..., paramN, body) - last arg is body, rest are parameters
-		for i := 0; i < len(args)-1; i++ {
-			params = append(params, vmInstance.ToPrimitive(args[i], "string").ToString())
+	// CreateDynamicFunction: ToString each parameter, then the body, in
+	// order; the first exception propagates.
+	for i, arg := range args {
+		str, err := getStringValueWithVM(vmInstance, arg)
+		if err != nil {
+			if err == ErrVMUnwinding {
+				return vm.Undefined, nil
+			}
+			return vm.Undefined, err
 		}
-		body = vmInstance.ToPrimitive(args[len(args)-1], "string").ToString()
+		if i == len(args)-1 {
+			body = str
+		} else {
+			params = append(params, str)
+		}
 	}
 
 	// Construct the function source code as an IIFE that returns the function

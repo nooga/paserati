@@ -518,6 +518,8 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 			proto = vm.BooleanPrototype
 		case TypeSymbol:
 			proto = vm.SymbolPrototype
+		case TypeBigInt:
+			proto = vm.BigIntPrototype
 		default:
 			// null, undefined, or other non-object types - throw TypeError
 			vm.ThrowTypeError(fmt.Sprintf("Cannot set property '%s' on %s", propName, objVal.TypeName()))
@@ -592,8 +594,13 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 			}
 		}
 
-		// No setter found - silently succeed (property assignment to temp object)
-		// The temp object is discarded, but the assignment "succeeds"
+		// No setter found: OrdinarySet with a primitive receiver fails
+		// (the receiver is not an object), which PutValue reports only in
+		// strict code. Sloppy code drops the write.
+		if vm.IsInStrictMode() {
+			vm.ThrowTypeError(fmt.Sprintf("Cannot create property '%s' on %s", propName, objVal.TypeName()))
+			return false, InterpretRuntimeError, Undefined
+		}
 		return true, InterpretOK, *valueToSet
 	}
 

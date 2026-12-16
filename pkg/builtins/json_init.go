@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/nooga/paserati/pkg/wtf8"
-	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,7 +64,7 @@ func (j *JSONInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}
 
 	// Add parse method - Per ECMAScript spec, JSON.parse.length = 2 (text, reviver)
-	jsonObj.SetOwnNonEnumerable("parse", vm.NewNativeFunction(2, false, "parse", func(args []vm.Value) (vm.Value, error) {
+	jsonObj.SetOwnNonEnumerable("parse", vm.NewNativeFunction(2, false, "parse", unwindSafe(func(args []vm.Value) (vm.Value, error) {
 		if len(args) == 0 {
 			// Throw SyntaxError for missing argument
 			return vm.Undefined, ctx.VM.NewSyntaxError("Unexpected end of JSON input")
@@ -73,11 +72,13 @@ func (j *JSONInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		// Per spec: Let JText be ? ToString(text)
 		// This calls ToPrimitive with string hint for objects
-		textArg := args[0]
-		if textArg.IsObject() || textArg.IsCallable() {
-			textArg = vmInstance.ToPrimitive(textArg, "string")
+		text, err := getStringValueWithVM(vmInstance, args[0])
+		if err != nil {
+			if err == ErrVMUnwinding {
+				return vm.Undefined, nil
+			}
+			return vm.Undefined, err
 		}
-		text := textArg.ToString()
 
 		// If reviver is provided and callable, use source-tracking parser
 		if len(args) >= 2 && args[1].IsCallable() {
@@ -103,11 +104,11 @@ func (j *JSONInitializer) InitRuntime(ctx *RuntimeContext) error {
 		}
 
 		return jsonParseText(vmInstance, text)
-	}))
+	})))
 
 	// Add stringify method (supports optional replacer and space parameters)
 	// Per ECMAScript spec, JSON.stringify.length = 3 (value, replacer, space)
-	jsonObj.SetOwnNonEnumerable("stringify", vm.NewNativeFunction(3, true, "stringify", func(args []vm.Value) (vm.Value, error) {
+	jsonObj.SetOwnNonEnumerable("stringify", vm.NewNativeFunction(3, true, "stringify", unwindSafe(func(args []vm.Value) (vm.Value, error) {
 		if len(args) == 0 {
 			return vm.Undefined, nil
 		}
@@ -123,47 +124,43 @@ func (j *JSONInitializer) InitRuntime(ctx *RuntimeContext) error {
 			if replacer.IsCallable() {
 				// Replacer is a function
 				replacerFunc = replacer
-			} else if replacer.Type() == vm.TypeArray {
-				// Replacer is an array - build property whitelist (even if empty)
-				propertyList = []string{} // Initialize as empty slice, not nil
-				arr := replacer.AsArray()
+			} else if isArr, err := isArraySpec(vmInstance, replacer); err != nil {
+				return vm.Undefined, err
+			} else if isArr {
+				// SerializeJSONProperty's PropertyList (25.5.2 step 4.b):
+				// every element through [[Get]], strings and numbers (and their
+				// wrappers, via ToString) kept once each, in order.
+				propertyList = []string{}
+				n, err := arrayLikeLength(vmInstance, replacer)
+				if err != nil {
+					return vm.Undefined, err
+				}
 				seen := make(map[string]bool)
-				for i := 0; i < arr.Length(); i++ {
-					elem := arr.Get(i)
-					var item string
-
-					// Per ECMAScript spec: If v is String or Number primitive, use as-is
-					// If v is Object with [[StringData]] or [[NumberData]], call ToString(v)
-					if elem.Type() == vm.TypeString {
-						item = elem.ToString()
-					} else if elem.Type() == vm.TypeFloatNumber || elem.Type() == vm.TypeIntegerNumber {
-						num := elem.ToFloat()
-						if math.IsNaN(num) {
-							item = "NaN"
-						} else if math.IsInf(num, 1) {
-							item = "Infinity"
-						} else if math.IsInf(num, -1) {
-							item = "-Infinity"
-						} else if num == 0 && math.Signbit(num) {
-							// Negative zero should be "0" not "-0"
-							item = "0"
-						} else {
-							item = vm.Number(num).ToString()
-						}
-					} else if elem.Type() == vm.TypeObject {
-						// Check if it's a String or Number wrapper object
-						if elem.Type() == vm.TypeObject {
-							obj := elem.AsPlainObject()
-							if _, ok := obj.GetInternal("[[PrimitiveValue]]"); ok {
-								// Has [[PrimitiveValue]] - it's a wrapper, call ToString via ToPrimitive
-								primVal := vmInstance.ToPrimitive(elem, "string")
-								item = primVal.ToString()
-							}
+				for k := 0; k < n; k++ {
+					elem, err := vmInstance.GetProperty(replacer, strconv.Itoa(k))
+					if err != nil {
+						return vm.Undefined, err
+					}
+					isItem := false
+					switch {
+					case elem.Type() == vm.TypeString, elem.IsNumber():
+						isItem = true
+					case elem.Type() == vm.TypeObject:
+						if pv, ok := elem.AsPlainObject().GetInternal("[[PrimitiveValue]]"); ok && (pv.Type() == vm.TypeString || pv.IsNumber()) {
+							isItem = true
 						}
 					}
-
-					// Only add if not already in list (deduplication)
-					if item != "" && !seen[item] {
+					if !isItem {
+						continue
+					}
+					item, err := getStringValueWithVM(vmInstance, elem)
+					if err != nil {
+						if err == ErrVMUnwinding {
+							return vm.Undefined, nil
+						}
+						return vm.Undefined, err
+					}
+					if !seen[item] {
 						propertyList = append(propertyList, item)
 						seen[item] = true
 					}
@@ -230,7 +227,7 @@ func (j *JSONInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.Undefined, nil
 		}
 		return vm.NewString(string(out)), nil
-	}))
+	})))
 
 	// Add rawJSON method (ES2024)
 	// JSON.rawJSON(text) creates a frozen object with rawJSON property containing the text
@@ -764,46 +761,49 @@ func internalizeJSONProperty(vmInstance *vm.VM, holder vm.Value, name string, re
 		return vm.Undefined, err
 	}
 
-	// If val is an object, recursively process its properties
-	if val.Type() == vm.TypeObject || val.Type() == vm.TypeDictObject {
-		obj := val.AsPlainObject()
-		if obj != nil {
-			keys := obj.OwnKeys()
-			for _, key := range keys {
-				childPath := path + "/" + key
-				newElement, err := internalizeJSONProperty(vmInstance, val, key, reviver, sourceMap, childPath)
-				if err != nil {
-					return vm.Undefined, err
-				}
-				if newElement == vm.Undefined {
-					// Delete the property if reviver returns undefined (silently fail if non-configurable)
-					obj.DeleteOwn(key)
-				} else {
-					// CreateDataProperty semantics: silently fail if property is non-configurable
-					exists, nonConfigurable := obj.IsOwnPropertyNonConfigurable(key)
-					if !exists || !nonConfigurable {
-						obj.SetOwn(key, newElement)
-					}
-					// If non-configurable, silently skip the update per spec
+	// InternalizeJSONProperty step 2 (25.5.1.1): walk an Object value's
+	// elements or enumerable own keys through the generic, Proxy-aware
+	// operations - IsArray, LengthOfArrayLike, EnumerableOwnProperties,
+	// [[Delete]] and CreateDataProperty - so traps and abrupt completions
+	// are observed in the spec's order.
+	if isObjectValue(val) {
+		isArr, err := isArraySpec(vmInstance, val)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		var keys []string
+		if isArr {
+			n, err := arrayLikeLength(vmInstance, val)
+			if err != nil {
+				return vm.Undefined, err
+			}
+			keys = make([]string, n)
+			for i := range keys {
+				keys[i] = strconv.Itoa(i)
+			}
+		} else {
+			kv, err := objectKeysWithVM(vmInstance, []vm.Value{val})
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if kv.Type() == vm.TypeArray {
+				ka := kv.AsArray()
+				for i := 0; i < ka.Length(); i++ {
+					keys = append(keys, ka.Get(i).ToString())
 				}
 			}
 		}
-	} else if val.Type() == vm.TypeArray {
-		arr := val.AsArray()
-		if arr != nil {
-			for i := 0; i < arr.Length(); i++ {
-				key := strconv.Itoa(i)
-				childPath := path + "/" + key
-				newElement, err := internalizeJSONProperty(vmInstance, val, key, reviver, sourceMap, childPath)
-				if err != nil {
+		for _, key := range keys {
+			newElement, err := internalizeJSONProperty(vmInstance, val, key, reviver, sourceMap, path+"/"+key)
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if newElement.Type() == vm.TypeUndefined {
+				if _, err := reflectDeleteProperty(vmInstance, val, vm.NewString(key)); err != nil {
 					return vm.Undefined, err
 				}
-				if newElement == vm.Undefined {
-					// For arrays, set to undefined rather than deleting (keeps sparse array)
-					arr.Set(i, vm.Undefined)
-				} else {
-					arr.Set(i, newElement)
-				}
+			} else if err := jsonCreateDataProperty(vmInstance, val, key, newElement); err != nil {
+				return vm.Undefined, err
 			}
 		}
 	}
@@ -1179,4 +1179,30 @@ func jsonMayContainSurrogateEscape(text string) bool {
 		i += 2 + j
 	}
 	return false
+}
+
+// jsonCreateDataProperty is CreateDataProperty(o, key, v) with its boolean
+// result discarded, as InternalizeJSONProperty does: a refused definition
+// (non-configurable property, non-extensible object, a Proxy trap saying no)
+// is ignored, while an exception - a throwing trap - propagates.
+func jsonCreateDataProperty(vmi *vm.VM, o vm.Value, key string, v vm.Value) error {
+	desc := vm.NewObject(vmi.ObjectPrototype).AsPlainObject()
+	desc.SetOwn("value", v)
+	desc.SetOwn("writable", vm.BooleanValue(true))
+	desc.SetOwn("enumerable", vm.BooleanValue(true))
+	desc.SetOwn("configurable", vm.BooleanValue(true))
+	_, err := objectDefinePropertyWithVM(vmi, []vm.Value{o, vm.NewString(key), vm.NewValueFromPlainObject(desc)})
+	if err == nil {
+		return nil
+	}
+	if ee, ok := err.(vm.ExceptionError); ok {
+		if msg, _ := vmi.GetProperty(ee.GetExceptionValue(), "message"); msg.Type() == vm.TypeString {
+			m := msg.ToString()
+			if strings.HasPrefix(m, "Cannot redefine property") || strings.Contains(m, "trap returned falsish") ||
+				strings.Contains(m, "not extensible") {
+				return nil
+			}
+		}
+	}
+	return err
 }

@@ -154,30 +154,25 @@ func (w *WeakSetInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}
 
 	// Create WeakSet constructor function
+	arrayValues := arrayValuesIntrinsic(vmInstance)
 	weakSetConstructor := vm.NewConstructorWithProps(0, false, "WeakSet", func(args []vm.Value) (vm.Value, error) {
+		if !vmInstance.IsConstructorCall() {
+			return vm.Undefined, vmInstance.NewTypeError("Constructor WeakSet requires 'new'")
+		}
 		// Create new WeakSet instance
 		newWeakSet := vm.NewWeakSet()
-		weakSetObj := newWeakSet.AsWeakSet()
-
-		// If an iterable argument is provided, add all its values
-		if len(args) > 0 && !args[0].IsUndefined() && args[0].Type() != vm.TypeNull {
-			iterable := args[0]
-
-			// Handle different iterable types
-			switch iterable.Type() {
-			case vm.TypeArray:
-				// Array: add all elements
-				arr := iterable.AsArray()
-				for i := 0; i < arr.Length(); i++ {
-					value := arr.Get(i)
-					// WeakSet requires values that can be held weakly
-					if value.CanBeHeldWeakly() {
-						weakSetObj.Add(value)
-					} else {
-						return vm.Undefined, vmInstance.NewTypeError("Invalid value used in weak set")
-					}
-				}
+		if nt := vmInstance.GetNewTarget(); nt.Type() != vm.TypeUndefined {
+			p, err := vmInstance.GetPrototypeFromConstructor(nt, "%WeakSetPrototype%")
+			if err != nil {
+				return vm.Undefined, err
 			}
+			if p.IsObject() && !p.StrictlyEquals(vmInstance.WeakSetPrototype) {
+				newWeakSet.AsWeakSet().SetPrototype(p)
+			}
+		}
+
+		if err := collectionFromIterable(vmInstance, newWeakSet, argAt(args, 0), "add", false, arrayValues); err != nil {
+			return vm.Undefined, err
 		}
 
 		return newWeakSet, nil

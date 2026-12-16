@@ -526,6 +526,13 @@ func (vm *VM) handleCallableProperty(objVal Value, propName string) (Value, bool
 			UpdatePrototypeStats("function_proto", 1)
 			return method, true
 		}
+		// Function.prototype's own "length" and "name" are intrinsic (not in
+		// its table): a function whose own one was deleted inherits them.
+		if (propName == "length" || propName == "name") && !objVal.Is(funcPrototype) {
+			if v, ok := vm.handleCallableProperty(funcPrototype, propName); ok {
+				return v, true
+			}
+		}
 		// Walk prototype chain to Object.prototype
 		proto := funcProtoObj.Properties.GetPrototype()
 		for proto.Type() != TypeNull && proto.Type() != TypeUndefined {

@@ -355,7 +355,6 @@ func (r *RegExpInitializer) InitRuntime(ctx *RuntimeContext) error {
 		vmInstance.RegExpStringIteratorPrototype.AsPlainObject().SetOwnNonEnumerable("next", vm.NewNativeFunction(0, false, "next", unwindSafe(rt.iterNext)))
 	}
 
-
 	// Create RegExp constructor function with properties
 	var regexpCtor vm.Value
 	regexpCtor = vm.NewConstructorWithProps(2, true, "RegExp", unwindSafe(func(args []vm.Value) (vm.Value, error) {
