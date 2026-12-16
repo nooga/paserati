@@ -91,7 +91,9 @@ func (c *Checker) bindRequireImport(node *parser.ImportEqualsDeclaration, name s
 		}
 	}
 	if rec == nil {
-		c.addErrorWithCode(node.Require, errors.TS2307, fmt.Sprintf("Cannot find module '%s' or its corresponding type declarations.", spec))
+		if !c.reportUntypedModule(node.Require) {
+			c.addErrorWithCode(node.Require, errors.TS2307, fmt.Sprintf("Cannot find module '%s' or its corresponding type declarations.", spec))
+		}
 		c.env.DefineTypeAlias(name, types.Any)
 		if !node.IsTypeOnly {
 			c.env.Define(name, types.Any, true)

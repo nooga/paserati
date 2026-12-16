@@ -106,7 +106,7 @@ func (c *Checker) checkDynamicImportSpecifier(source *parser.StringLiteral) {
 	if c.checkNodeImportExtension(source, true) {
 		return
 	}
-	if _, err := c.moduleLoader.LoadModule(source.Value, c.currentFilePath()); err != nil {
+	if _, err := c.moduleLoader.LoadModule(source.Value, c.currentFilePath()); err != nil && !c.reportUntypedModule(source) {
 		c.addErrorWithCode(source, errors.TS2307, fmt.Sprintf("Cannot find module '%s' or its corresponding type declarations.", source.Value))
 	}
 }

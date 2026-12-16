@@ -7191,6 +7191,9 @@ func (c *Checker) reportUnresolvedModule(source *parser.StringLiteral) {
 		return
 	}
 	if err != nil {
+		if c.reportUntypedModule(source) {
+			return
+		}
 		c.addErrorWithCode(source, errors.TS2307, fmt.Sprintf("Cannot find module '%s' or its corresponding type declarations.", source.Value))
 		return
 	}
