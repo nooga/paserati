@@ -126,6 +126,11 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 	if validOperands {
 		// <<< USE WIDENED LHS TYPE AS TARGET for assignability check >>>
 		targetType := widenedLhsType
+		if _, isTP := lhsType.(*types.TypeParameterType); isTP {
+			// A target of type T takes only what is assignable to T, not
+			// to its constraint (`this.t = u` with U extends Foo is an error).
+			targetType = lhsType
+		}
 		// For simple identifiers, if a declared type exists, we should respect that *exact* type
 		// instead of widening it for the target check.
 		if identLHS, isIdent := node.Left.(*parser.Identifier); isIdent {
@@ -436,6 +441,16 @@ func (c *Checker) checkArrayDestructuringWithTuple(node *parser.ArrayDestructuri
 			}
 
 			// Check that default value is assignable to expected element type
+			if declared := c.declaredAssignmentTarget(element.Target); declared != nil {
+				// `[x = d] = src` assigns d to x (tsc checks the default as
+				// `x = d`): it must fit x's declared type, and x then holds
+				// the element or the default.
+				if !c.rel.IsAssignable(defaultType, declared) {
+					c.addErrorWithCode(element.Default, errors.TS2322, fmt.Sprintf("Type '%s' is not assignable to type '%s'.", defaultType.String(), declared.String()))
+				}
+				c.checkDestructuringTarget(element.Target, defaultAssignedType(targetType, defaultType), i)
+				continue
+			}
 			if targetType != types.Undefined && targetType != types.Any {
 				if !c.rel.IsAssignable(defaultType, targetType) {
 					c.addErrorWithCode(element.Default, errors.TS2322, fmt.Sprintf("Type '%s' is not assignable to type '%s'.", defaultType.String(), targetType.String()))
@@ -533,6 +548,13 @@ func (c *Checker) checkObjectDestructuringAssignment(node *parser.ObjectDestruct
 			}
 
 			// Check that default value is assignable to expected property type
+			if declared := c.declaredAssignmentTarget(prop.Target); declared != nil {
+				if !c.rel.IsAssignable(defaultType, declared) {
+					c.addErrorWithCode(prop.Default, errors.TS2322, fmt.Sprintf("Type '%s' is not assignable to type '%s'.", defaultType.String(), declared.String()))
+				}
+				c.checkDestructuringTargetForProperty(prop.Target, defaultAssignedType(propType, defaultType), propName)
+				continue
+			}
 			if propType != types.Undefined && propType != types.Any {
 				if !c.rel.IsAssignable(defaultType, propType) {
 					c.addErrorWithCode(prop.Default, errors.TS2322, fmt.Sprintf("Type '%s' is not assignable to type '%s'.", defaultType.String(), propType.String()))
@@ -889,4 +911,31 @@ func setExpandoProperty(ot *types.ObjectType, name string, t types.Type) {
 		return
 	}
 	ot.WithProperty(name, t)
+}
+
+// declaredAssignmentTarget is the declared type of a destructuring
+// assignment's plain variable target, or nil for anything else (a nested
+// pattern, a member, an untyped or any variable).
+func (c *Checker) declaredAssignmentTarget(target parser.Expression) types.Type {
+	ident, ok := target.(*parser.Identifier)
+	if !ok || !c.inDestructuringAssignment {
+		return nil
+	}
+	declared, _, found := c.env.Resolve(ident.Value)
+	if !found || declared == nil || declared == types.Any {
+		return nil
+	}
+	return declared
+}
+
+// defaultAssignedType is what a target with a default receives: the source
+// value without undefined, or the default.
+func defaultAssignedType(source, defaultType types.Type) types.Type {
+	if source == nil || source == types.Undefined {
+		return defaultType
+	}
+	if source == types.Any {
+		return source
+	}
+	return types.NewUnionType(removeUndefinedMember(source), defaultType)
 }

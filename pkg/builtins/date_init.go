@@ -90,11 +90,22 @@ func (d *DateInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("setYear", types.NewSimpleFunction([]types.Type{types.Number}, types.Number))
 
 	// Create Date constructor type
+	// As lib.d.ts's DateConstructor: `new` builds a Date, a plain call
+	// returns the current time as a string.
 	dateCtorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{}, dateProtoType).                                                                          // Date() -> Date
-		WithSimpleCallSignature([]types.Type{types.Number}, dateProtoType).                                                              // Date(timestamp) -> Date
-		WithSimpleCallSignature([]types.Type{types.String}, dateProtoType).                                                              // Date(dateString) -> Date
-		WithVariadicCallSignature([]types.Type{types.Number, types.Number}, dateProtoType, &types.ArrayType{ElementType: types.Number}). // Date(year, month, ...) -> Date
+		WithConstructSignature(&types.Signature{ReturnType: dateProtoType}).
+		WithConstructSignature(&types.Signature{
+			ParameterNames: []string{"value"},
+			ParameterTypes: []types.Type{types.NewUnionType(types.Number, types.String, dateProtoType)},
+			ReturnType:     dateProtoType,
+		}).
+		WithConstructSignature(&types.Signature{
+			ParameterNames: []string{"year", "monthIndex", "date", "hours", "minutes", "seconds", "ms"},
+			ParameterTypes: []types.Type{types.Number, types.Number, types.Number, types.Number, types.Number, types.Number, types.Number},
+			OptionalParams: []bool{false, false, true, true, true, true, true},
+			ReturnType:     dateProtoType,
+		}).
+		WithSimpleCallSignature([]types.Type{}, types.String).
 		WithProperty("now", types.NewSimpleFunction([]types.Type{}, types.Number)).
 		WithProperty("parse", types.NewSimpleFunction([]types.Type{types.String}, types.Number)).
 		WithVariadicProperty("UTC", []types.Type{types.Number, types.Number}, types.Number, &types.ArrayType{ElementType: types.Number}).
