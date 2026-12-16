@@ -713,6 +713,10 @@ func (vm *VM) iterableToArrayBounded(value Value) (Value, error) {
 		if err != nil {
 			return Undefined, err
 		}
+		// IteratorNext: a non-object result is a TypeError.
+		if !result.IsObject() && !result.IsCallable() {
+			return Undefined, vm.NewTypeError("Iterator result " + result.ToString() + " is not an object")
+		}
 
 		done, err := vm.GetProperty(result, "done")
 		if err != nil {

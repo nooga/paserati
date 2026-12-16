@@ -313,6 +313,10 @@ func (r *RegExpInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Create RegExp.prototype inheriting from Object.prototype
 	regexpProto := vm.NewObject(objectProto).AsPlainObject()
+	// The realm these built-ins belong to: their TypeErrors come from it,
+	// and "is this %RegExp.prototype%" means this realm's (cross-realm
+	// receivers are incompatible).
+	regexpHomeRealm := vmInstance.CurrentRealm()
 
 	// Add RegExp prototype methods
 	rt := &regexpRT{vm: vmInstance, proto: regexpProto, getters: map[string]vm.Value{}}
@@ -407,7 +411,7 @@ func (r *RegExpInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// pattern and flags are stringified.
 		proto := vm.Undefined
 		if newTarget != regexpCtor {
-			pv, err := rt.get(newTarget, "prototype")
+			pv, err := vmInstance.GetPrototypeFromConstructor(newTarget, "%RegExpPrototype%")
 			if err != nil {
 				return vm.Undefined, err
 			}
@@ -448,24 +452,21 @@ func (r *RegExpInitializer) InitRuntime(ctx *RuntimeContext) error {
 				thisVal := vmInstance.GetThis()
 				// Per spec: if this is not an object, throw TypeError
 				if !thisVal.IsObject() && !thisVal.IsRegExp() {
-					return vm.Undefined, vmInstance.NewTypeError("RegExp.prototype." + name + " getter called on non-object")
+					return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype." + name + " getter called on non-object")
 				}
 				// Per spec: RegExp.prototype itself returns undefined for flag getters
 				if thisVal.IsObject() && !thisVal.IsRegExp() {
 					if thisVal.Type() == vm.TypeObject {
 						protoObj := thisVal.AsPlainObject()
-						if vmInstance.RegExpPrototype.Type() == vm.TypeObject {
-							rpObj := vmInstance.RegExpPrototype.AsPlainObject()
-							if protoObj == rpObj {
-								return vm.Undefined, nil
-							}
+						if protoObj == regexpProto {
+							return vm.Undefined, nil
 						}
 					}
-					return vm.Undefined, vmInstance.NewTypeError("RegExp.prototype." + name + " getter called on incompatible receiver")
+					return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype." + name + " getter called on incompatible receiver")
 				}
 				regex := thisVal.AsRegExpObject()
 				if regex == nil {
-					return vm.Undefined, vmInstance.NewTypeError("RegExp.prototype." + name + " getter called on incompatible receiver")
+					return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype." + name + " getter called on incompatible receiver")
 				}
 				return vm.BooleanValue(flagFn(regex)), nil
 			})
@@ -484,14 +485,10 @@ func (r *RegExpInitializer) InitRuntime(ctx *RuntimeContext) error {
 		sourceGetter := vm.NewNativeFunction(0, false, "get source", func(args []vm.Value) (vm.Value, error) {
 			thisVal := vmInstance.GetThis()
 			if !thisVal.IsRegExp() {
-				if thisVal.Type() == vm.TypeObject && vmInstance.RegExpPrototype.Type() == vm.TypeObject {
-					protoObj := thisVal.AsPlainObject()
-					rpObj := vmInstance.RegExpPrototype.AsPlainObject()
-					if protoObj == rpObj {
-						return vm.NewString("(?:)"), nil
-					}
+				if thisVal.Type() == vm.TypeObject && thisVal.AsPlainObject() == regexpProto {
+					return vm.NewString("(?:)"), nil
 				}
-				return vm.Undefined, vmInstance.NewTypeError("RegExp.prototype.source getter called on incompatible receiver")
+				return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype.source getter called on incompatible receiver")
 			}
 			return vm.NewString(escapeRegExpSource(thisVal.AsRegExpObject().GetSource())), nil
 		})
@@ -502,7 +499,7 @@ func (r *RegExpInitializer) InitRuntime(ctx *RuntimeContext) error {
 			thisVal := vmInstance.GetThis()
 			// Per spec: get RegExp.prototype.flags works on ANY object (reads boolean properties)
 			if !thisVal.IsObject() && !thisVal.IsRegExp() && !thisVal.IsCallable() {
-				return vm.Undefined, vmInstance.NewTypeError("RegExp.prototype.flags getter called on non-object")
+				return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype.flags getter called on non-object")
 			}
 			result := ""
 			for _, fl := range []struct{ name, ch string }{

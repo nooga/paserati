@@ -983,7 +983,7 @@ func (vm *VM) GetPrototypeFromConstructor(constructor Value, intrinsicDefault st
 	}
 
 	// Step 4: If Type(proto) is Object, return proto
-	if proto.IsObject() {
+	if proto.IsObject() || proto.IsCallable() {
 		return proto, nil
 	}
 
@@ -1049,6 +1049,24 @@ func (vm *VM) GetPrototypeFromConstructor(constructor Value, intrinsicDefault st
 		return realm.AsyncDisposableStackPrototype, nil
 	case "%RegExpPrototype%":
 		return realm.RegExpPrototype, nil
+	case "%BooleanPrototype%":
+		return realm.BooleanPrototype, nil
+	case "%NumberPrototype%":
+		return realm.NumberPrototype, nil
+	case "%StringPrototype%":
+		return realm.StringPrototype, nil
+	case "%SymbolPrototype%":
+		return realm.SymbolPrototype, nil
+	case "%BigIntPrototype%":
+		return realm.BigIntPrototype, nil
+	case "%IteratorPrototype%":
+		return realm.IteratorPrototype, nil
+	case "%GeneratorFunction.prototype%":
+		return realm.GeneratorFunctionPrototype, nil
+	case "%AsyncGeneratorFunction.prototype%":
+		return realm.AsyncGeneratorFunctionPrototype, nil
+	case "%AsyncFunction.prototype%":
+		return realm.AsyncFunctionPrototype, nil
 	case "%PromisePrototype%":
 		return realm.PromisePrototype, nil
 	case "%DatePrototype%":
@@ -7487,12 +7505,10 @@ startExecution:
 						if calleeValue.Type() == TypeUndefined && frame.closure != nil {
 							calleeValue = NewClosure(frame.closure.Fn, frame.closure.Upvalues)
 						}
-						argsIsStrict := frame.closure != nil && frame.closure.Fn != nil &&
-							frame.closure.Fn.Chunk != nil && frame.closure.Fn.Chunk.IsStrict
+						argsIsStrict := frame.closure != nil && usesUnmappedArguments(frame.closure.Fn)
 						cl.CapturedArguments = vm.newArguments(frame.args, calleeValue, argsIsStrict)
 					} else {
-						argsIsStrict := frame.closure != nil && frame.closure.Fn != nil &&
-							frame.closure.Fn.Chunk != nil && frame.closure.Fn.Chunk.IsStrict
+						argsIsStrict := frame.closure != nil && usesUnmappedArguments(frame.closure.Fn)
 						cl.CapturedArguments = vm.newArguments([]Value{}, Undefined, argsIsStrict)
 					}
 				}
@@ -7661,12 +7677,10 @@ startExecution:
 						if calleeValue.Type() == TypeUndefined && frame.closure != nil {
 							calleeValue = NewClosure(frame.closure.Fn, frame.closure.Upvalues)
 						}
-						argsIsStrict := frame.closure != nil && frame.closure.Fn != nil &&
-							frame.closure.Fn.Chunk != nil && frame.closure.Fn.Chunk.IsStrict
+						argsIsStrict := frame.closure != nil && usesUnmappedArguments(frame.closure.Fn)
 						cl.CapturedArguments = vm.newArguments(frame.args, calleeValue, argsIsStrict)
 					} else {
-						argsIsStrict := frame.closure != nil && frame.closure.Fn != nil &&
-							frame.closure.Fn.Chunk != nil && frame.closure.Fn.Chunk.IsStrict
+						argsIsStrict := frame.closure != nil && usesUnmappedArguments(frame.closure.Fn)
 						cl.CapturedArguments = vm.newArguments([]Value{}, Undefined, argsIsStrict)
 					}
 				}
@@ -15920,8 +15934,7 @@ startExecution:
 				if frame.closure.CapturedArguments.Type() != TypeUndefined {
 					frame.registers[destReg] = frame.closure.CapturedArguments
 				} else {
-					argsIsStrict := frame.closure != nil && frame.closure.Fn != nil &&
-						frame.closure.Fn.Chunk != nil && frame.closure.Fn.Chunk.IsStrict
+					argsIsStrict := frame.closure != nil && usesUnmappedArguments(frame.closure.Fn)
 					frame.registers[destReg] = vm.newArguments([]Value{}, Undefined, argsIsStrict)
 				}
 				continue
@@ -15962,8 +15975,7 @@ startExecution:
 					// Fallback: use the closure if calleeValue wasn't set
 					calleeValue = Value{typ: TypeClosure, obj: unsafe.Pointer(frame.closure)}
 				}
-				argsIsStrict := frame.closure != nil && frame.closure.Fn != nil &&
-					frame.closure.Fn.Chunk != nil && frame.closure.Fn.Chunk.IsStrict
+				argsIsStrict := frame.closure != nil && usesUnmappedArguments(frame.closure.Fn)
 				argsObj := vm.newArguments(args, calleeValue, argsIsStrict)
 
 				// Set up mapped arguments for sloppy mode functions with simple parameter lists.
@@ -17596,6 +17608,18 @@ startExecution:
 				} else {
 					// Other properties don't exist on string primitives
 					success = true
+				}
+			} else if key.Type() == TypeSymbol && CallableDeleteHook != nil && (obj.Type() == TypeClosure || obj.Type() == TypeFunction || obj.Type() == TypeNativeFunction || obj.Type() == TypeNativeFunctionWithProps || obj.Type() == TypeBoundFunction) {
+				// A symbol-keyed property of a function (e.g. the
+				// @@species accessor of a built-in constructor).
+				success = CallableDeleteHook(obj, key)
+				if !success && function.Chunk.IsStrict {
+					frame.ip = ip
+					vm.ThrowTypeError("Cannot delete property '" + key.ToString() + "' of function")
+					if vm.frameCount == 0 || vm.unwindingCrossedNative {
+						return InterpretRuntimeError, vm.currentException
+					}
+					goto reloadFrame
 				}
 			} else if obj.Type() == TypeClosure {
 				// Delete from closure's properties

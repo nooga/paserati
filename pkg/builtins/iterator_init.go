@@ -466,20 +466,27 @@ func (i *IteratorInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// ============================================
 	// Create Iterator constructor
 	// ============================================
+	var iteratorCtorSelf vm.Value
 	iteratorCtor := vm.NewConstructorWithProps(0, true, "Iterator", func(args []vm.Value) (vm.Value, error) {
 		// Iterator is abstract — `new Iterator()` returns a fresh object with
 		// Iterator.prototype. For `class S extends Iterator {} new S()` we need
 		// the instance to chain through S.prototype so subclass-added methods
 		// (next, return, custom helpers) are reachable from instances.
-		proto := vmInstance.IteratorPrototype
-		if nt := vmInstance.GetNewTarget(); nt.Type() != vm.TypeUndefined {
-			if p, gpErr := vmInstance.GetProperty(nt, "prototype"); gpErr == nil && p.IsObject() {
-				proto = p
-			}
+		// 27.1.3.1 Iterator(): throws when NewTarget is undefined or the
+		// active function object (Iterator itself).
+		nt := vmInstance.GetNewTarget()
+		if nt.Type() == vm.TypeUndefined || nt == iteratorCtorSelf {
+			return vm.Undefined, vmInstance.NewTypeError("Abstract class Iterator not directly constructable")
+		}
+		proto, gpErr := vmInstance.GetPrototypeFromConstructor(nt, "%IteratorPrototype%")
+		if gpErr != nil {
+			return vm.Undefined, gpErr
 		}
 		obj := vm.NewObject(proto).AsPlainObject()
 		return vm.NewValueFromPlainObject(obj), nil
 	})
+
+	iteratorCtorSelf = iteratorCtor
 
 	// Set Iterator.prototype with { writable: false, enumerable: false, configurable: false }
 	ctorProps := iteratorCtor.AsNativeFunctionWithProps()

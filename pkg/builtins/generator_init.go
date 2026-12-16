@@ -437,7 +437,7 @@ func (g *GeneratorInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Set the .prototype property to GeneratorPrototype
 	// Per ECMAScript: GeneratorFunction.prototype.prototype === Generator.prototype
-	w, e, c := false, false, false // writable=false, enumerable=false, configurable=false
+	w, e, c := false, false, true // writable=false, enumerable=false, configurable=true
 	generatorFunctionProto.DefineOwnProperty("prototype", vmInstance.GeneratorPrototype, &w, &e, &c)
 
 	// Add GeneratorFunction.prototype[@@toStringTag] = "GeneratorFunction"
