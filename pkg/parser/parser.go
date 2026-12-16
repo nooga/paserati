@@ -3996,6 +3996,15 @@ func (p *Parser) parseFunctionSignatureInternal(allowOmittedReturn bool) *Functi
 // rest parameter that is not last are accepted here, and reported as the
 // checker/grammar diagnostics tsc gives for them.
 func (p *Parser) parseFunctionParameters(allowParameterProperties bool) ([]*Parameter, *RestParameter, error) {
+	if p.jsFile && !p.jsdocSub {
+		params, rest, err := p.parseFunctionParametersNoDoc(allowParameterProperties)
+		p.applyJSDocToParams(params, rest)
+		return params, rest, err
+	}
+	return p.parseFunctionParametersNoDoc(allowParameterProperties)
+}
+
+func (p *Parser) parseFunctionParametersNoDoc(allowParameterProperties bool) ([]*Parameter, *RestParameter, error) {
 	if p.canRecover() {
 		return p.parseParameterListRecover(allowParameterProperties)
 	}
