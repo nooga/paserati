@@ -30,9 +30,7 @@ func newSuppressedError(vmInstance *vm.VM, errorVal, suppressedVal vm.Value) vm.
 	instVal := vm.NewObject(proto)
 	inst := instVal.AsPlainObject()
 	inst.SetInternal("[[ErrorData]]", vm.Undefined)
-	if stackValue, err := vmInstance.CaptureStackValue(instVal); err == nil {
-		inst.SetOwnNonEnumerable("stack", stackValue)
-	}
+	_ = vmInstance.InstallErrorStack(instVal, nil)
 	inst.SetOwnNonEnumerable("error", errorVal)
 	inst.SetOwnNonEnumerable("suppressed", suppressedVal)
 	return instVal

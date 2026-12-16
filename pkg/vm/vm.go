@@ -394,6 +394,11 @@ type VM struct {
 	SymbolHasInstance        Value
 	SymbolIsConcatSpreadable Value
 	SymbolSpecies            Value
+	// ErrorStackGetter/ErrorStackSetter are the shared accessor pair behind
+	// every error's lazily formatted "stack" (see error_stack.go); set by
+	// pkg/builtins.
+	ErrorStackGetter Value
+	ErrorStackSetter Value
 	// FunctionProtoHasInstance is the intrinsic Function.prototype[@@hasInstance]
 	// (non-writable, non-configurable). OpInstanceof skips the call when the
 	// resolved handler is this function and runs OrdinaryHasInstance inline.
@@ -22478,7 +22483,7 @@ func (vm *VM) createTypeError(message string) Value {
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("TypeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+		vm.installErrorStackQuiet(errObj)
 		return NewValueFromPlainObject(errObj)
 	}
 
@@ -22489,7 +22494,7 @@ func (vm *VM) createTypeError(message string) Value {
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("TypeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+		vm.installErrorStackQuiet(errObj)
 		return NewValueFromPlainObject(errObj)
 	}
 
@@ -23025,7 +23030,7 @@ func (vm *VM) ThrowTypeError(message string) {
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("TypeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23040,7 +23045,7 @@ func (vm *VM) ThrowTypeError(message string) {
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("TypeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23092,7 +23097,7 @@ func (vm *VM) ThrowReferenceError(message string) {
 		errObj := NewObject(vm.ReferenceErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("ReferenceError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23104,7 +23109,7 @@ func (vm *VM) ThrowReferenceError(message string) {
 		errObj := NewObject(vm.ReferenceErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("ReferenceError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23122,7 +23127,7 @@ func (vm *VM) ThrowSyntaxError(message string) {
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("SyntaxError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23137,7 +23142,7 @@ func (vm *VM) ThrowSyntaxError(message string) {
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("SyntaxError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23163,7 +23168,7 @@ func (vm *VM) newStackOverflowError() Value {
 	errObj := NewObject(vm.currentRealm.RangeErrorPrototype).AsPlainObject()
 	errObj.SetOwn("name", NewString("RangeError"))
 	errObj.SetOwn("message", NewString("Maximum call stack size exceeded"))
-	errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+	vm.installErrorStackQuiet(errObj)
 	return NewValueFromPlainObject(errObj)
 }
 
@@ -23177,7 +23182,7 @@ func (vm *VM) ThrowRangeError(message string) {
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("RangeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23192,7 +23197,7 @@ func (vm *VM) ThrowRangeError(message string) {
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("RangeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
+		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}

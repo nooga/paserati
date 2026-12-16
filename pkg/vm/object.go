@@ -446,6 +446,9 @@ type PlainObject struct {
 	// Nil for ordinary objects; non-nil doubles as the brand check that
 	// RequireInternalSlot performs on every DisposableStack.prototype method.
 	disposableState *DisposableStackState
+	// errorStack holds the frames captured for an error's lazily formatted
+	// "stack" accessor (see error_stack.go); nil for ordinary objects.
+	errorStack *ErrorStackState
 	// Internal state for builtins implemented outside pkg/vm that have no
 	// dedicated object type (currently Intl.Segmenter and its Segments /
 	// Segment Iterator objects). Nil for ordinary objects; the builtin's own
