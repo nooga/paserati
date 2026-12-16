@@ -2691,6 +2691,24 @@ func (a *ArrayObject) SetLength(newLength int) {
 			}
 		}
 	}
+	// The same truncation removes index accessors and the attribute
+	// overrides of truncated elements: without this a later write at one of
+	// those indices revived a deleted getter or the old element's
+	// non-enumerable/non-writable attributes.
+	if newLength < a.length && (a.propertyDesc != nil || a.getters != nil || a.setters != nil) {
+		for _, m := range []map[string]Value{a.getters, a.setters} {
+			for key := range m {
+				if idx, ok := tryParseArrayIndex(key); ok && idx >= newLength {
+					delete(m, key)
+				}
+			}
+		}
+		for key := range a.propertyDesc {
+			if idx, ok := tryParseArrayIndex(key); ok && idx >= newLength {
+				delete(a.propertyDesc, key)
+			}
+		}
+	}
 
 	a.length = newLength
 }

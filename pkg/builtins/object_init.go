@@ -194,9 +194,8 @@ func (o *ObjectInitializer) InitRuntime(ctx *RuntimeContext) error {
 			if index, err := strconv.Atoi(propName); err == nil && index >= 0 {
 				return vm.BooleanValue(arrObj.HasOwnIndexProperty(propName, index)), nil
 			}
-			// Check custom named properties (e.g., pos, end for TypeScript node arrays)
-			_, hasOwn := arrObj.GetOwn(propName)
-			return vm.BooleanValue(hasOwn), nil
+			// Named properties, data or accessor.
+			return vm.BooleanValue(vm.ArrayHasOwnNamedProperty(arrObj, propName)), nil
 		case vm.TypeFunction:
 			fn := thisValue.AsFunction()
 			// Functions have intrinsic own properties: name, length
@@ -401,8 +400,11 @@ func (o *ObjectInitializer) InitRuntime(ctx *RuntimeContext) error {
 			if propName == "length" {
 				return vm.BooleanValue(false), nil
 			}
-			if idx, err := strconv.Atoi(propName); err == nil && idx >= 0 && idx < arr.Length() {
-				return vm.BooleanValue(true), nil
+			if idx, ok := vm.ParseArrayIndex(propName); ok {
+				if !vm.ArrayHasOwnIndex(arr, idx) {
+					return vm.BooleanValue(false), nil
+				}
+				return vm.BooleanValue(arrayIndexEnumerable(arr, propName)), nil
 			}
 			if _, enumerable, ok := arr.GetNamedPropertyDescriptor(propName); ok {
 				return vm.BooleanValue(enumerable), nil
@@ -1738,6 +1740,20 @@ func isTargetKeyEnumerable(vmInstance *vm.VM, target vm.Value, key string) bool 
 // its dense elements (a.DenseLength()) - see vm.ArraySparseIndices. A plain
 // 0..DenseLength() loop plus this visits every own index in order without
 // ever looping to an arbitrarily large .length (paserati#176/#178/#544).
+// arrayIndexEnumerable reports whether own index key of a (which must
+// exist) is enumerable, accessor or data.
+func arrayIndexEnumerable(a *vm.ArrayObject, key string) bool {
+	if a.HasAccessors() {
+		if _, _, e, _, ok := a.GetOwnAccessor(key); ok {
+			return e
+		}
+	}
+	if _, desc, ok := a.GetOwnPropertyDescriptor(key); ok {
+		return desc.Enumerable
+	}
+	return a.IndexEnumerable(key)
+}
+
 func arraySparseIndices(a *vm.ArrayObject, enumerableOnly bool) []int {
 	return vm.ArraySparseIndices(a, enumerableOnly)
 }
@@ -2086,6 +2102,9 @@ func objectKeysWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 			key := strconv.Itoa(i)
 			if !arrObj.HasOwnIndexProperty(key, i) {
 				continue // hole - not an own property at all (paserati#300)
+			}
+			if !arrayIndexEnumerable(arrObj, key) {
+				continue
 			}
 			keysArray.Append(vm.NewString(key))
 		}
@@ -2663,6 +2682,9 @@ func objectValuesWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 			if !arrObj.HasOwnIndexProperty(key, i) {
 				continue // hole - not an own property at all (paserati#300)
 			}
+			if !arrayIndexEnumerable(arrObj, key) {
+				continue
+			}
 			// arrayDenseIndexValue, not arrObj.Get(i) - see that function's
 			// own doc comment for why a plain element read misses an index
 			// accessor installed via Object.defineProperty.
@@ -2833,6 +2855,9 @@ func objectEntriesWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 			key := strconv.Itoa(i)
 			if !arrObj.HasOwnIndexProperty(key, i) {
 				continue // hole - not an own property at all (paserati#300)
+			}
+			if !arrayIndexEnumerable(arrObj, key) {
+				continue
 			}
 			// arrayDenseIndexValue, not arrObj.Get(i) - see that function's
 			// own doc comment for why a plain element read misses an index
@@ -3886,6 +3911,9 @@ func objectAssignWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 				if !arrObj.HasOwnIndexProperty(key, i) {
 					continue // hole - not an own property at all, nothing to copy (paserati#300)
 				}
+				if !arrayIndexEnumerable(arrObj, key) {
+					continue
+				}
 				value, err := arrayDenseIndexValue(vmInstance, arrObj, source, i)
 				if err != nil {
 					return vm.Undefined, err
@@ -4305,6 +4333,14 @@ func definePropertyTarget(vmInstance *vm.VM, obj vm.Value) *vm.PlainObject {
 // (ES2025 7.3.8) raises when [[DefineOwnProperty]] returns false - a redefinition
 // the property's current attributes don't permit. Reflect.defineProperty turns
 // this back into a false return; Object.defineProperty lets it throw.
+// toUint32Float is ToUint32 (ECMA-262 7.1.7) on an already-converted number.
+func toUint32Float(n float64) uint32 {
+	if n != n || math.IsInf(n, 0) {
+		return 0
+	}
+	return uint32(int64(math.Mod(math.Trunc(n), 4294967296)))
+}
+
 func definePropertyRejected(vmInstance *vm.VM, propName string, propSym vm.Value, keyIsSymbol bool) error {
 	key := propName
 	if keyIsSymbol {
@@ -4833,40 +4869,31 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 	}
 
 	// Array objects: Object.defineProperty(arr, "length", desc) - ES
-	// 10.4.2.1 step 3 -> ArraySetLength (10.4.2.4). Only the "writable"
-	// attribute is implemented (see ArrayObject.IsLengthWritable/
-	// SetLengthWritable); a descriptor that also tries to change the
-	// length *value* to something other than the array's current length
-	// would need ArraySetLength's truncate-from-the-top semantics, which
-	// aren't implemented - such a call is a no-op (matching this
-	// function's pre-existing behavior for "length" before this block
-	// existed) rather than applying any requested writable attribute
-	// alongside it. get/set on "length" is always rejected: it's
-	// inherently a data property.
+	// 10.4.2.1 step 2 -> ArraySetLength (10.4.2.4).
 	if obj.Type() == vm.TypeArray && !keyIsSymbol && propName == "length" {
 		arr := obj.AsArray()
 		if arr != nil {
-			if hasGetter || hasSetter {
-				return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property: length")
-			}
-			if enumerablePtr != nil && *enumerablePtr {
-				return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property: length")
-			}
-			if configurablePtr != nil && *configurablePtr {
-				return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property: length")
-			}
-			if !hasValue || uint32(int64(value.ToFloat())) == uint32(arr.Length()) {
-				if writablePtr != nil {
-					if !arr.IsLengthWritable() && *writablePtr {
-						return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property: length")
-					}
-					arr.SetLengthWritable(*writablePtr)
+			newLen := 0
+			if hasValue {
+				// Steps 3-5: ToUint32 and ToNumber each convert the value
+				// (so an object's valueOf runs twice) and must agree.
+				n32, err := toNumberWithVM(vmInstance, value)
+				if err != nil {
+					return vm.Undefined, err
 				}
+				num, err := toNumberWithVM(vmInstance, value)
+				if err != nil {
+					return vm.Undefined, err
+				}
+				u := toUint32Float(n32)
+				if float64(u) != num {
+					return vm.Undefined, vmInstance.NewRangeError("Invalid array length")
+				}
+				newLen = int(u)
 			}
-			// else: a genuine value change - left untouched, same as this
-			// function's pre-existing no-op behavior for "length" before
-			// this block existed (ArraySetLength's truncation semantics
-			// aren't implemented - see this block's doc comment).
+			if !arr.ArraySetLength(hasValue, newLen, writablePtr, enumerablePtr, configurablePtr, hasGetter || hasSetter) {
+				return vm.Undefined, definePropertyRejected(vmInstance, propName, propSym, keyIsSymbol)
+			}
 			return obj, nil
 		}
 	}

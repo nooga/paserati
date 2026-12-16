@@ -128,6 +128,12 @@ func (vm *VM) ArrayDefineOwnProperty(
 	becomingAccessor := hasGetter || hasSetter
 	idx, isIndex := tryParseArrayIndex(key)
 
+	// 10.4.2.1 step 1.f: an index at or past a non-writable length can't be
+	// added.
+	if isIndex && idx >= a.length && !a.IsLengthWritable() {
+		return vm.NewTypeError("Cannot add property " + key + ", object is not extensible")
+	}
+
 	// Resolve the current descriptor, in priority order: a tracked accessor
 	// (numeric or named), a plain in-bounds element, a tracked named data
 	// property. Whichever matches (or none) sets exists/isAccessor/curX.
@@ -502,4 +508,123 @@ func (vm *VM) arrayOwnAccessorGet(arr *ArrayObject, i int) (Value, error, bool) 
 	}
 	v, err := vm.Call(getter, Value{typ: TypeArray, obj: unsafe.Pointer(arr)}, nil)
 	return v, err, true
+}
+
+// ArraySetLength implements ArraySetLength (ECMA-262 10.4.2.4) from step 6
+// on: the caller has already converted Desc.[[Value]] with ToUint32/ToNumber
+// and thrown the step-5 RangeError, and passes the result as newLen (ignored
+// when hasValue is false). isAccessor reports a get/set field in Desc. It
+// returns false where the spec's [[DefineOwnProperty]] returns false:
+// "length" is a non-configurable, non-enumerable data property, so any
+// attempt to change those, or to grow/shrink a non-writable length, is
+// rejected; a non-configurable element at or past newLen stops the
+// truncation just above itself (step 17.b) and is also a rejection.
+func (a *ArrayObject) ArraySetLength(hasValue bool, newLen int, writablePtr, enumerablePtr, configurablePtr *bool, isAccessor bool) bool {
+	// OrdinaryDefineOwnProperty's ValidateAndApplyPropertyDescriptor
+	// against the current (non-configurable) length descriptor.
+	if isAccessor {
+		return false
+	}
+	if configurablePtr != nil && *configurablePtr {
+		return false
+	}
+	if enumerablePtr != nil && *enumerablePtr {
+		return false
+	}
+	lenWritable := a.IsLengthWritable()
+	oldLen := a.length
+	if !hasValue {
+		newLen = oldLen
+	}
+	if !lenWritable {
+		// Step 11 for a shrink, ValidateAndApply step 5.c for the rest.
+		if writablePtr != nil && *writablePtr {
+			return false
+		}
+		return newLen == oldLen
+	}
+	newWritable := writablePtr == nil || *writablePtr
+	if newLen >= oldLen {
+		if newLen > oldLen {
+			a.SetLength(newLen)
+		}
+		if !newWritable {
+			a.SetLengthWritable(false)
+		}
+		return true
+	}
+	// Steps 16-17: delete every own index >= newLen from the top down; the
+	// first non-configurable one stops it, leaving length just above it.
+	target := newLen
+	ok := true
+	if blocker := a.highestNonConfigurableIndexAtOrAbove(newLen); blocker >= 0 {
+		target = blocker + 1
+		ok = false
+	}
+	a.SetLength(target)
+	if !newWritable {
+		a.SetLengthWritable(false)
+	}
+	return ok
+}
+
+// highestNonConfigurableIndexAtOrAbove returns the largest own array index
+// >= from whose property is non-configurable, or -1 if there is none.
+func (a *ArrayObject) highestNonConfigurableIndexAtOrAbove(from int) int {
+	best := -1
+	if a.sealed || a.frozen {
+		// Every element is non-configurable: the highest own index wins.
+		for i := len(a.elements) - 1; i >= from; i-- {
+			if a.elements[i].typ != TypeHole {
+				best = i
+				break
+			}
+		}
+		for i := range a.sparse.entries() {
+			if i >= from && i > best {
+				best = i
+			}
+		}
+		for _, m := range []map[string]Value{a.getters, a.setters} {
+			for k := range m {
+				if i, ok := tryParseArrayIndex(k); ok && i >= from && i > best {
+					best = i
+				}
+			}
+		}
+		if a.properties != nil {
+			for k := range a.properties.m {
+				if i, ok := tryParseArrayIndex(k); ok && i >= from && i > best {
+					best = i
+				}
+			}
+		}
+		return best
+	}
+	for k, desc := range a.propertyDesc {
+		if desc.Configurable {
+			continue
+		}
+		i, ok := tryParseArrayIndex(k)
+		if !ok || i < from || i <= best {
+			continue
+		}
+		if ArrayHasOwnIndex(a, i) {
+			best = i
+		}
+	}
+	return best
+}
+
+// IndexEnumerable reports whether own data element key (already known to
+// exist) is enumerable: true unless Object.defineProperty recorded a
+// non-enumerable override for it.
+func (a *ArrayObject) IndexEnumerable(key string) bool {
+	if a.propertyDesc == nil {
+		return true
+	}
+	if desc, ok := a.propertyDesc[key]; ok {
+		return desc.Enumerable
+	}
+	return true
 }

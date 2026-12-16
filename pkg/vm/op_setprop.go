@@ -819,65 +819,7 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 	}
 	switch objVal.Type() {
 	case TypeArray:
-		arr := objVal.AsArray()
-		if propName == "length" {
-			// Setting length truncates or expands the array
-			// First validate the length value per ECMAScript spec
-			// Use toPrimitive to handle Number objects like new Number(6)
-			primValue := vm.toPrimitive(*valueToSet, "number")
-			newLenFloat := primValue.ToFloat()
-			newLen := uint32(newLenFloat)
-			// Check if the value is a valid array length (non-negative integer < 2^32)
-			if newLenFloat != float64(newLen) || newLenFloat < 0 {
-				err := vm.NewRangeError("Invalid array length")
-				if excErr, ok := err.(ExceptionError); ok {
-					vm.throwException(excErr.GetExceptionValue())
-					return false, InterpretRuntimeError, Undefined
-				}
-			}
-			// Frozen arrays can't have length changed
-			if !arr.IsExtensible() {
-				// In strict mode, throw TypeError; in non-strict, silently fail
-				if vm.IsInStrictMode() {
-					err := vm.NewTypeError("Cannot assign to read only property 'length'")
-					if excErr, ok := err.(ExceptionError); ok {
-						vm.throwException(excErr.GetExceptionValue())
-						return false, InterpretRuntimeError, Undefined
-					}
-				}
-				return true, InterpretOK, *valueToSet // Silently fail in non-strict
-			}
-			arr.SetLength(int(newLen))
-		} else {
-			// Check if property exists
-			_, exists := arr.GetOwn(propName)
-			// Check if we're trying to add a new property to a non-extensible array
-			if !exists && !arr.IsExtensible() {
-				// In strict mode, throw TypeError; in non-strict, silently fail
-				if vm.IsInStrictMode() {
-					err := vm.NewTypeError(fmt.Sprintf("Cannot add property '%s', object is not extensible", propName))
-					if excErr, ok := err.(ExceptionError); ok {
-						vm.throwException(excErr.GetExceptionValue())
-						return false, InterpretRuntimeError, Undefined
-					}
-				}
-				return true, InterpretOK, *valueToSet // Silently fail in non-strict
-			}
-			// Frozen arrays also can't have existing properties changed
-			if exists && !arr.IsExtensible() {
-				// In strict mode, throw TypeError; in non-strict, silently fail
-				if vm.IsInStrictMode() {
-					err := vm.NewTypeError(fmt.Sprintf("Cannot assign to read only property '%s'", propName))
-					if excErr, ok := err.(ExceptionError); ok {
-						vm.throwException(excErr.GetExceptionValue())
-						return false, InterpretRuntimeError, Undefined
-					}
-				}
-				return true, InterpretOK, *valueToSet // Silently fail in non-strict
-			}
-			arr.SetOwn(propName, *valueToSet)
-		}
-		return true, InterpretOK, *valueToSet
+		return vm.arraySetNamed(objVal.AsArray(), objVal, propName, valueToSet)
 	case TypeDictObject:
 		if debugOpSetProp {
 			fmt.Printf("[DEBUG opSetProp] Fallback: TypeDictObject path\n")
@@ -1417,5 +1359,90 @@ func (vm *VM) opSetPropSymbol(ip int, objVal *Value, symKey Value, valueToSet *V
 			break
 		}
 	}
+	return true, InterpretOK, *valueToSet
+}
+
+// arraySetNamed is OrdinarySet (ECMA-262 10.1.9.2) for a string key on an
+// Array exotic object, as reached by `arr.name = v`: "length" goes through
+// ArraySetLength, an own accessor calls its setter, an own non-writable
+// property or a non-extensible array rejects the write (TypeError in strict
+// code, silently ignored otherwise), and an inherited setter wins over
+// creating a new own property.
+func (vm *VM) arraySetNamed(arr *ArrayObject, objVal *Value, propName string, valueToSet *Value) (bool, InterpretResult, Value) {
+	reject := func(msg string) (bool, InterpretResult, Value) {
+		if vm.IsInStrictMode() {
+			if excErr, ok := vm.NewTypeError(msg).(ExceptionError); ok {
+				vm.throwException(excErr.GetExceptionValue())
+				return false, InterpretRuntimeError, Undefined
+			}
+		}
+		return true, InterpretOK, *valueToSet
+	}
+	if propName == "length" {
+		// ArraySetLength steps 3-5 (toPrimitive handles a Number wrapper).
+		primValue := vm.toPrimitive(*valueToSet, "number")
+		if vm.unwinding {
+			return false, InterpretRuntimeError, Undefined
+		}
+		newLenFloat := primValue.ToFloat()
+		newLen := uint32(newLenFloat)
+		if newLenFloat != float64(newLen) || newLenFloat < 0 {
+			if excErr, ok := vm.NewRangeError("Invalid array length").(ExceptionError); ok {
+				vm.throwException(excErr.GetExceptionValue())
+				return false, InterpretRuntimeError, Undefined
+			}
+		}
+		if !arr.ArraySetLength(true, int(newLen), nil, nil, nil, false) {
+			return reject("Cannot assign to read only property 'length' of object '[object Array]'")
+		}
+		return true, InterpretOK, *valueToSet
+	}
+	if arr.HasAccessors() {
+		if _, setter, _, _, ok := arr.GetOwnAccessor(propName); ok {
+			if setter.Type() == TypeUndefined {
+				return reject(fmt.Sprintf("Cannot set property %s of [object Array] which has only a getter", propName))
+			}
+			if _, err := vm.Call(setter, *objVal, []Value{*valueToSet}); err != nil {
+				if ee, ok := err.(ExceptionError); ok {
+					vm.throwException(ee.GetExceptionValue())
+					return false, InterpretRuntimeError, Undefined
+				}
+				vm.ThrowTypeError(err.Error())
+				return false, InterpretRuntimeError, Undefined
+			}
+			return true, InterpretOK, *valueToSet
+		}
+	}
+	if idx, isIndex := tryParseArrayIndex(propName); isIndex {
+		if !arr.HasOwnIndexProperty(propName, idx) {
+			if handled, err := vm.ArrayPrototypeSetterFor(*objVal, idx, *valueToSet); err != nil {
+				if ee, ok := err.(ExceptionError); ok {
+					vm.throwException(ee.GetExceptionValue())
+				}
+				return false, InterpretRuntimeError, Undefined
+			} else if handled {
+				return true, InterpretOK, *valueToSet
+			}
+		}
+		if !arr.CanSetIndex(idx) {
+			return reject(fmt.Sprintf("Cannot assign to read only property '%s' of object '[object Array]'", propName))
+		}
+		arr.Set(idx, *valueToSet)
+		return true, InterpretOK, *valueToSet
+	}
+	if _, desc, exists := arr.GetOwnPropertyDescriptor(propName); exists {
+		if !desc.Writable || arr.frozen {
+			return reject(fmt.Sprintf("Cannot assign to read only property '%s' of object '[object Array]'", propName))
+		}
+		arr.SetOwn(propName, *valueToSet)
+		return true, InterpretOK, *valueToSet
+	}
+	if handled, ok, status, val := vm.checkCustomProtoChainAccessorSetter(vm.arrayProto(arr), propName, objVal, valueToSet); handled {
+		return ok, status, val
+	}
+	if !arr.IsExtensible() {
+		return reject(fmt.Sprintf("Cannot add property %s, object is not extensible", propName))
+	}
+	arr.SetOwn(propName, *valueToSet)
 	return true, InterpretOK, *valueToSet
 }

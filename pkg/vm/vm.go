@@ -10370,7 +10370,7 @@ startExecution:
 						}
 						continue
 					}
-					if !arr.HasIndex(i) {
+					if !arr.HasIndex(i) || !arr.IndexEnumerable(key) {
 						continue // hole - not an own property at all (paserati#300)
 					}
 					value := arr.Get(i)
@@ -23295,7 +23295,9 @@ func arrayForInOwnKeys(arr *ArrayObject) []string {
 			}
 		}
 		if arr.HasIndex(i) {
-			keys = append(keys, key)
+			if arr.IndexEnumerable(key) {
+				keys = append(keys, key)
+			}
 		} else if arr.propertyDesc != nil {
 			// Beyond maxDenseArrayDefineIndex, a defined data
 			// property is tracked in propertyDesc/properties
