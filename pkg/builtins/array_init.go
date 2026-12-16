@@ -431,266 +431,15 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}))
 
 	arrayProto.SetOwnNonEnumerable("slice", vm.NewNativeFunction(2, false, "slice", func(args []vm.Value) (vm.Value, error) {
-		thisVal := vmInstance.GetThis()
-		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
-		}
-		length, err := arrayLikeLength(vmInstance, thisVal)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		start := 0
-		if len(args) >= 1 && !args[0].IsUndefined() {
-			var err error
-			start, err = toIntegerOrInfinityWithVM(vmInstance, args[0])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-			if start < 0 {
-				start = length + start
-				if start < 0 {
-					start = 0
-				}
-			} else if start > length {
-				start = length
-			}
-		}
-		end := length
-		if len(args) >= 2 && !args[1].IsUndefined() {
-			var err error
-			end, err = toIntegerOrInfinityWithVM(vmInstance, args[1])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-			if end < 0 {
-				end = length + end
-				if end < 0 {
-					end = 0
-				}
-			} else if end > length {
-				end = length
-			}
-		}
-		if start >= end {
-			return vm.NewArray(), nil
-		}
-		// ArraySpeciesCreate(O, count) throws before any copying if count
-		// exceeds the max valid Array length - critically before the make()
-		// below, which would otherwise try to allocate count elements (up
-		// to 2^53-1 for an arbitrary array-like's declared length).
-		count := end - start
-		if err := checkArrayCreateLength(vmInstance, count); err != nil {
-			return vm.Undefined, err
-		}
-		// Only present indices are copied (HasProperty), so a hole stays a
-		// hole (paserati#547); the result's length is still count.
-		result := vm.NewArray()
-		resultArr := result.AsArray()
-		for i := start; i < end; i++ {
-			v, exists, err := arrayLikeGet(vmInstance, thisVal, i)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			if exists {
-				resultArr.Set(i-start, v)
-			}
-		}
-		resultArr.SetLength(count)
-		return result, nil
+		return arraySlice(vmInstance, args)
 	}))
 
 	arrayProto.SetOwnNonEnumerable("splice", vm.NewNativeFunction(2, true, "splice", func(args []vm.Value) (vm.Value, error) {
-		thisVal := vmInstance.GetThis()
-		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
-		}
-		length, err := arrayLikeLength(vmInstance, thisVal)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		start := 0
-		if len(args) >= 1 {
-			var err error
-			start, err = toIntegerOrInfinityWithVM(vmInstance, args[0])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-			if start < 0 {
-				start = length + start
-				if start < 0 {
-					start = 0
-				}
-			} else if start > length {
-				start = length
-			}
-		}
-		deleteCount := length - start
-		if len(args) >= 2 {
-			var err error
-			deleteCount, err = toIntegerOrInfinityWithVM(vmInstance, args[1])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-			if deleteCount < 0 {
-				deleteCount = 0
-			} else if deleteCount > length-start {
-				deleteCount = length - start
-			}
-		}
-		var itemsToInsert []vm.Value
-		if len(args) >= 2 {
-			itemsToInsert = args[2:]
-		}
-		itemCount := len(itemsToInsert)
-
-		// ArraySpeciesCreate(O, actualDeleteCount) throws before any copying
-		// if actualDeleteCount exceeds the max valid Array length (see
-		// checkArrayCreateLength) - actualDeleteCount is bounded by
-		// length-start, which can itself be huge for an arbitrary
-		// array-like's declared length.
-		if err := checkArrayCreateLength(vmInstance, deleteCount); err != nil {
-			return vm.Undefined, err
-		}
-
-		// Per spec step 8: if the resulting length would exceed 2^53-1,
-		// throw a TypeError before doing any shifting - length is already
-		// clamped to that bound by ToLength, but adding itemCount on top of
-		// an already-maxed length can legitimately push newLength one past
-		// it. Without this check, the shift loops below would attempt on
-		// the order of 2^53 iterations.
-		newLength := length - deleteCount + itemCount
-		if newLength > maxSafeInteger {
-			return vm.Undefined, vmInstance.NewTypeError("Invalid array length")
-		}
-
-		// Create array with deleted elements
-		deleted := vm.NewArray()
-		deletedArr := deleted.AsArray()
-		for i := 0; i < deleteCount; i++ {
-			v, _, err := arrayLikeGet(vmInstance, thisVal, start+i)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			deletedArr.Append(v)
-		}
-
-		if itemCount < deleteCount {
-			// Shift the tail left to close the gap
-			for i := start; i < length-deleteCount; i++ {
-				from, to := i+deleteCount, i+itemCount
-				v, exists, err := arrayLikeGet(vmInstance, thisVal, from)
-				if err != nil {
-					return vm.Undefined, err
-				}
-				if exists {
-					if err := arrayLikeSet(vmInstance, thisVal, to, v); err != nil {
-						return vm.Undefined, err
-					}
-				} else if err := arrayLikeDelete(vmInstance, thisVal, to); err != nil {
-					return vm.Undefined, err
-				}
-			}
-			for i := length; i > newLength; i-- {
-				if err := arrayLikeDelete(vmInstance, thisVal, i-1); err != nil {
-					return vm.Undefined, err
-				}
-			}
-		} else if itemCount > deleteCount {
-			// Shift the tail right to make room
-			for i := length - deleteCount; i > start; i-- {
-				from, to := i+deleteCount-1, i+itemCount-1
-				v, exists, err := arrayLikeGet(vmInstance, thisVal, from)
-				if err != nil {
-					return vm.Undefined, err
-				}
-				if exists {
-					if err := arrayLikeSet(vmInstance, thisVal, to, v); err != nil {
-						return vm.Undefined, err
-					}
-				} else if err := arrayLikeDelete(vmInstance, thisVal, to); err != nil {
-					return vm.Undefined, err
-				}
-			}
-		}
-		for i, item := range itemsToInsert {
-			if err := arrayLikeSet(vmInstance, thisVal, start+i, item); err != nil {
-				return vm.Undefined, err
-			}
-		}
-		if err := arrayLikeSetLength(vmInstance, thisVal, newLength); err != nil {
-			return vm.Undefined, err
-		}
-		return deleted, nil
+		return arraySplice(vmInstance, args)
 	}))
 
 	arrayProto.SetOwnNonEnumerable("concat", vm.NewNativeFunction(1, true, "concat", func(args []vm.Value) (vm.Value, error) {
-		thisVal := vmInstance.GetThis()
-		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
-		}
-		result := vm.NewArray()
-		resultArr := result.AsArray()
-
-		// n tracks the total element count appended so far across every
-		// item, so the "would exceed 2^53-1" check below applies to the
-		// combined result, not just one item - per spec step 5.c.iii, this
-		// must be checked (and throw TypeError) *before* spreading a given
-		// item's elements, since a spreadable array-like can freely declare
-		// any "length" up to 2^53-1 and a bare loop over it would otherwise
-		// take on the order of 2^53 iterations.
-		n := 0
-		appendItem := func(item vm.Value) error {
-			spreadable, err := isConcatSpreadable(vmInstance, item)
-			if err != nil {
-				return err
-			}
-			if !spreadable {
-				if n+1 > maxSafeInteger {
-					return vmInstance.NewTypeError("Invalid array length")
-				}
-				resultArr.Append(item)
-				n++
-				return nil
-			}
-			length, err := arrayLikeLength(vmInstance, item)
-			if err != nil {
-				return err
-			}
-			if n+length > maxSafeInteger {
-				return vmInstance.NewTypeError("Invalid array length")
-			}
-			for i := 0; i < length; i++ {
-				v, _, err := arrayLikeGet(vmInstance, item, i)
-				if err != nil {
-					return err
-				}
-				resultArr.Append(v)
-			}
-			n += length
-			return nil
-		}
-
-		if err := appendItem(thisVal); err != nil {
-			return vm.Undefined, err
-		}
-		for _, arg := range args {
-			if err := appendItem(arg); err != nil {
-				return vm.Undefined, err
-			}
-		}
-		return result, nil
+		return arrayConcat(vmInstance, args)
 	}))
 
 	// Array.prototype.toLocaleString(locales, options) (ECMA-402 13.4.1): each
@@ -1128,130 +877,11 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}))
 
 	arrayProto.SetOwnNonEnumerable("filter", vm.NewNativeFunction(1, false, "filter", func(args []vm.Value) (vm.Value, error) {
-		// 1. Let O be ? ToObject(this value).
-		thisVal := vmInstance.GetThis()
-		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
-			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.filter called on null or undefined")
-		}
-
-		// 2. Let len be ? LengthOfArrayLike(O). - MUST access length BEFORE checking callback
-		length, err := arrayLikeLength(vmInstance, thisVal)
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		// 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-		var callback vm.Value
-		if len(args) >= 1 {
-			callback = args[0]
-		} else {
-			callback = vm.Undefined
-		}
-		if !callback.IsCallable() {
-			callbackStr := "undefined"
-			if callback.Type() != vm.TypeUndefined {
-				callbackStr = callback.ToString()
-			}
-			return vm.Undefined, vmInstance.NewTypeError(fmt.Sprintf("%s is not a function", callbackStr))
-		}
-
-		// Get thisArg (second argument to filter)
-		var thisArg vm.Value
-		if len(args) >= 2 {
-			thisArg = args[1]
-		} else {
-			thisArg = vm.Undefined
-		}
-
-		result := vm.NewArray()
-		resultArr := result.AsArray()
-
-		for i := 0; i < length; i++ {
-			// Only call callback for indices that actually exist (sparse array support)
-			element, exists, err := arrayLikeGet(vmInstance, thisVal, i)
-			if err != nil {
-				return vm.NewArray(), err
-			}
-			if !exists {
-				continue
-			}
-			test, err := vmInstance.CallArgs3(callback, thisArg, element, vm.NumberValue(float64(i)), thisVal)
-			if err != nil {
-				return vm.NewArray(), err
-			}
-			if test.IsTruthy() {
-				resultArr.Append(element)
-			}
-		}
-		return result, nil
+		return arrayFilter(vmInstance, args)
 	}))
 
 	arrayProto.SetOwnNonEnumerable("map", vm.NewNativeFunction(1, false, "map", func(args []vm.Value) (vm.Value, error) {
-		// 1. Let O be ? ToObject(this value).
-		thisVal := vmInstance.GetThis()
-		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
-			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.map called on null or undefined")
-		}
-
-		// 2. Let len be ? LengthOfArrayLike(O). - MUST access length BEFORE checking callback
-		length, err := arrayLikeLength(vmInstance, thisVal)
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		// 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-		var callback vm.Value
-		if len(args) >= 1 {
-			callback = args[0]
-		} else {
-			callback = vm.Undefined
-		}
-		if !callback.IsCallable() {
-			callbackStr := "undefined"
-			if callback.Type() != vm.TypeUndefined {
-				callbackStr = callback.ToString()
-			}
-			return vm.Undefined, vmInstance.NewTypeError(fmt.Sprintf("%s is not a function", callbackStr))
-		}
-
-		// Get thisArg (second argument to map)
-		var thisArg vm.Value
-		if len(args) >= 2 {
-			thisArg = args[1]
-		} else {
-			thisArg = vm.Undefined
-		}
-
-		// ArraySpeciesCreate/ArrayCreate(len) throws before any iteration if
-		// len exceeds the max valid Array length - critically, this must
-		// happen before the loop below, not after: len can be up to 2^53-1
-		// (ToLength) for an arbitrary array-like receiver, and a bare loop
-		// over a multi-billion length would otherwise hang the process.
-		if err := checkArrayCreateLength(vmInstance, length); err != nil {
-			return vm.Undefined, err
-		}
-
-		// Create result array with same length (for sparse array support)
-		result := vm.NewArray()
-		resultArr := result.AsArray()
-		resultArr.SetLength(length)
-
-		for i := 0; i < length; i++ {
-			// Only call callback for indices that actually exist (sparse array support)
-			element, exists, err := arrayLikeGet(vmInstance, thisVal, i)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			if !exists {
-				continue
-			}
-			mappedValue, err := vmInstance.CallArgs3(callback, thisArg, element, vm.NumberValue(float64(i)), thisVal)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			resultArr.Set(i, mappedValue)
-		}
-		return result, nil
+		return arrayMap(vmInstance, args)
 	}))
 
 	arrayProto.SetOwnNonEnumerable("forEach", vm.NewNativeFunction(1, false, "forEach", func(args []vm.Value) (vm.Value, error) {
@@ -1892,119 +1522,12 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Array.prototype.flat - flatten nested arrays
 	arrayProto.SetOwnNonEnumerable("flat", vm.NewNativeFunction(0, false, "flat", func(args []vm.Value) (vm.Value, error) {
-		// 1. Let O be ? ToObject(this value).
-		thisVal := vmInstance.GetThis()
-		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
-			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.flat called on null or undefined")
-		}
-
-		// 3. Let depthNum be ? ToIntegerOrInfinity(depth) (default 1)
-		depth := 1
-		if len(args) >= 1 && args[0].Type() != vm.TypeUndefined {
-			var err error
-			depth, err = toIntegerOrInfinityWithVM(vmInstance, args[0])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-		}
-
-		result := vm.NewArray()
-		resultArr := result.AsArray()
-
-		// Helper function to flatten recursively
-		var flattenInto func(source vm.Value, currentDepth int) error
-		flattenInto = func(source vm.Value, currentDepth int) error {
-			length, err := arrayLikeLength(vmInstance, source)
-			if err != nil {
-				return err
-			}
-			for i := 0; i < length; i++ {
-				element, exists, err := arrayLikeGet(vmInstance, source, i)
-				if err != nil {
-					return err
-				}
-				if !exists {
-					continue
-				}
-				if currentDepth > 0 && element.Type() == vm.TypeArray {
-					if err := flattenInto(element, currentDepth-1); err != nil {
-						return err
-					}
-				} else {
-					resultArr.Append(element)
-				}
-			}
-			return nil
-		}
-
-		if err := flattenInto(thisVal, depth); err != nil {
-			return vm.Undefined, err
-		}
-		return result, nil
+		return arrayFlat(vmInstance, args)
 	}))
 
 	// Array.prototype.flatMap - map then flatten by one level
 	arrayProto.SetOwnNonEnumerable("flatMap", vm.NewNativeFunction(1, false, "flatMap", func(args []vm.Value) (vm.Value, error) {
-		// 1. Let O be ? ToObject(this value).
-		thisVal := vmInstance.GetThis()
-		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
-			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.flatMap called on null or undefined")
-		}
-
-		// 3. If IsCallable(mapperFunction) is false, throw a TypeError exception.
-		var mapper vm.Value
-		if len(args) >= 1 {
-			mapper = args[0]
-		} else {
-			mapper = vm.Undefined
-		}
-		if !mapper.IsCallable() {
-			return vm.Undefined, vmInstance.NewTypeError("flatMap mapper is not a function")
-		}
-
-		// Get thisArg (second argument to flatMap)
-		var thisArg vm.Value
-		if len(args) >= 2 {
-			thisArg = args[1]
-		} else {
-			thisArg = vm.Undefined
-		}
-
-		result := vm.NewArray()
-		resultArr := result.AsArray()
-
-		// Get length and iterate
-		length, err := arrayLikeLength(vmInstance, thisVal)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		for i := 0; i < length; i++ {
-			element, exists, err := arrayLikeGet(vmInstance, thisVal, i)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			if !exists {
-				continue
-			}
-			mapped, err := vmInstance.CallArgs3(mapper, thisArg, element, vm.NumberValue(float64(i)), thisVal)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			// Flatten by one level
-			if mapped.Type() == vm.TypeArray {
-				mappedArr := mapped.AsArray()
-				for j := 0; j < mappedArr.Length(); j++ {
-					resultArr.Append(mappedArr.Get(j))
-				}
-			} else {
-				resultArr.Append(mapped)
-			}
-		}
-
-		return result, nil
+		return arrayFlatMap(vmInstance, args)
 	}))
 
 	// Array.prototype.toSorted - non-mutating sort
@@ -2681,6 +2204,12 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	arrayProto.SetOwnNonEnumerable("entries", entriesFn)
 
 	arrayCtor := ctorWithProps
+	// %Array% of this realm: ArraySpeciesCreate recognises another realm's
+	// %Array% through GetFunctionRealm and this intrinsic slot.
+	vmInstance.ArrayConstructor = arrayCtor
+	if arrayCtor.Type() == vm.TypeNativeFunctionWithProps && vmInstance.CurrentRealm() != nil {
+		arrayCtor.AsNativeFunctionWithProps().HomeRealm = vmInstance.CurrentRealm()
+	}
 
 	// Set constructor property on Array.prototype to point to Array constructor
 	arrayProto.SetOwnNonEnumerable("constructor", arrayCtor)
