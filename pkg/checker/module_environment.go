@@ -15,6 +15,9 @@ type ModuleEnvironment struct {
 	// Module-specific information
 	ModulePath   string               // Current module's resolved path
 	ModuleLoader modules.ModuleLoader // Reference to module loader
+	// ESMFormat marks a module of ECMAScript format under node16 rules,
+	// whose namespace import of a JSON module has only a default.
+	ESMFormat bool
 
 	// Import/Export tracking
 	ImportedNames map[string]*ImportBinding // local_name -> import info
@@ -207,7 +210,7 @@ func (me *ModuleEnvironment) ResolveImportedType(localName string) types.Type {
 			}
 		} else if sourceModule != nil && sourceModule.IsJSON && sourceModule.Exports == nil {
 			if sourceModule.Source != nil {
-				if t := jsonImportType(sourceModule.Source.Content, binding.SourceName, binding.ImportType == ImportNamespace); t != nil {
+				if t := jsonImportTypeFor(sourceModule.Source.Content, binding.SourceName, binding.ImportType == ImportNamespace, me.ESMFormat); t != nil {
 					binding.ResolvedType = t
 				}
 			}
