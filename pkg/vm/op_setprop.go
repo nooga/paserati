@@ -2,7 +2,6 @@ package vm
 
 import (
 	"fmt"
-	"strconv"
 )
 
 const debugOpSetProp = false
@@ -898,9 +897,14 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 		if ta == nil {
 			return true, InterpretOK, *valueToSet
 		}
-		// Check for numeric string index
-		if idx, err := strconv.Atoi(propName); err == nil && idx >= 0 && idx < ta.GetLength() {
-			ta.SetElement(idx, *valueToSet)
+		// 10.4.5.5 [[Set]]: a canonical numeric index string (including
+		// "-0", "1.5", "-1", "Infinity") never reaches the ordinary path -
+		// TypedArraySetElement converts the value (observable) and writes
+		// only a valid integer index.
+		if idx, ok := CanonicalNumericIndexString(propName); ok {
+			if !vm.typedArraySetForInterpreter(ta, idx, *valueToSet) {
+				return false, InterpretRuntimeError, Undefined
+			}
 		} else {
 			// Non-index property - an ordinary own property on the side
 			// table, with the same inherited-accessor precedence and

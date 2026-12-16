@@ -222,11 +222,20 @@ func reflectHas(vmInstance *vm.VM, target vm.Value, key vm.Value) (bool, error) 
 	// (10.4.5.2); anything else is an ordinary side-table/prototype lookup.
 	if target.Type() == vm.TypeTypedArray {
 		if !isSym {
-			if idx, numeric := canonicalNumericIndex(name); numeric {
-				return idx >= 0 && idx < target.AsTypedArray().GetLength(), nil
+			if idx, numeric := vm.CanonicalNumericIndexString(name); numeric {
+				return target.AsTypedArray().IsValidIntegerIndex(idx), nil
 			}
 		}
-		return vmInstance.SideTableHasProperty(target, propKey), nil
+		// OrdinaryHasProperty: own side-table property, else the parent's
+		// [[HasProperty]] - which may be a Proxy whose `has` trap throws.
+		if props := vm.OwnPropertiesTable(target); props != nil && props.HasOwnByKey(propKey) {
+			return true, nil
+		}
+		proto := vmInstance.PrototypeOf(target)
+		if proto.Type() == vm.TypeNull || proto.Type() == vm.TypeUndefined {
+			return false, nil
+		}
+		return reflectHas(vmInstance, proto, key)
 	}
 	// Buffers, DataView, the weak kinds, generators: own side-table
 	// property, else the instance's own [[Prototype]] chain. These used to

@@ -209,7 +209,11 @@ func orUnknown(s string) string {
 // tests; one that doesn't is reported as an infrastructure error.
 func runVariant(testFile, src string, meta testMeta, variant string, opts runOptions) outcome {
 	sink := &printSink{echo: opts.verbose && !opts.jsonMode}
-	pas := newTest262Paserati(testFile, sink, opts)
+	agents := newAgentHost()
+	pas := newTest262PaseratiWithAgents(testFile, sink, agents, opts)
+	if meta.flag("CanBlockIsFalse") {
+		builtins.SetAgentCanBlock(pas.GetVM(), false)
+	}
 	done := make(chan outcome, 1)
 	go func() {
 		var out outcome
@@ -222,6 +226,8 @@ func runVariant(testFile, src string, meta testMeta, variant string, opts runOpt
 			}
 			// Cleanup runs only here: the timeout path must not tear down a
 			// runtime this goroutine may still be using.
+			agents.stopAll()
+			builtins.SetAgentCanBlock(pas.GetVM(), true)
 			pas.Cleanup()
 			done <- out
 		}()
@@ -380,7 +386,13 @@ func errorTypeName(v *vm.VM, thrown vm.Value) string {
 // newTest262Paserati creates a runtime with the Test262 globals, resolving
 // modules relative to the test file.
 func newTest262Paserati(testFile string, sink *printSink, opts runOptions) *driver.Paserati {
-	inits := append(builtins.GetStandardInitializers(), &Test262Initializer{sink: sink})
+	return newTest262PaseratiWithAgents(testFile, sink, nil, opts)
+}
+
+// newTest262PaseratiWithAgents is newTest262Paserati with $262.agent backed
+// by agents.
+func newTest262PaseratiWithAgents(testFile string, sink *printSink, agents *agentHost, opts runOptions) *driver.Paserati {
+	inits := append(builtins.GetStandardInitializers(), &Test262Initializer{sink: sink, agents: agents})
 	if opts.extraInitializers != nil {
 		inits = append(inits, opts.extraInitializers()...)
 	}

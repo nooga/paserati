@@ -25,8 +25,8 @@ func (u *Uint8ClampedArrayInitializer) InitTypes(ctx *TypeContext) error {
 		WithSimpleCallSignature([]types.Type{types.Any}, uint8ClampedArrayProtoType).                                   // Uint8ClampedArray(buffer, byteOffset?, length?)
 		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, uint8ClampedArrayProtoType). // Uint8ClampedArray(array)
 		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewSimpleFunction([]types.Type{types.Any}, uint8ClampedArrayProtoType)).
-		WithProperty("of", types.NewSimpleFunction([]types.Type{}, uint8ClampedArrayProtoType)).
+		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, uint8ClampedArrayProtoType, []bool{false, true, true})).
+		WithProperty("of", types.NewVariadicFunction([]types.Type{}, uint8ClampedArrayProtoType, &types.ArrayType{ElementType: types.Any})).
 		WithProperty("prototype", uint8ClampedArrayProtoType)
 
 	return ctx.DefineGlobal("Uint8ClampedArray", uint8ClampedArrayCtorType)
@@ -48,8 +48,6 @@ func (u *Uint8ClampedArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Set up constructor properties with correct descriptors (BYTES_PER_ELEMENT, prototype)
 	SetupTypedArrayConstructorProperties(ctorWithProps, uint8ClampedArrayProto, 1)
-
-
 
 	// Set constructor property on prototype
 	uint8ClampedArrayProto.SetOwnNonEnumerable("constructor", ctorWithProps)

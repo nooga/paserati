@@ -25,8 +25,8 @@ func (u *Uint16ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		WithSimpleCallSignature([]types.Type{types.Any}, uint16ArrayProtoType).                                   // Uint16Array(buffer, byteOffset?, length?)
 		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, uint16ArrayProtoType). // Uint16Array(array)
 		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewSimpleFunction([]types.Type{types.Any}, uint16ArrayProtoType)).
-		WithProperty("of", types.NewSimpleFunction([]types.Type{}, uint16ArrayProtoType)).
+		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, uint16ArrayProtoType, []bool{false, true, true})).
+		WithProperty("of", types.NewVariadicFunction([]types.Type{}, uint16ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
 		WithProperty("prototype", uint16ArrayProtoType)
 
 	return ctx.DefineGlobal("Uint16Array", uint16ArrayCtorType)
@@ -48,8 +48,6 @@ func (u *Uint16ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Set up constructor properties with correct descriptors (BYTES_PER_ELEMENT, prototype)
 	SetupTypedArrayConstructorProperties(ctorWithProps, uint16ArrayProto, 2)
-
-
 
 	// Set constructor property on prototype
 	uint16ArrayProto.SetOwnNonEnumerable("constructor", ctorWithProps)

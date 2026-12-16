@@ -2,7 +2,6 @@ package builtins
 
 import (
 	"math/big"
-	"strconv"
 
 	"github.com/nooga/paserati/pkg/types"
 	"github.com/nooga/paserati/pkg/vm"
@@ -40,7 +39,7 @@ func (i *TypedArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	typedArrayProto := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
 
 	// Set up all the common TypedArray prototype methods with proper error checking
-	convertElement := setupTypedArrayPrototypeWithErrors(typedArrayProto, vmInstance)
+	setupTypedArrayPrototypeWithErrors(typedArrayProto, vmInstance)
 
 	// Add Symbol.iterator to TypedArray.prototype (must point to values method)
 	// Per ECMAScript spec, %TypedArray%.prototype[@@iterator] is the same function as %TypedArray%.prototype.values
@@ -130,16 +129,22 @@ func (i *TypedArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Create the abstract TypedArray constructor
 	// Calling TypedArray() directly should throw a TypeError
-	typedArrayCtor := vm.NewConstructorWithProps(-1, true, "TypedArray", func(args []vm.Value) (vm.Value, error) {
+	typedArrayCtor := vm.NewConstructorWithProps(0, true, "TypedArray", func(args []vm.Value) (vm.Value, error) {
 		return vm.Undefined, vmInstance.NewTypeError("Abstract class TypedArray not directly constructable")
 	})
 
 	// Add prototype property
 	typedArrayCtor.AsNativeFunctionWithProps().Properties.DefineFixedProperty("prototype", vm.NewValueFromPlainObject(typedArrayProto))
 
-	// %TypedArray%.from and %TypedArray%.of (ES 23.2.2.1-2): inherited by
-	// every concrete constructor, using `this` as the constructor.
-	installTypedArrayFromOf(vmInstance, typedArrayCtor.AsNativeFunctionWithProps().Properties, convertElement)
+	// Add TypedArray.from() static method
+	typedArrayCtor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("from", vm.NewNativeFunction(1, false, "from", func(args []vm.Value) (vm.Value, error) {
+		return finishNative(typedArrayFrom(vmInstance, args))
+	}))
+
+	// Add TypedArray.of() static method
+	typedArrayCtor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("of", vm.NewNativeFunction(0, true, "of", func(args []vm.Value) (vm.Value, error) {
+		return finishNative(typedArrayOf(vmInstance, args))
+	}))
 
 	// Set constructor property on prototype
 	typedArrayProto.SetOwnNonEnumerable("constructor", typedArrayCtor)
@@ -154,9 +159,7 @@ func (i *TypedArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 }
 
 // setupTypedArrayPrototypeWithErrors adds common TypedArray prototype methods with proper error checking.
-// It returns the element-value conversion (ToBigInt or ToNumber by content
-// type) for %TypedArray%.from and .of.
-func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM) typedArrayElementConverter {
+func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM) {
 	// Helper function to validate TypedArray 'this' value
 	validateTypedArray := func(thisVal vm.Value, methodName string) (*vm.TypedArrayObject, error) {
 		ta := thisVal.AsTypedArray()
@@ -197,78 +200,18 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 	// It creates a new TypedArray using the species constructor if available
 	// Returns the new TypedArray value and any error
 	typedArraySpeciesCreate := func(thisVal vm.Value, elementType vm.TypedArrayKind, elements []vm.Value) (vm.Value, error) {
-		ta := thisVal.AsTypedArray()
-		if ta == nil {
-			// Use default: create directly
+		if thisVal.AsTypedArray() == nil {
 			return vm.NewTypedArray(elementType, elements, 0, 0), nil
 		}
-
-		// Step 2: Get constructor property
-		ctorVal, err := vmInstance.GetProperty(thisVal, "constructor")
+		newTA, result, err := typedArraySpeciesCreateLen(vmInstance, thisVal, len(elements))
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		// Step 3: If C is undefined, use default constructor
-		if ctorVal.IsUndefined() {
-			return vm.NewTypedArray(elementType, elements, 0, 0), nil
-		}
-
-		// Step 4: If C is not an Object, throw TypeError
-		if !ctorVal.IsObject() && !ctorVal.IsCallable() {
-			return vm.Undefined, vmInstance.NewTypeError("TypedArray.prototype method called on array with invalid constructor")
-		}
-
-		// Step 5: Get Symbol.species from constructor
-		var species vm.Value
-		speciesVal, found, err := vmInstance.GetSymbolPropertyWithGetter(ctorVal, vmInstance.SymbolSpecies)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		if found {
-			species = speciesVal
-		}
-
-		// Step 6: If species is undefined or null, use default constructor
-		if species.Type() == 0 || species.IsUndefined() || species.Type() == vm.TypeNull {
-			return vm.NewTypedArray(elementType, elements, 0, 0), nil
-		}
-
-		// Step 7: If species is not a constructor, throw TypeError
-		if !vmInstance.IsConstructor(species) {
-			return vm.Undefined, vmInstance.NewTypeError("@@species is not a constructor")
-		}
-
-		// Step 8: Call species constructor with the length argument
-		lengthArg := vm.Number(float64(len(elements)))
-		result, err := vmInstance.Construct(species, []vm.Value{lengthArg})
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		// Verify result is a TypedArray
-		newTA := result.AsTypedArray()
-		if newTA == nil {
-			return vm.Undefined, vmInstance.NewTypeError("@@species constructor did not return a TypedArray")
-		}
-
-		// TypedArrayCreate's ValidateTypedArray(newTypedArray) step: the
-		// constructor may have returned an array over an already-detached
-		// buffer (e.g. by detaching it itself before returning).
-		if newTA.IsOutOfBounds() {
-			return vm.Undefined, vmInstance.NewTypeError("TypedArray species constructor returned a detached TypedArray")
-		}
-
-		// Step 3a of TypedArrayCreate: If the new array's length < requested length, throw TypeError
-		if newTA.GetLength() < len(elements) {
-			return vm.Undefined, vmInstance.NewTypeError("TypedArray species constructor returned array with insufficient length")
-		}
-
-		// Copy elements to the new TypedArray
 		for i, elem := range elements {
-			newTA.SetElement(i, elem)
+			if err := vmInstance.TypedArraySetElement(newTA, float64(i), elem); err != nil {
+				return vm.Undefined, err
+			}
 		}
-
 		return result, nil
 	}
 
@@ -390,146 +333,29 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 
 	// indexOf(searchElement, fromIndex?) - returns first index of element
 	proto.SetOwnNonEnumerable("indexOf", vm.NewNativeFunction(1, false, "indexOf", func(args []vm.Value) (vm.Value, error) {
-		thisArray := vmInstance.GetThis()
-		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.indexOf")
+		ta, err := validateTypedArray(vmInstance.GetThis(), "%TypedArray%.prototype.indexOf")
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		if len(args) == 0 {
-			return vm.Number(-1), nil
-		}
-
-		searchElement := args[0]
-		fromIndex := 0
-		if len(args) > 1 {
-			fromIndex, err = toIntegerOrInfinity(args[1])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-		}
-
-		length := ta.GetLength()
-		if fromIndex < 0 {
-			fromIndex = length + fromIndex
-			if fromIndex < 0 {
-				fromIndex = 0
-			}
-		}
-
-		// fromIndex's valueOf() may have detached the buffer; per spec every
-		// index's HasProperty is then false, so no comparison ever runs
-		// (crucially, this must NOT fall through to comparing GetElement's
-		// undefined-for-detached reads against searchElement, which would
-		// wrongly "find" undefined at index 0 when searching for undefined).
-		if ta.IsOutOfBounds() {
-			return vm.Number(-1), nil
-		}
-
-		for i := fromIndex; i < length; i++ {
-			elem := ta.GetElement(i)
-			if elem.StrictlyEquals(searchElement) {
-				return vm.Number(float64(i)), nil
-			}
-		}
-
-		return vm.Number(-1), nil
+		return finishNative(typedArraySearch(vmInstance, ta, args, "indexOf"))
 	}))
 
 	// lastIndexOf(searchElement, fromIndex?) - returns last index of element
 	proto.SetOwnNonEnumerable("lastIndexOf", vm.NewNativeFunction(1, false, "lastIndexOf", func(args []vm.Value) (vm.Value, error) {
-		thisArray := vmInstance.GetThis()
-		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.lastIndexOf")
+		ta, err := validateTypedArray(vmInstance.GetThis(), "%TypedArray%.prototype.lastIndexOf")
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		if len(args) == 0 {
-			return vm.Number(-1), nil
-		}
-
-		searchElement := args[0]
-		length := ta.GetLength()
-		fromIndex := length - 1
-		if len(args) > 1 {
-			fromIndex, err = toIntegerOrInfinity(args[1])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-		}
-		if fromIndex < 0 {
-			fromIndex = length + fromIndex
-		}
-		if fromIndex >= length {
-			fromIndex = length - 1
-		}
-
-		// See indexOf's comment: a detached buffer means no index is
-		// present, full stop - not "every element reads as undefined".
-		if ta.IsOutOfBounds() {
-			return vm.Number(-1), nil
-		}
-
-		for i := fromIndex; i >= 0; i-- {
-			elem := ta.GetElement(i)
-			if elem.StrictlyEquals(searchElement) {
-				return vm.Number(float64(i)), nil
-			}
-		}
-
-		return vm.Number(-1), nil
+		return finishNative(typedArraySearch(vmInstance, ta, args, "lastIndexOf"))
 	}))
 
 	// includes(searchElement, fromIndex?) - returns true if element is found
 	proto.SetOwnNonEnumerable("includes", vm.NewNativeFunction(1, false, "includes", func(args []vm.Value) (vm.Value, error) {
-		thisArray := vmInstance.GetThis()
-		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.includes")
+		ta, err := validateTypedArray(vmInstance.GetThis(), "%TypedArray%.prototype.includes")
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		// Per spec, len is captured before ToIntegerOrInfinity(fromIndex),
-		// which may run user code (valueOf) that detaches/shrinks the
-		// buffer - see detached-buffer-during-fromIndex-returns-true-for-undefined.js.
-		length := ta.GetLength()
-
-		if len(args) == 0 {
-			return vm.False, nil
-		}
-
-		searchElement := args[0]
-		fromIndex := 0
-		if len(args) > 1 {
-			fromIndex, err = toIntegerOrInfinity(args[1])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-		}
-
-		if fromIndex < 0 {
-			fromIndex = length + fromIndex
-			if fromIndex < 0 {
-				fromIndex = 0
-			}
-		}
-
-		for i := fromIndex; i < length; i++ {
-			elem := ta.GetElement(i)
-			if elem.StrictlyEquals(searchElement) {
-				return vm.True, nil
-			}
-		}
-
-		return vm.False, nil
+		return finishNative(typedArraySearch(vmInstance, ta, args, "includes"))
 	}))
 
 	// join(separator?) - joins elements into a string
@@ -579,32 +405,13 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 		return vm.NewString(result), nil
 	}))
 
-	// toString() - joins elements with comma
-	proto.SetOwnNonEnumerable("toString", vm.NewNativeFunction(0, false, "toString", func(args []vm.Value) (vm.Value, error) {
-		thisArray := vmInstance.GetThis()
-		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.toString")
-		if err != nil {
-			return vm.Undefined, err
+	// %TypedArray%.prototype.toString is the same function object as
+	// Array.prototype.toString (23.2.3.32).
+	if vmInstance.ArrayPrototype.Type() == vm.TypeObject {
+		if fn, ok := vmInstance.ArrayPrototype.AsPlainObject().GetOwn("toString"); ok {
+			proto.SetOwnNonEnumerable("toString", fn)
 		}
-
-		length := ta.GetLength()
-		if length == 0 {
-			return vm.NewString(""), nil
-		}
-
-		result := ""
-		for i := 0; i < length; i++ {
-			if i > 0 {
-				result += ","
-			}
-			elem := ta.GetElement(i)
-			if !elem.IsUndefined() && elem.Type() != vm.TypeNull {
-				result += elem.ToString()
-			}
-		}
-
-		return vm.NewString(result), nil
-	}))
+	}
 
 	// reverse() - reverses in place
 	proto.SetOwnNonEnumerable("reverse", vm.NewNativeFunction(0, false, "reverse", func(args []vm.Value) (vm.Value, error) {
@@ -832,7 +639,7 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 		}
 
 		// Step 10: TypedArraySpeciesCreate
-		return typedArraySpeciesCreate(thisArray, ta.GetElementType(), kept)
+		return finishNative(typedArraySpeciesCreate(thisArray, ta.GetElementType(), kept))
 	}))
 
 	// map(callback, thisArg?) - returns new array with mapped elements
@@ -856,19 +663,22 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 		}
 
 		length := ta.GetLength()
-		mapped := make([]vm.Value, length)
-
+		// Step 5: TypedArraySpeciesCreate(O, «len») before any callback.
+		newTA, result, err := typedArraySpeciesCreateLen(vmInstance, thisArray, length)
+		if err != nil {
+			return finishNative(vm.Undefined, err)
+		}
 		for i := 0; i < length; i++ {
 			elem := ta.GetElement(i)
-			result, err := vmInstance.CallArgs3(callback, thisArg, elem, vm.Number(float64(i)), thisArray)
+			mappedValue, err := vmInstance.CallArgs3(callback, thisArg, elem, vm.Number(float64(i)), thisArray)
 			if err != nil {
 				return vm.Undefined, err
 			}
-			mapped[i] = result
+			if err := vmInstance.TypedArraySetElement(newTA, float64(i), mappedValue); err != nil {
+				return finishNative(vm.Undefined, err)
+			}
 		}
-
-		// Step 6: TypedArraySpeciesCreate
-		return typedArraySpeciesCreate(thisArray, ta.GetElementType(), mapped)
+		return result, nil
 	}))
 
 	// reduce(callback, initialValue?) - reduces array to single value
@@ -1033,20 +843,45 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 			count = 0
 		}
 
-		// Step 11.c: If count > 0 and buffer is detached, throw TypeError
-		// (Buffer might have been detached during argument coercion via valueOf)
-		if count > 0 && ta.IsOutOfBounds() {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot perform %TypedArray%.prototype.copyWithin on a detached ArrayBuffer")
-		}
-
-		// Copy to temporary to handle overlapping
-		temp := make([]vm.Value, count)
-		for i := 0; i < count; i++ {
-			temp[i] = ta.GetElement(start + i)
-		}
-
-		for i := 0; i < count; i++ {
-			ta.SetElement(target+i, temp[i])
+		// Step 17: the coercions may have detached or shrunk the buffer;
+		// re-check, then move bytes within the current byte limit only
+		// (memmove direction as the spec's byte loop).
+		if count > 0 {
+			if ta.IsOutOfBounds() {
+				return vm.Undefined, vmInstance.NewTypeError("Cannot perform %TypedArray%.prototype.copyWithin on a detached or out-of-bounds TypedArray")
+			}
+			es := ta.GetBytesPerElement()
+			byteOffset := ta.GetByteOffset()
+			curLen := ta.GetLength()
+			// count = min(count, len - startIndex, len - targetIndex)
+			if c := curLen - start; count > c {
+				count = c
+			}
+			if c := curLen - target; count > c {
+				count = c
+			}
+			if count < 0 {
+				count = 0
+			}
+			limit := curLen*es + byteOffset
+			to := target*es + byteOffset
+			from := start*es + byteOffset
+			countBytes := count * es
+			data := ta.GetBufferData().GetData()
+			dir := 1
+			if from < to && to < from+countBytes {
+				dir = -1
+				from += countBytes - 1
+				to += countBytes - 1
+			}
+			for ; countBytes > 0; countBytes-- {
+				if from >= limit || to >= limit {
+					break
+				}
+				data[to] = data[from]
+				from += dir
+				to += dir
+			}
 		}
 
 		return thisArray, nil
@@ -1065,6 +900,7 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 		// is omitted (ToBigInt(undefined) throws) - and that conversion can
 		// run a user-defined valueOf()/toString() that detaches the buffer,
 		// which the out-of-bounds check below must then catch.
+		length := ta.GetLength()
 		var rawValue vm.Value = vm.Undefined
 		if len(args) > 0 {
 			rawValue = args[0]
@@ -1076,45 +912,29 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 			}
 			return vm.Undefined, err
 		}
-		start := 0
-		end := ta.GetLength()
-		if len(args) > 1 && !args[1].IsUndefined() {
-			start, err = toIntegerOrInfinity(args[1])
+		// len is the length before any coercion (step 3); start/end are
+		// relative to it, then clamped to the possibly-shrunk current
+		// length once bounds are re-checked (steps 12-14).
+		start, end := 0, length
+		if len(args) > 1 {
+			rel, err := toIntegerOrInfinityFloat(vmInstance, args[1])
 			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
+				return finishNative(vm.Undefined, err)
 			}
-			if start < 0 {
-				start = ta.GetLength() + start
-			}
-			if start < 0 {
-				start = 0
-			}
+			start = clampRelativeIndexF(rel, length)
 		}
 		if len(args) > 2 && !args[2].IsUndefined() {
-			end, err = toIntegerOrInfinity(args[2])
+			rel, err := toIntegerOrInfinityFloat(vmInstance, args[2])
 			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
+				return finishNative(vm.Undefined, err)
 			}
-			if end < 0 {
-				end = ta.GetLength() + end
-			}
-			if end < 0 {
-				end = 0
-			}
-			if end > ta.GetLength() {
-				end = ta.GetLength()
-			}
+			end = clampRelativeIndexF(rel, length)
 		}
-		// Step 9: buffer may have been detached by value/start/end's
-		// valueOf(); re-check before writing anything.
 		if ta.IsOutOfBounds() {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot perform %TypedArray%.prototype.fill on a detached ArrayBuffer")
+			return vm.Undefined, vmInstance.NewTypeError("Cannot perform %TypedArray%.prototype.fill on a detached or out-of-bounds TypedArray")
+		}
+		if l := ta.GetLength(); end > l {
+			end = l
 		}
 
 		for i := start; i < end; i++ {
@@ -1129,98 +949,28 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 	// entries() - returns iterator of [index, value] pairs
 	proto.SetOwnNonEnumerable("entries", vm.NewNativeFunction(0, false, "entries", func(args []vm.Value) (vm.Value, error) {
 		thisArray := vmInstance.GetThis()
-		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.entries")
-		if err != nil {
+		if _, err := validateTypedArray(thisArray, "%TypedArray%.prototype.entries"); err != nil {
 			return vm.Undefined, err
 		}
-
-		index := 0
-		length := ta.GetLength()
-
-		iteratorObj := vm.NewObject(vm.Undefined).AsPlainObject()
-		iteratorObj.SetOwnNonEnumerable("next", vm.NewNativeFunction(0, false, "next", func(args []vm.Value) (vm.Value, error) {
-			if index >= length {
-				result := vm.NewObject(vm.Undefined).AsPlainObject()
-				result.SetOwn("value", vm.Undefined)
-				result.SetOwn("done", vm.True)
-				return vm.NewValueFromPlainObject(result), nil
-			}
-
-			elem := ta.GetElement(index)
-			pair := vm.NewArrayWithArgs([]vm.Value{vm.Number(float64(index)), elem})
-			index++
-
-			result := vm.NewObject(vm.Undefined).AsPlainObject()
-			result.SetOwn("value", pair)
-			result.SetOwn("done", vm.False)
-			return vm.NewValueFromPlainObject(result), nil
-		}))
-
-		return vm.NewValueFromPlainObject(iteratorObj), nil
+		return createTypedArrayIterator(vmInstance, thisArray, typedArrayIterEntries), nil
 	}))
 
 	// keys() - returns iterator of indices
 	proto.SetOwnNonEnumerable("keys", vm.NewNativeFunction(0, false, "keys", func(args []vm.Value) (vm.Value, error) {
 		thisArray := vmInstance.GetThis()
-		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.keys")
-		if err != nil {
+		if _, err := validateTypedArray(thisArray, "%TypedArray%.prototype.keys"); err != nil {
 			return vm.Undefined, err
 		}
-
-		index := 0
-		length := ta.GetLength()
-
-		iteratorObj := vm.NewObject(vm.Undefined).AsPlainObject()
-		iteratorObj.SetOwnNonEnumerable("next", vm.NewNativeFunction(0, false, "next", func(args []vm.Value) (vm.Value, error) {
-			if index >= length {
-				result := vm.NewObject(vm.Undefined).AsPlainObject()
-				result.SetOwn("value", vm.Undefined)
-				result.SetOwn("done", vm.True)
-				return vm.NewValueFromPlainObject(result), nil
-			}
-
-			value := vm.Number(float64(index))
-			index++
-
-			result := vm.NewObject(vm.Undefined).AsPlainObject()
-			result.SetOwn("value", value)
-			result.SetOwn("done", vm.False)
-			return vm.NewValueFromPlainObject(result), nil
-		}))
-
-		return vm.NewValueFromPlainObject(iteratorObj), nil
+		return createTypedArrayIterator(vmInstance, thisArray, typedArrayIterKeys), nil
 	}))
 
 	// values() - returns iterator of values
 	proto.SetOwnNonEnumerable("values", vm.NewNativeFunction(0, false, "values", func(args []vm.Value) (vm.Value, error) {
 		thisArray := vmInstance.GetThis()
-		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.values")
-		if err != nil {
+		if _, err := validateTypedArray(thisArray, "%TypedArray%.prototype.values"); err != nil {
 			return vm.Undefined, err
 		}
-
-		index := 0
-		length := ta.GetLength()
-
-		iteratorObj := vm.NewObject(vm.Undefined).AsPlainObject()
-		iteratorObj.SetOwnNonEnumerable("next", vm.NewNativeFunction(0, false, "next", func(args []vm.Value) (vm.Value, error) {
-			if index >= length {
-				result := vm.NewObject(vm.Undefined).AsPlainObject()
-				result.SetOwn("value", vm.Undefined)
-				result.SetOwn("done", vm.True)
-				return vm.NewValueFromPlainObject(result), nil
-			}
-
-			value := ta.GetElement(index)
-			index++
-
-			result := vm.NewObject(vm.Undefined).AsPlainObject()
-			result.SetOwn("value", value)
-			result.SetOwn("done", vm.False)
-			return vm.NewValueFromPlainObject(result), nil
-		}))
-
-		return vm.NewValueFromPlainObject(iteratorObj), nil
+		return createTypedArrayIterator(vmInstance, thisArray, typedArrayIterValues), nil
 	}))
 
 	// toLocaleString() - joins elements using toLocaleString
@@ -1237,410 +987,89 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 
 	// sort(compareFn?) - sorts array in place
 	proto.SetOwnNonEnumerable("sort", vm.NewNativeFunction(1, false, "sort", func(args []vm.Value) (vm.Value, error) {
-		thisArray := vmInstance.GetThis()
-		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.sort")
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		// Validate compareFn before checking length
-		var callback vm.Value
-		if len(args) > 0 && !args[0].IsUndefined() {
-			if !args[0].IsCallable() {
-				return vm.Undefined, vmInstance.NewTypeError("%TypedArray%.prototype.sort compareFn is not a function")
-			}
-			callback = args[0]
-		}
-
-		length := ta.GetLength()
-		if length <= 1 {
-			return thisArray, nil
-		}
-
-		// Copy elements to slice for sorting
-		elements := make([]vm.Value, length)
-		for i := 0; i < length; i++ {
-			elements[i] = ta.GetElement(i)
-		}
-
-		// Simple bubble sort (not efficient but correct)
-		for i := 0; i < length-1; i++ {
-			for j := 0; j < length-i-1; j++ {
-				var shouldSwap bool
-				if callback.IsCallable() {
-					result, err := vmInstance.CallArgs2(callback, vm.Undefined, elements[j], elements[j+1])
-					if err != nil {
-						return vm.Undefined, err
-					}
-					shouldSwap = result.ToFloat() > 0
-				} else {
-					// Default numeric sort for typed arrays
-					shouldSwap = elements[j].ToFloat() > elements[j+1].ToFloat()
-				}
-				if shouldSwap {
-					elements[j], elements[j+1] = elements[j+1], elements[j]
-				}
-			}
-		}
-
-		// Copy back
-		for i := 0; i < length; i++ {
-			ta.SetElement(i, elements[i])
-		}
-
-		return thisArray, nil
+		return finishNative(typedArraySort(vmInstance, vmInstance.GetThis(), args, false))
 	}))
 
 	// set(source, offset?) - copies elements from source
 	proto.SetOwnNonEnumerable("set", vm.NewNativeFunction(1, false, "set", func(args []vm.Value) (vm.Value, error) {
-		thisArray := vmInstance.GetThis()
-		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.set")
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		if len(args) == 0 {
-			return vm.Undefined, nil
-		}
-
-		source := args[0]
-
-		// Step 15: Let src be ? ToObject(array)
-		// ToObject throws TypeError for undefined and null
-		if source.IsUndefined() {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined to object")
-		}
-		if source.Type() == vm.TypeNull {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot convert null to object")
-		}
-
-		offset := 0
-		if len(args) > 1 && !args[1].IsUndefined() {
-			offset, err = toIntegerOrInfinity(args[1])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-		}
-
-		if offset < 0 {
-			return vm.Undefined, vmInstance.NewRangeError("offset is out of bounds")
-		}
-
-		// offset's valueOf() may have detached target's buffer.
-		if ta.IsOutOfBounds() {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot perform %TypedArray%.prototype.set on a detached ArrayBuffer")
-		}
-
-		// Check if target is a BigInt array
-		isBigInt := isBigIntArray(ta)
-
-		// Handle TypedArray source
-		if sourceTypedArray := source.AsTypedArray(); sourceTypedArray != nil {
-			// offset's valueOf() may equally have detached the *source's*
-			// buffer rather than target's.
-			if sourceTypedArray.IsOutOfBounds() {
-				return vm.Undefined, vmInstance.NewTypeError("Cannot perform %TypedArray%.prototype.set with a detached source ArrayBuffer")
-			}
-			srcLen := sourceTypedArray.GetLength()
-			if offset+srcLen > ta.GetLength() {
-				return vm.Undefined, vmInstance.NewRangeError("source is too large")
-			}
-			// Per spec (SetTypedArrayFromTypedArray): when source and target
-			// view the same underlying buffer, the source must be snapshotted
-			// before any writes happen - otherwise an overlapping copy (e.g.
-			// sample.set(new TA(sample.buffer, 0, 2), 1)) corrupts source
-			// elements the loop hasn't read yet, since SetElement's write and
-			// the next iteration's GetElement can land on the same byte.
-			sameBuffer := sourceTypedArray.GetBufferData() == ta.GetBufferData()
-			var snapshot []vm.Value
-			if sameBuffer {
-				snapshot = make([]vm.Value, srcLen)
-				for i := 0; i < srcLen; i++ {
-					snapshot[i] = sourceTypedArray.GetElement(i)
-				}
-			}
-			for i := 0; i < srcLen; i++ {
-				var val vm.Value
-				if sameBuffer {
-					val = snapshot[i]
-				} else {
-					val = sourceTypedArray.GetElement(i)
-				}
-				if isBigInt && !isBigIntArray(sourceTypedArray) {
-					// Converting from non-BigInt to BigInt array
-					val, err = toBigInt(val)
-					if err != nil {
-						return vm.Undefined, err
-					}
-				}
-				ta.SetElement(offset+i, val)
-			}
-			return vm.Undefined, nil
-		}
-
-		// Handle array-like source (including Array and plain objects with length)
-		var srcLength int
-		if source.Type() == vm.TypeArray {
-			srcLength = source.AsArray().Length()
-		} else if source.Type() == vm.TypeObject {
-			// Step 16: Let srcLength be ? ToLength(? Get(src, "length")) -
-			// through the VM so a "length" accessor property actually runs.
-			lengthVal, gerr := vmInstance.GetProperty(source, "length")
-			if gerr != nil {
-				return vm.Undefined, gerr
-			}
-			// ToLength calls ToNumber which throws for Symbol
-			if lengthVal.Type() == vm.TypeSymbol {
-				return vm.Undefined, vmInstance.NewTypeError("Cannot convert a Symbol value to a number")
-			}
-			srcLength = int(lengthVal.ToFloat())
-		} else {
-			// Primitive values have length 0 when coerced to objects
-			srcLength = 0
-		}
-
-		if offset+srcLength > ta.GetLength() {
-			return vm.Undefined, vmInstance.NewRangeError("source is too large")
-		}
-
-		// Copy elements. Per spec this reads each element via [[Get]] (so a
-		// plain object source's accessor properties run - including ones
-		// that detach target's buffer mid-loop, e.g.
-		// array-arg-targetbuffer-detached-on-get-src-value-no-throw.js,
-		// which must keep calling later getters rather than stopping) and
-		// writes via [[Set]] (which SetElement already no-ops silently on a
-		// detached/out-of-bounds target, matching IntegerIndexedElementSet).
-		for i := 0; i < srcLength; i++ {
-			var val vm.Value
-			if source.Type() == vm.TypeArray {
-				val = source.AsArray().Get(i)
-			} else if source.AsPlainObject() != nil {
-				propVal, gerr := vmInstance.GetProperty(source, strconv.Itoa(i))
-				if gerr != nil {
-					return vm.Undefined, gerr
-				}
-				val = propVal
-			} else {
-				val = vm.Undefined
-			}
-
-			if isBigInt {
-				// For BigInt typed arrays, convert using ToBigInt
-				val, err = toBigInt(val)
-				if err != nil {
-					return vm.Undefined, err
-				}
-			}
-			ta.SetElement(offset+i, val)
-		}
-
-		return vm.Undefined, nil
+		return finishNative(typedArrayPrototypeSet(vmInstance, vmInstance.GetThis(), args))
 	}))
 
 	// subarray(begin?, end?) - returns a new view into the same buffer
 	proto.SetOwnNonEnumerable("subarray", vm.NewNativeFunction(2, false, "subarray", func(args []vm.Value) (vm.Value, error) {
-		thisArray := vmInstance.GetThis()
-		// Unlike most %TypedArray%.prototype methods, subarray does NOT
-		// validate that the buffer is attached - per spec it only requires
-		// O to be a TypedArray. begin/end are still coerced (and their
-		// valueOf() still runs) even on an already-detached buffer;
-		// detachment is only an error once TypedArraySpeciesCreate actually
-		// constructs the new view.
-		ta := thisArray.AsTypedArray()
-		if ta == nil {
-			return vm.Undefined, vmInstance.NewTypeError("%TypedArray%.prototype.subarray called on non-TypedArray object")
-		}
-		var err error
-
-		start := 0
-		end := ta.GetLength()
-
-		if len(args) > 0 && !args[0].IsUndefined() {
-			start, err = toIntegerOrInfinity(args[0])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-			if start < 0 {
-				start = ta.GetLength() + start
-			}
-			if start < 0 {
-				start = 0
-			}
-			if start > ta.GetLength() {
-				start = ta.GetLength()
-			}
-		}
-
-		if len(args) > 1 && !args[1].IsUndefined() {
-			end, err = toIntegerOrInfinity(args[1])
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-			if end < 0 {
-				end = ta.GetLength() + end
-			}
-			if end < 0 {
-				end = 0
-			}
-			if end > ta.GetLength() {
-				end = ta.GetLength()
-			}
-		}
-
-		if start > end {
-			start = end
-		}
-
-		// Step 14-15: TypedArraySpeciesCreate with buffer, byteOffset, length args
-		length := end - start
-		byteStart := ta.GetByteOffset() + start*ta.GetBytesPerElement()
-
-		// Get species constructor
-		ctorVal, err := vmInstance.GetProperty(thisArray, "constructor")
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		if ctorVal.IsUndefined() {
-			// Use default: create view directly. Per spec this still goes
-			// through the abstract TypedArray constructor, which throws on
-			// a detached buffer (step 11) - begin/end coercion above may be
-			// exactly what detached it.
-			if ta.IsOutOfBounds() {
-				return vm.Undefined, vmInstance.NewTypeError("%TypedArray%.prototype.subarray called on a detached ArrayBuffer")
-			}
-			return vm.NewTypedArray(ta.GetElementType(), ta.GetBuffer(), byteStart, length), nil
-		}
-
-		if !ctorVal.IsObject() && !ctorVal.IsCallable() {
-			return vm.Undefined, vmInstance.NewTypeError("TypedArray.prototype.subarray called on array with invalid constructor")
-		}
-
-		// Get Symbol.species from constructor
-		var species vm.Value
-		speciesVal, found, err := vmInstance.GetSymbolPropertyWithGetter(ctorVal, vmInstance.SymbolSpecies)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		if found {
-			species = speciesVal
-		}
-
-		// If species is undefined or null, use default constructor - same
-		// detached-buffer check as the ctorVal.IsUndefined() case above.
-		if species.Type() == 0 || species.IsUndefined() || species.Type() == vm.TypeNull {
-			if ta.IsOutOfBounds() {
-				return vm.Undefined, vmInstance.NewTypeError("%TypedArray%.prototype.subarray called on a detached ArrayBuffer")
-			}
-			return vm.NewTypedArray(ta.GetElementType(), ta.GetBuffer(), byteStart, length), nil
-		}
-
-		if !vmInstance.IsConstructor(species) {
-			return vm.Undefined, vmInstance.NewTypeError("@@species is not a constructor")
-		}
-
-		// Call species constructor with (buffer, byteOffset, length) arguments
-		bufferArg := vm.NewArrayBufferFromObject(ta.GetBuffer())
-		byteOffsetArg := vm.Number(float64(byteStart))
-		lengthArg := vm.Number(float64(length))
-		result, err := vmInstance.Construct(species, []vm.Value{bufferArg, byteOffsetArg, lengthArg})
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		// Verify result is a TypedArray
-		if result.AsTypedArray() == nil {
-			return vm.Undefined, vmInstance.NewTypeError("@@species constructor did not return a TypedArray")
-		}
-
-		return result, nil
+		return finishNative(typedArraySubarray(vmInstance, vmInstance.GetThis(), args))
 	}))
 
 	// slice(begin?, end?) - returns a new array with copied elements
 	proto.SetOwnNonEnumerable("slice", vm.NewNativeFunction(2, false, "slice", func(args []vm.Value) (vm.Value, error) {
+		// %TypedArray%.prototype.slice (23.2.3.27).
 		thisArray := vmInstance.GetThis()
 		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.slice")
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		start := 0
-		end := ta.GetLength()
-
-		if len(args) > 0 && !args[0].IsUndefined() {
-			start, err = toIntegerOrInfinity(args[0])
+		srcLen := ta.GetLength()
+		start, end := 0, srcLen
+		if len(args) > 0 {
+			rel, err := toIntegerOrInfinity(args[0])
 			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
+				return finishNative(vm.Undefined, err)
 			}
-			if start < 0 {
-				start = ta.GetLength() + start
-			}
-			if start < 0 {
-				start = 0
-			}
-			if start > ta.GetLength() {
-				start = ta.GetLength()
-			}
+			start = clampRelativeIndex(rel, srcLen)
 		}
-
 		if len(args) > 1 && !args[1].IsUndefined() {
-			end, err = toIntegerOrInfinity(args[1])
+			rel, err := toIntegerOrInfinity(args[1])
 			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
+				return finishNative(vm.Undefined, err)
 			}
-			if end < 0 {
-				end = ta.GetLength() + end
-			}
-			if end < 0 {
-				end = 0
-			}
-			if end > ta.GetLength() {
-				end = ta.GetLength()
-			}
+			end = clampRelativeIndex(rel, srcLen)
 		}
-
-		if start > end {
-			start = end
+		count := end - start
+		if count < 0 {
+			count = 0
 		}
-
-		// Steps 12-16: create the result via the species constructor with
-		// just a length, THEN check for detachment, THEN copy - not the
-		// other way around. The species constructor is user-overridable and
-		// may itself detach O's buffer (e.g. by calling $DETACHBUFFER), so
-		// elements must be read from O only after that call returns and the
-		// check has passed; reading them first (as typedArraySpeciesCreate's
-		// other callers do, safely, since they don't hand user code a
-		// window to detach O first) would silently copy stale values
-		// instead of throwing.
-		length := end - start
-		newArrVal, err := typedArraySpeciesCreate(thisArray, ta.GetElementType(), make([]vm.Value, length))
+		newTA, result, err := typedArraySpeciesCreateLen(vmInstance, thisArray, count)
 		if err != nil {
-			return vm.Undefined, err
+			return finishNative(vm.Undefined, err)
 		}
-		if length > 0 && ta.IsOutOfBounds() {
-			return vm.Undefined, vmInstance.NewTypeError("%TypedArray%.prototype.slice called on a detached ArrayBuffer")
-		}
-		if newTA := newArrVal.AsTypedArray(); newTA != nil {
-			for i := 0; i < length; i++ {
-				newTA.SetElement(i, ta.GetElement(start+i))
+		if count > 0 {
+			// The coercions and the species constructor may have detached
+			// or resized O's buffer.
+			if ta.IsOutOfBounds() {
+				return vm.Undefined, vmInstance.NewTypeError("%TypedArray%.prototype.slice called on a detached or out-of-bounds TypedArray")
+			}
+			if l := ta.GetLength(); end > l {
+				end = l
+			}
+			count = end - start
+			if count < 0 {
+				count = 0
+			}
+			if ta.GetElementType() == newTA.GetElementType() {
+				// Same element type: copy bytes (preserves NaN payloads).
+				es := ta.GetBytesPerElement()
+				src := ta.GetBufferData().GetData()
+				dst := newTA.GetBufferData().GetData()
+				srcByte := ta.GetByteOffset() + start*es
+				dstByte := newTA.GetByteOffset()
+				n := count * es
+				if lim := len(dst) - dstByte; n > lim {
+					n = lim
+				}
+				// Byte-by-byte, ascending, as the spec does: the species
+				// result may share O's buffer and overlap the source.
+				for i := 0; i < n; i++ {
+					dst[dstByte+i] = src[srcByte+i]
+				}
+			} else {
+				for k, n := start, 0; k < end; k, n = k+1, n+1 {
+					if err := vmInstance.TypedArraySetElement(newTA, float64(n), ta.GetElement(k)); err != nil {
+						return finishNative(vm.Undefined, err)
+					}
+				}
 			}
 		}
-		return newArrVal, nil
+		return result, nil
 	}))
 
 	// findLast(callback, thisArg?) - returns last element where callback returns true
@@ -1734,57 +1163,7 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 
 	// toSorted(compareFn?) - returns new sorted array (ES2023)
 	proto.SetOwnNonEnumerable("toSorted", vm.NewNativeFunction(1, false, "toSorted", func(args []vm.Value) (vm.Value, error) {
-		thisArray := vmInstance.GetThis()
-		ta, err := validateTypedArray(thisArray, "%TypedArray%.prototype.toSorted")
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		length := ta.GetLength()
-
-		// Copy elements to slice for sorting
-		elements := make([]vm.Value, length)
-		for i := 0; i < length; i++ {
-			elements[i] = ta.GetElement(i)
-		}
-
-		var callback vm.Value
-		if len(args) > 0 && !args[0].IsUndefined() {
-			if !args[0].IsCallable() {
-				return vm.Undefined, vmInstance.NewTypeError("compare function is not a function")
-			}
-			callback = args[0]
-		}
-
-		// Simple bubble sort (not efficient but correct)
-		for i := 0; i < length-1; i++ {
-			for j := 0; j < length-i-1; j++ {
-				var shouldSwap bool
-				if callback.IsCallable() {
-					result, err := vmInstance.CallArgs2(callback, vm.Undefined, elements[j], elements[j+1])
-					if err != nil {
-						return vm.Undefined, err
-					}
-					shouldSwap = result.ToFloat() > 0
-				} else {
-					// Default numeric sort for typed arrays
-					shouldSwap = elements[j].ToFloat() > elements[j+1].ToFloat()
-				}
-				if shouldSwap {
-					elements[j], elements[j+1] = elements[j+1], elements[j]
-				}
-			}
-		}
-
-		// Create new TypedArray with sorted elements
-		newArray := vm.NewTypedArray(ta.GetElementType(), length, 0, 0)
-		if newTA := newArray.AsTypedArray(); newTA != nil {
-			for i := 0; i < length; i++ {
-				newTA.SetElement(i, elements[i])
-			}
-		}
-
-		return newArray, nil
+		return finishNative(typedArraySort(vmInstance, vmInstance.GetThis(), args, true))
 	}))
 
 	// with(index, value) - returns new array with one element replaced (ES2023)
@@ -1794,46 +1173,6 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		length := ta.GetLength()
-
-		if len(args) < 2 {
-			return vm.Undefined, vmInstance.NewTypeError("%TypedArray%.prototype.with requires 2 arguments")
-		}
-
-		// Convert index to integer
-		index := int(args[0].ToFloat())
-		if index < 0 {
-			index = length + index
-		}
-		if index < 0 || index >= length {
-			return vm.Undefined, vmInstance.NewRangeError("Invalid index")
-		}
-
-		value := args[1]
-
-		// For BigInt typed arrays, value must be a BigInt
-		elementType := ta.GetElementType()
-		if elementType == vm.TypedArrayBigInt64 || elementType == vm.TypedArrayBigUint64 {
-			if value.Type() != vm.TypeBigInt {
-				return vm.Undefined, vmInstance.NewTypeError("Cannot convert non-BigInt value to BigInt")
-			}
-		}
-
-		// Create new array with copied data
-		newArray := vm.NewTypedArray(ta.GetElementType(), length, 0, 0)
-		if newTA := newArray.AsTypedArray(); newTA != nil {
-			for i := 0; i < length; i++ {
-				if i == index {
-					newTA.SetElement(i, value)
-				} else {
-					newTA.SetElement(i, ta.GetElement(i))
-				}
-			}
-		}
-
-		return newArray, nil
+		return finishNative(typedArrayWith(vmInstance, thisArray, ta, args))
 	}))
-
-	return convertFillValue
 }

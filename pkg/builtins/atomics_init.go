@@ -3,7 +3,9 @@ package builtins
 import (
 	"encoding/binary"
 	"math"
-	"math/big"
+	"sync"
+	"time"
+	"unsafe"
 
 	"github.com/nooga/paserati/pkg/types"
 	"github.com/nooga/paserati/pkg/vm"
@@ -28,7 +30,7 @@ func (a *AtomicsInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("exchange", types.NewSimpleFunction([]types.Type{types.Any, types.Number, types.Number}, types.Number)).
 		WithProperty("isLockFree", types.NewSimpleFunction([]types.Type{types.Number}, types.Boolean)).
 		WithProperty("load", types.NewSimpleFunction([]types.Type{types.Any, types.Number}, types.Number)).
-		WithProperty("notify", types.NewSimpleFunction([]types.Type{types.Any, types.Number, types.Number}, types.Number)).
+		WithProperty("notify", types.NewOptionalFunction([]types.Type{types.Any, types.Number, types.Number}, types.Number, []bool{false, false, true})).
 		WithProperty("or", types.NewSimpleFunction([]types.Type{types.Any, types.Number, types.Number}, types.Number)).
 		WithProperty("pause", types.NewOptionalFunction([]types.Type{types.Number}, types.Undefined, []bool{true})).
 		WithProperty("store", types.NewSimpleFunction([]types.Type{types.Any, types.Number, types.Number}, types.Number)).
@@ -43,630 +45,528 @@ func (a *AtomicsInitializer) InitTypes(ctx *TypeContext) error {
 }
 
 func (a *AtomicsInitializer) InitRuntime(ctx *RuntimeContext) error {
-	vmInstance := ctx.VM
+	vmi := ctx.VM
+	atomicsObj := vm.NewObject(vmi.ObjectPrototype).AsPlainObject()
 
-	// Create Atomics object with Object.prototype as its prototype
-	atomicsObj := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-	// Set @@toStringTag to "Atomics"
-	if vmInstance.SymbolToStringTag.Type() == vm.TypeSymbol {
-		falseVal := false
-		trueVal := true
-		atomicsObj.DefineOwnPropertyByKey(
-			vm.NewSymbolKey(vmInstance.SymbolToStringTag),
-			vm.NewString("Atomics"),
-			&falseVal, // writable: false
-			&falseVal, // enumerable: false
-			&trueVal,  // configurable: true (per ECMAScript spec)
-		)
+	if vmi.SymbolToStringTag.Type() == vm.TypeSymbol {
+		f, t := false, true
+		atomicsObj.DefineOwnPropertyByKey(vm.NewSymbolKey(vmi.SymbolToStringTag), vm.NewString("Atomics"), &f, &f, &t)
 	}
 
-	// Helper function to validate and get TypedArray for atomic operations
-	// Returns the TypedArray, byte offset for the element, and error
-	validateAtomicAccess := func(typedArrayArg, indexArg vm.Value) (*vm.TypedArrayObject, int, error) {
-		ta := typedArrayArg.AsTypedArray()
-		if ta == nil {
-			return nil, 0, vmInstance.NewTypeError("Atomics operation requires a TypedArray")
-		}
-
-		// Check for valid TypedArray types (not Float32, Float64, or Uint8Clamped)
-		elemType := ta.GetElementType()
-		if elemType == vm.TypedArrayFloat16 || elemType == vm.TypedArrayFloat32 || elemType == vm.TypedArrayFloat64 || elemType == vm.TypedArrayUint8Clamped {
-			return nil, 0, vmInstance.NewTypeError("Atomics operations are not allowed on Float16Array, Float32Array, Float64Array, or Uint8ClampedArray")
-		}
-
-		// ValidateIntegerTypedArray: an already out-of-bounds view (detached,
-		// or shrunk past this view's range) throws TypeError up front, before
-		// any argument coercion runs user code.
-		if ta.IsOutOfBounds() {
-			return nil, 0, vmInstance.NewTypeError("Atomics operation called on a detached ArrayBuffer")
-		}
-
-		// Per spec (ValidateAtomicAccess), length is captured before index
-		// coercion, which may run user code (valueOf) that detaches/shrinks
-		// the buffer - see retrieve-length-before-index-coercion-*.js.
-		length := ta.GetLength()
-
-		// Get the index
-		index := int(vmInstance.ToNumber(indexArg))
-
-		// Validate index bounds
-		if index < 0 || index >= length {
-			return nil, 0, vmInstance.NewRangeError("Invalid atomic access index")
-		}
-
-		// Calculate byte offset
-		byteOffset := ta.GetByteOffset() + index*ta.GetBytesPerElement()
-
-		return ta, byteOffset, nil
+	def := func(name string, arity int, fn func(args []vm.Value) (vm.Value, error)) {
+		atomicsObj.SetOwnNonEnumerable(name, vm.NewNativeFunction(arity, false, name, func(args []vm.Value) (vm.Value, error) {
+			return finishNative(fn(args))
+		}))
 	}
 
-	// atomicLoad reads a value atomically from the TypedArray
-	atomicLoad := func(ta *vm.TypedArrayObject, byteOffset int) vm.Value {
-		if ta.IsOutOfBounds() || byteOffset+ta.GetBytesPerElement() > len(ta.GetBufferData().GetData()) {
-			return vm.Undefined
-		}
-		data := ta.GetBufferData().GetData()[byteOffset:]
-		elemType := ta.GetElementType()
-
-		switch elemType {
-		case vm.TypedArrayInt8:
-			return vm.Number(float64(int8(data[0])))
-		case vm.TypedArrayUint8:
-			return vm.Number(float64(data[0]))
-		case vm.TypedArrayInt16:
-			return vm.Number(float64(int16(binary.LittleEndian.Uint16(data))))
-		case vm.TypedArrayUint16:
-			return vm.Number(float64(binary.LittleEndian.Uint16(data)))
-		case vm.TypedArrayInt32:
-			return vm.Number(float64(int32(binary.LittleEndian.Uint32(data))))
-		case vm.TypedArrayUint32:
-			return vm.Number(float64(binary.LittleEndian.Uint32(data)))
-		case vm.TypedArrayBigInt64:
-			i64 := int64(binary.LittleEndian.Uint64(data))
-			return vm.NewBigInt(big.NewInt(i64))
-		case vm.TypedArrayBigUint64:
-			u64 := binary.LittleEndian.Uint64(data)
-			return vm.NewBigInt(new(big.Int).SetUint64(u64))
-		default:
-			return vm.Undefined
-		}
+	rmw := func(name string, op func(old, v uint64) uint64) {
+		def(name, 3, func(args []vm.Value) (vm.Value, error) {
+			return atomicReadModifyWrite(vmi, args, op)
+		})
 	}
+	rmw("add", func(old, v uint64) uint64 { return old + v })
+	rmw("and", func(old, v uint64) uint64 { return old & v })
+	rmw("exchange", func(old, v uint64) uint64 { return v })
+	rmw("or", func(old, v uint64) uint64 { return old | v })
+	rmw("sub", func(old, v uint64) uint64 { return old - v })
+	rmw("xor", func(old, v uint64) uint64 { return old ^ v })
 
-	// atomicStore writes a value atomically to the TypedArray
-	atomicStore := func(ta *vm.TypedArrayObject, byteOffset int, value vm.Value) {
-		if ta.IsOutOfBounds() || byteOffset+ta.GetBytesPerElement() > len(ta.GetBufferData().GetData()) {
-			return
-		}
-		data := ta.GetBufferData().GetData()[byteOffset:]
-		elemType := ta.GetElementType()
-
-		switch elemType {
-		case vm.TypedArrayInt8, vm.TypedArrayUint8:
-			data[0] = byte(vm.JSWrapInt(vmInstance.ToNumber(value), 8))
-		case vm.TypedArrayInt16, vm.TypedArrayUint16:
-			binary.LittleEndian.PutUint16(data, uint16(vm.JSWrapInt(vmInstance.ToNumber(value), 16)))
-		case vm.TypedArrayInt32, vm.TypedArrayUint32:
-			binary.LittleEndian.PutUint32(data, uint32(vm.JSWrapInt(vmInstance.ToNumber(value), 32)))
-		case vm.TypedArrayBigInt64:
-			if value.IsBigInt() {
-				binary.LittleEndian.PutUint64(data, uint64(vm.BigToInt64Wrapped(value.AsBigInt())))
-			} else {
-				binary.LittleEndian.PutUint64(data, uint64(int64(vmInstance.ToNumber(value))))
-			}
-		case vm.TypedArrayBigUint64:
-			if value.IsBigInt() {
-				binary.LittleEndian.PutUint64(data, vm.BigToUint64Wrapped(value.AsBigInt()))
-			} else {
-				binary.LittleEndian.PutUint64(data, uint64(vmInstance.ToNumber(value)))
-			}
-		}
-	}
-
-	// atomicReadInt64 reads raw 64-bit value (for atomic operations). Guards
-	// against a detach/resize that happens during index/value coercion
-	// after validateAtomicAccess already computed byteOffset from a
-	// (now stale) pre-coercion length - without this, slicing past the
-	// buffer's current (possibly nil) data would panic.
-	atomicReadInt64 := func(ta *vm.TypedArrayObject, byteOffset int) int64 {
-		if ta.IsOutOfBounds() || byteOffset+ta.GetBytesPerElement() > len(ta.GetBufferData().GetData()) {
-			return 0
-		}
-		data := ta.GetBufferData().GetData()[byteOffset:]
-		elemType := ta.GetElementType()
-
-		switch elemType {
-		case vm.TypedArrayInt8:
-			return int64(int8(data[0]))
-		case vm.TypedArrayUint8:
-			return int64(data[0])
-		case vm.TypedArrayInt16:
-			return int64(int16(binary.LittleEndian.Uint16(data)))
-		case vm.TypedArrayUint16:
-			return int64(binary.LittleEndian.Uint16(data))
-		case vm.TypedArrayInt32:
-			return int64(int32(binary.LittleEndian.Uint32(data)))
-		case vm.TypedArrayUint32:
-			return int64(binary.LittleEndian.Uint32(data))
-		case vm.TypedArrayBigInt64:
-			return int64(binary.LittleEndian.Uint64(data))
-		case vm.TypedArrayBigUint64:
-			return int64(binary.LittleEndian.Uint64(data))
-		default:
-			return 0
-		}
-	}
-
-	// atomicWriteInt64 writes raw 64-bit value (for atomic operations). See
-	// atomicReadInt64 for why the bounds re-check is needed.
-	atomicWriteInt64 := func(ta *vm.TypedArrayObject, byteOffset int, val int64) {
-		if ta.IsOutOfBounds() || byteOffset+ta.GetBytesPerElement() > len(ta.GetBufferData().GetData()) {
-			return
-		}
-		data := ta.GetBufferData().GetData()[byteOffset:]
-		elemType := ta.GetElementType()
-
-		switch elemType {
-		case vm.TypedArrayInt8, vm.TypedArrayUint8:
-			data[0] = byte(val)
-		case vm.TypedArrayInt16, vm.TypedArrayUint16:
-			binary.LittleEndian.PutUint16(data, uint16(val))
-		case vm.TypedArrayInt32, vm.TypedArrayUint32:
-			binary.LittleEndian.PutUint32(data, uint32(val))
-		case vm.TypedArrayBigInt64, vm.TypedArrayBigUint64:
-			binary.LittleEndian.PutUint64(data, uint64(val))
-		}
-	}
-
-	// Convert value to appropriate integer for atomic operations
-	toAtomicValue := func(ta *vm.TypedArrayObject, value vm.Value) int64 {
-		elemType := ta.GetElementType()
-		if elemType == vm.TypedArrayBigInt64 || elemType == vm.TypedArrayBigUint64 {
-			if value.IsBigInt() {
-				// atomicReadInt64 returns the raw 64-bit pattern reinterpreted as
-				// int64 for both BigInt64 and BigUint64 (see its BigUint64 case),
-				// so the comparison value needs the same bit pattern - not
-				// AsBigInt().Int64(), which is undefined for values that don't
-				// already fit in an int64 (e.g. the wrapped result of a negative
-				// BigUint64 store).
-				return vm.BigToInt64Wrapped(value.AsBigInt())
-			}
-		}
-		raw := int64(vmInstance.ToNumber(value))
-		// Truncate to the view's element width so comparisons against the raw
-		// stored bytes (read via atomicReadInt64, which is itself
-		// sign/zero-extended per element type) are apples-to-apples. Without
-		// this, e.g. Atomics.compareExchange(int16View, i, 12345, 0) would
-		// compare the untruncated 12345 against a stored/sign-extended 12345
-		// truncated-to-int16 value and spuriously mismatch.
-		switch elemType {
-		case vm.TypedArrayInt8:
-			return int64(int8(raw))
-		case vm.TypedArrayUint8:
-			return int64(uint8(raw))
-		case vm.TypedArrayInt16:
-			return int64(int16(raw))
-		case vm.TypedArrayUint16:
-			return int64(uint16(raw))
-		case vm.TypedArrayInt32:
-			return int64(int32(raw))
-		case vm.TypedArrayUint32:
-			return int64(uint32(raw))
-		default:
-			return raw
-		}
-	}
-
-	// Convert int64 back to appropriate Value
-	fromAtomicValue := func(ta *vm.TypedArrayObject, val int64) vm.Value {
-		elemType := ta.GetElementType()
-		switch elemType {
-		case vm.TypedArrayInt8:
-			return vm.Number(float64(int8(val)))
-		case vm.TypedArrayUint8:
-			return vm.Number(float64(uint8(val)))
-		case vm.TypedArrayInt16:
-			return vm.Number(float64(int16(val)))
-		case vm.TypedArrayUint16:
-			return vm.Number(float64(uint16(val)))
-		case vm.TypedArrayInt32:
-			return vm.Number(float64(int32(val)))
-		case vm.TypedArrayUint32:
-			return vm.Number(float64(uint32(val)))
-		case vm.TypedArrayBigInt64:
-			return vm.NewBigInt(big.NewInt(val))
-		case vm.TypedArrayBigUint64:
-			return vm.NewBigInt(new(big.Int).SetUint64(uint64(val)))
-		default:
-			return vm.Undefined
-		}
-	}
-
-	// Atomics.add(typedArray, index, value)
-	atomicsObj.SetOwnNonEnumerable("add", vm.NewNativeFunction(3, false, "add", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 3 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.add requires 3 arguments")
-		}
-
-		ta, byteOffset, err := validateAtomicAccess(args[0], args[1])
+	def("compareExchange", 4, func(args []vm.Value) (vm.Value, error) {
+		ta, byteIndex, err := validateAtomicAccessOnIntegerTA(vmi, argOrUndefined(args, 0), argOrUndefined(args, 1), false)
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		oldVal := atomicReadInt64(ta, byteOffset)
-		addVal := toAtomicValue(ta, args[2])
-		newVal := oldVal + addVal
-		atomicWriteInt64(ta, byteOffset, newVal)
-
-		return fromAtomicValue(ta, oldVal), nil
-	}))
-
-	// Atomics.and(typedArray, index, value)
-	atomicsObj.SetOwnNonEnumerable("and", vm.NewNativeFunction(3, false, "and", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 3 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.and requires 3 arguments")
-		}
-
-		ta, byteOffset, err := validateAtomicAccess(args[0], args[1])
+		kind := ta.GetElementType()
+		expected, err := vmi.TypedArrayToNumeric(kind, argOrUndefined(args, 2))
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		oldVal := atomicReadInt64(ta, byteOffset)
-		andVal := toAtomicValue(ta, args[2])
-		newVal := oldVal & andVal
-		atomicWriteInt64(ta, byteOffset, newVal)
-
-		return fromAtomicValue(ta, oldVal), nil
-	}))
-
-	// Atomics.compareExchange(typedArray, index, expectedValue, replacementValue)
-	atomicsObj.SetOwnNonEnumerable("compareExchange", vm.NewNativeFunction(4, false, "compareExchange", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 4 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.compareExchange requires 4 arguments")
-		}
-
-		ta, byteOffset, err := validateAtomicAccess(args[0], args[1])
+		replacement, err := vmi.TypedArrayToNumeric(kind, argOrUndefined(args, 3))
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		oldVal := atomicReadInt64(ta, byteOffset)
-		expectedVal := toAtomicValue(ta, args[2])
-		replacementVal := toAtomicValue(ta, args[3])
-
-		if oldVal == expectedVal {
-			atomicWriteInt64(ta, byteOffset, replacementVal)
+		if err := revalidateAtomicAccess(vmi, ta, byteIndex); err != nil {
+			return vm.Undefined, err
 		}
-
-		return fromAtomicValue(ta, oldVal), nil
-	}))
-
-	// Atomics.exchange(typedArray, index, value)
-	atomicsObj.SetOwnNonEnumerable("exchange", vm.NewNativeFunction(3, false, "exchange", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 3 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.exchange requires 3 arguments")
+		size := ta.GetBytesPerElement()
+		expBits := encodeBits(kind, size, expected)
+		repBits := encodeBits(kind, size, replacement)
+		atomicsMu.Lock()
+		data := ta.GetBufferData().GetData()[byteIndex : byteIndex+size]
+		old := vm.DecodeElement(kind, data)
+		if readBits(data, size) == expBits {
+			writeBits(data, size, repBits)
 		}
+		atomicsMu.Unlock()
+		return old, nil
+	})
 
-		ta, byteOffset, err := validateAtomicAccess(args[0], args[1])
+	def("isLockFree", 1, func(args []vm.Value) (vm.Value, error) {
+		n, err := toIntegerOrInfinityFloat(vmi, argOrUndefined(args, 0))
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		oldVal := atomicReadInt64(ta, byteOffset)
-		newVal := toAtomicValue(ta, args[2])
-		atomicWriteInt64(ta, byteOffset, newVal)
-
-		return fromAtomicValue(ta, oldVal), nil
-	}))
-
-	// Atomics.isLockFree(size)
-	atomicsObj.SetOwnNonEnumerable("isLockFree", vm.NewNativeFunction(1, false, "isLockFree", func(args []vm.Value) (vm.Value, error) {
-		if len(args) == 0 {
-			return vm.BooleanValue(false), nil
-		}
-
-		size := int(vmInstance.ToNumber(args[0]))
-
-		// Per ECMAScript spec:
-		// - Size 4 MUST return true
-		// - Sizes 1, 2, 8 return implementation-dependent boolean
-		// - All other sizes return false
-		// On modern platforms, all these sizes are typically lock-free
-		switch size {
+		switch n {
 		case 1, 2, 4, 8:
 			return vm.BooleanValue(true), nil
-		default:
-			return vm.BooleanValue(false), nil
 		}
-	}))
+		return vm.BooleanValue(false), nil
+	})
 
-	// Atomics.load(typedArray, index)
-	atomicsObj.SetOwnNonEnumerable("load", vm.NewNativeFunction(2, false, "load", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 2 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.load requires 2 arguments")
-		}
-
-		ta, byteOffset, err := validateAtomicAccess(args[0], args[1])
+	def("load", 2, func(args []vm.Value) (vm.Value, error) {
+		ta, byteIndex, err := validateAtomicAccessOnIntegerTA(vmi, argOrUndefined(args, 0), argOrUndefined(args, 1), false)
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		return atomicLoad(ta, byteOffset), nil
-	}))
-
-	// Atomics.notify(typedArray, index, count)
-	// Per ECMAScript spec:
-	// 1. Let buffer be ? ValidateSharedIntegerTypedArray(typedArray, true).
-	// 2. Let i be ? ValidateAtomicAccess(typedArray, index).
-	// 3. If count is undefined, let c be +∞.
-	// 4. Else, let intCount be ? ToInteger(count). (Symbols throw TypeError)
-	atomicsObj.SetOwnNonEnumerable("notify", vm.NewNativeFunction(3, false, "notify", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 2 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.notify requires at least 2 arguments")
+		if err := revalidateAtomicAccess(vmi, ta, byteIndex); err != nil {
+			return vm.Undefined, err
 		}
+		atomicsMu.Lock()
+		v := vm.DecodeElement(ta.GetElementType(), ta.GetBufferData().GetData()[byteIndex:])
+		atomicsMu.Unlock()
+		return v, nil
+	})
 
-		// Step 1: ValidateSharedIntegerTypedArray
-		ta := args[0].AsTypedArray()
-		if ta == nil {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.notify requires an Int32Array or BigInt64Array")
+	def("store", 3, func(args []vm.Value) (vm.Value, error) {
+		ta, byteIndex, err := validateAtomicAccessOnIntegerTA(vmi, argOrUndefined(args, 0), argOrUndefined(args, 1), false)
+		if err != nil {
+			return vm.Undefined, err
 		}
-
-		// Atomics.notify only works with Int32Array and BigInt64Array
-		elemType := ta.GetElementType()
-		if elemType != vm.TypedArrayInt32 && elemType != vm.TypedArrayBigInt64 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.notify requires an Int32Array or BigInt64Array")
+		kind := ta.GetElementType()
+		v, err := vmi.TypedArrayToNumeric(kind, argOrUndefined(args, 2))
+		if err != nil {
+			return vm.Undefined, err
 		}
-
-		// Step 2: ValidateAtomicAccess (validate index). Per spec, length is
-		// captured before index coercion, which may run user code (valueOf)
-		// that detaches/shrinks the buffer.
-		accessLength := ta.GetLength()
-		index := int(vmInstance.ToNumber(args[1]))
-		if index < 0 || index >= accessLength {
-			return vm.Undefined, vmInstance.NewRangeError("Invalid atomic access index")
-		}
-
-		// Step 3-4: Validate count argument
-		// If count is provided and not undefined, it must be convertible to a number
-		// Symbols throw TypeError when converted to number
-		if len(args) > 2 && !args[2].IsUndefined() {
-			if args[2].Type() == vm.TypeSymbol {
-				return vm.Undefined, vmInstance.NewTypeError("Cannot convert a Symbol value to a number")
+		if !kind.IsBigInt() {
+			f := v.ToFloat()
+			if math.IsNaN(f) {
+				f = 0
 			}
-			// Convert to number to validate
-			_ = vmInstance.ToNumber(args[2])
+			v = vm.Number(math.Trunc(f) + 0)
 		}
-
-		// In single-threaded execution, no agents are waiting, so return 0
-		return vm.Number(0), nil
-	}))
-
-	// Atomics.or(typedArray, index, value)
-	atomicsObj.SetOwnNonEnumerable("or", vm.NewNativeFunction(3, false, "or", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 3 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.or requires 3 arguments")
-		}
-
-		ta, byteOffset, err := validateAtomicAccess(args[0], args[1])
-		if err != nil {
+		if err := revalidateAtomicAccess(vmi, ta, byteIndex); err != nil {
 			return vm.Undefined, err
 		}
+		atomicsMu.Lock()
+		vm.EncodeElement(kind, ta.GetBufferData().GetData()[byteIndex:], v)
+		atomicsMu.Unlock()
+		return v, nil
+	})
 
-		oldVal := atomicReadInt64(ta, byteOffset)
-		orVal := toAtomicValue(ta, args[2])
-		newVal := oldVal | orVal
-		atomicWriteInt64(ta, byteOffset, newVal)
-
-		return fromAtomicValue(ta, oldVal), nil
-	}))
-
-	// Atomics.pause([iterationNumber])
-	// Per ECMAScript spec:
-	// - If iterationNumber is present and not undefined, it must be an integral Number
-	// - Throws TypeError for non-Number types or non-integral numbers
-	// - length property is 0 (optional argument)
-	atomicsObj.SetOwnNonEnumerable("pause", vm.NewNativeFunction(0, false, "pause", func(args []vm.Value) (vm.Value, error) {
+	def("pause", 0, func(args []vm.Value) (vm.Value, error) {
 		if len(args) > 0 && !args[0].IsUndefined() {
 			arg := args[0]
-			// Must be a Number (not BigInt, not other types)
 			if !arg.IsNumber() {
-				return vm.Undefined, vmInstance.NewTypeError("Atomics.pause iterationNumber must be a non-negative integer")
+				return vm.Undefined, vmi.NewTypeError("Atomics.pause iterationNumber must be an integral Number")
 			}
 			num := arg.ToFloat()
-			// Must be a non-negative integral number
-			if math.IsNaN(num) || math.IsInf(num, 0) || num != math.Trunc(num) || num < 0 {
-				return vm.Undefined, vmInstance.NewTypeError("Atomics.pause iterationNumber must be a non-negative integer")
+			if math.IsNaN(num) || math.IsInf(num, 0) || num != math.Trunc(num) {
+				return vm.Undefined, vmi.NewTypeError("Atomics.pause iterationNumber must be an integral Number")
 			}
 		}
-		// Atomics.pause is a no-op hint to the CPU
 		return vm.Undefined, nil
-	}))
+	})
 
-	// Atomics.store(typedArray, index, value)
-	atomicsObj.SetOwnNonEnumerable("store", vm.NewNativeFunction(3, false, "store", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 3 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.store requires 3 arguments")
-		}
-
-		ta, byteOffset, err := validateAtomicAccess(args[0], args[1])
+	def("notify", 3, func(args []vm.Value) (vm.Value, error) {
+		ta, byteIndex, err := validateAtomicAccessOnIntegerTA(vmi, argOrUndefined(args, 0), argOrUndefined(args, 1), true)
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		value := args[2]
-		atomicStore(ta, byteOffset, value)
-
-		// Atomics.store returns the value that was stored (converted to number/bigint)
-		elemType := ta.GetElementType()
-		if elemType == vm.TypedArrayBigInt64 || elemType == vm.TypedArrayBigUint64 {
-			if value.IsBigInt() {
-				return value, nil
+		count := math.Inf(1)
+		if c := argOrUndefined(args, 2); !c.IsUndefined() {
+			n, err := toIntegerOrInfinityFloat(vmi, c)
+			if err != nil {
+				return vm.Undefined, err
 			}
-			return vm.NewBigInt(big.NewInt(int64(vmInstance.ToNumber(value)))), nil
+			count = math.Max(n, 0)
 		}
-
-		// For non-BigInt arrays, return ToInteger(value)
-		num := vmInstance.ToNumber(value)
-		if math.IsNaN(num) {
+		sab := ta.GetSharedBuffer()
+		if sab == nil {
 			return vm.Number(0), nil
 		}
-		if num == 0 || math.IsInf(num, 0) {
-			return vm.Number(num), nil
-		}
-		if num < 0 {
-			return vm.Number(-math.Floor(math.Abs(num))), nil
-		}
-		return vm.Number(math.Floor(num)), nil
-	}))
+		return vm.Number(float64(atomicsNotify(waiterKeyFor(sab, byteIndex), count))), nil
+	})
 
-	// Atomics.sub(typedArray, index, value)
-	atomicsObj.SetOwnNonEnumerable("sub", vm.NewNativeFunction(3, false, "sub", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 3 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.sub requires 3 arguments")
-		}
+	def("wait", 4, func(args []vm.Value) (vm.Value, error) {
+		return atomicsDoWait(vmi, false, args)
+	})
+	def("waitAsync", 4, func(args []vm.Value) (vm.Value, error) {
+		return atomicsDoWait(vmi, true, args)
+	})
 
-		ta, byteOffset, err := validateAtomicAccess(args[0], args[1])
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		oldVal := atomicReadInt64(ta, byteOffset)
-		subVal := toAtomicValue(ta, args[2])
-		newVal := oldVal - subVal
-		atomicWriteInt64(ta, byteOffset, newVal)
-
-		return fromAtomicValue(ta, oldVal), nil
-	}))
-
-	// Atomics.wait(typedArray, index, value, timeout)
-	// Per ECMAScript spec, validation order is:
-	// 1. ValidateSharedIntegerTypedArray(typedArray, true)
-	// 2. ValidateAtomicAccess(typedArray, index)
-	// 3. ToInt32(value) or ToBigInt64(value)
-	// 4. ToNumber(timeout)
-	// 5. Check AgentCanSuspend() - throw if false
-	atomicsObj.SetOwnNonEnumerable("wait", vm.NewNativeFunction(4, false, "wait", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 3 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.wait requires at least 3 arguments")
-		}
-
-		// Step 1: ValidateSharedIntegerTypedArray
-		ta := args[0].AsTypedArray()
-		if ta == nil {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.wait requires an Int32Array or BigInt64Array")
-		}
-
-		// Atomics.wait only works with Int32Array and BigInt64Array
-		elemType := ta.GetElementType()
-		if elemType != vm.TypedArrayInt32 && elemType != vm.TypedArrayBigInt64 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.wait requires an Int32Array or BigInt64Array")
-		}
-
-		// ValidateIntegerTypedArray: an already out-of-bounds view throws
-		// TypeError up front, before index/value/timeout coercion runs user
-		// code - see waitAsync/null-bufferdata-throws.js.
-		if ta.IsOutOfBounds() {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.wait called on a detached ArrayBuffer")
-		}
-
-		// Step 2: ValidateAtomicAccess (validate index). Per spec, length is
-		// captured before index coercion, which may run user code (valueOf)
-		// that detaches/shrinks the buffer.
-		accessLength := ta.GetLength()
-		index := int(vmInstance.ToNumber(args[1]))
-		if index < 0 || index >= accessLength {
-			return vm.Undefined, vmInstance.NewRangeError("Invalid atomic access index")
-		}
-
-		// Step 3: Coerce value (ToInt32 or ToBigInt64)
-		// This validates the value argument
-		_ = toAtomicValue(ta, args[2])
-
-		// Step 4: ToNumber(timeout) - validates timeout argument
-		if len(args) > 3 && !args[3].IsUndefined() {
-			_ = vmInstance.ToNumber(args[3])
-		}
-
-		// Step 5: AgentCanSuspend() returns false in main thread
-		// In single-threaded environment, we simulate this behavior
-		// Since we're always "main thread", we should throw
-		return vm.Undefined, vmInstance.NewTypeError("Atomics.wait cannot be called in the main thread")
-	}))
-
-	// Atomics.waitAsync(typedArray, index, value, timeout)
-	// Returns a promise that resolves when the wait completes
-	atomicsObj.SetOwnNonEnumerable("waitAsync", vm.NewNativeFunction(4, false, "waitAsync", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 3 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.waitAsync requires at least 3 arguments")
-		}
-
-		ta := args[0].AsTypedArray()
-		if ta == nil {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.waitAsync requires an Int32Array or BigInt64Array")
-		}
-
-		// Atomics.waitAsync only works with Int32Array and BigInt64Array
-		elemType := ta.GetElementType()
-		if elemType != vm.TypedArrayInt32 && elemType != vm.TypedArrayBigInt64 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.waitAsync requires an Int32Array or BigInt64Array")
-		}
-
-		// ValidateIntegerTypedArray: an already out-of-bounds view throws
-		// TypeError up front, before index/value/timeout coercion runs user
-		// code - see waitAsync/null-bufferdata-throws.js.
-		if ta.IsOutOfBounds() {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.waitAsync called on a detached ArrayBuffer")
-		}
-
-		// Validate index
-		index := int(vmInstance.ToNumber(args[1]))
-		if index < 0 || index >= ta.GetLength() {
-			return vm.Undefined, vmInstance.NewRangeError("Invalid atomic access index")
-		}
-
-		byteOffset := ta.GetByteOffset() + index*ta.GetBytesPerElement()
-
-		// Read the current value
-		currentVal := atomicReadInt64(ta, byteOffset)
-		expectedVal := toAtomicValue(ta, args[2])
-
-		// Create result object with { async: false, value: "not-equal" | "ok" }
-		resultObj := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-		if currentVal != expectedVal {
-			// Value doesn't match - return immediately with "not-equal"
-			resultObj.SetOwn("async", vm.BooleanValue(false))
-			resultObj.SetOwn("value", vm.NewString("not-equal"))
-		} else {
-			// In single-threaded environment, we can never wake up, so timeout immediately
-			// Per spec, if timeout is 0 or negative, return "timed-out" synchronously
-			resultObj.SetOwn("async", vm.BooleanValue(false))
-			resultObj.SetOwn("value", vm.NewString("timed-out"))
-		}
-
-		return vm.NewValueFromPlainObject(resultObj), nil
-	}))
-
-	// Atomics.xor(typedArray, index, value)
-	atomicsObj.SetOwnNonEnumerable("xor", vm.NewNativeFunction(3, false, "xor", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 3 {
-			return vm.Undefined, vmInstance.NewTypeError("Atomics.xor requires 3 arguments")
-		}
-
-		ta, byteOffset, err := validateAtomicAccess(args[0], args[1])
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		oldVal := atomicReadInt64(ta, byteOffset)
-		xorVal := toAtomicValue(ta, args[2])
-		newVal := oldVal ^ xorVal
-		atomicWriteInt64(ta, byteOffset, newVal)
-
-		return fromAtomicValue(ta, oldVal), nil
-	}))
-
-	// Register Atomics object as global
 	return ctx.DefineGlobal("Atomics", vm.NewValueFromPlainObject(atomicsObj))
+}
+
+// atomicsMu serializes every Atomics operation and guards the waiter lists.
+// Agents run on their own goroutines (and VMs) but share SharedArrayBuffer
+// memory, so a single process-wide lock makes the operations sequentially
+// consistent with respect to each other.
+var atomicsMu sync.Mutex
+
+// waiterKey identifies a WaiterList: the shared data block and a byte index.
+// Agents wrap the same Go slice in their own SharedArrayBuffer objects, so
+// the base address of the data identifies the block across agents.
+type waiterKey struct {
+	block unsafe.Pointer
+	index int
+}
+
+func waiterKeyFor(sab *vm.SharedArrayBufferObject, byteIndex int) waiterKey {
+	return waiterKey{block: unsafe.Pointer(unsafe.SliceData(sab.GetData())), index: byteIndex}
+}
+
+// atomicsWaiter is a WaiterRecord. settled is set, under atomicsMu, by
+// whichever of notify, the timeout or cancellation gets to it first.
+type atomicsWaiter struct {
+	settled bool
+	ch      chan struct{} // closed when the waiter is settled
+	timer   *time.Timer   // async waiters with a finite timeout
+	resolve func(value string)
+}
+
+// settleLocked marks w settled with value; atomicsMu must be held and w
+// must already be off its list.
+func (w *atomicsWaiter) settleLocked(value string) {
+	w.settled = true
+	close(w.ch)
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+	if w.resolve != nil {
+		w.resolve(value)
+	}
+}
+
+var waiterLists = map[waiterKey][]*atomicsWaiter{}
+
+// removeWaiterLocked drops w from its list; atomicsMu must be held.
+func removeWaiterLocked(key waiterKey, w *atomicsWaiter) {
+	list := waiterLists[key]
+	for i, x := range list {
+		if x == w {
+			list = append(list[:i:i], list[i+1:]...)
+			break
+		}
+	}
+	if len(list) == 0 {
+		delete(waiterLists, key)
+	} else {
+		waiterLists[key] = list
+	}
+}
+
+// atomicsNotify wakes up to count waiters on key in FIFO order and returns
+// how many it woke.
+func atomicsNotify(key waiterKey, count float64) int {
+	atomicsMu.Lock()
+	defer atomicsMu.Unlock()
+	list := waiterLists[key]
+	n := 0
+	for n < len(list) && float64(n) < count {
+		list[n].settleLocked("ok")
+		n++
+	}
+	if n == len(list) {
+		delete(waiterLists, key)
+	} else if n > 0 {
+		waiterLists[key] = append([]*atomicsWaiter(nil), list[n:]...)
+	}
+	return n
+}
+
+// agentCannotBlock records the agents (VMs) for which AgentCanSuspend() is
+// false. Agents can block by default; a host marks its main thread with
+// SetAgentCanBlock(vm, false) when it must not (test262's CanBlockIsFalse).
+var agentCannotBlock sync.Map
+
+// SetAgentCanBlock sets whether Atomics.wait may suspend the agent running
+// on v. Hosts must call SetAgentCanBlock(v, true) when discarding a VM they
+// marked as non-blocking, so the record is dropped.
+func SetAgentCanBlock(v *vm.VM, canBlock bool) {
+	if canBlock {
+		agentCannotBlock.Delete(v)
+	} else {
+		agentCannotBlock.Store(v, true)
+	}
+}
+
+func agentCanSuspend(v *vm.VM) bool {
+	_, no := agentCannotBlock.Load(v)
+	return !no
+}
+
+// atomicsDoWait is DoWait (25.4.3.14) for Atomics.wait (sync) and
+// Atomics.waitAsync (async).
+func atomicsDoWait(vmi *vm.VM, async bool, args []vm.Value) (vm.Value, error) {
+	ta, err := validateIntegerTypedArray(vmi, argOrUndefined(args, 0), true)
+	if err != nil {
+		return vm.Undefined, err
+	}
+	sab := ta.GetSharedBuffer()
+	if sab == nil {
+		return vm.Undefined, vmi.NewTypeError("Atomics wait requires a shared typed array")
+	}
+	byteIndex, err := validateAtomicAccess(vmi, ta, argOrUndefined(args, 1))
+	if err != nil {
+		return vm.Undefined, err
+	}
+	kind := ta.GetElementType()
+	v, err := vmi.TypedArrayToNumeric(kind, argOrUndefined(args, 2))
+	if err != nil {
+		return vm.Undefined, err
+	}
+	size := ta.GetBytesPerElement()
+	expected := encodeBits(kind, size, v)
+	q := math.NaN()
+	if t := argOrUndefined(args, 3); !t.IsUndefined() {
+		qv, err := vmi.TypedArrayToNumeric(vm.TypedArrayFloat64, t)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		q = qv.ToFloat()
+	}
+	infinite := math.IsNaN(q) || math.IsInf(q, 1)
+	var timeout time.Duration
+	if !infinite {
+		ms := math.Max(q, 0)
+		if ms > float64(math.MaxInt64/int64(time.Millisecond)) {
+			infinite = true
+		} else {
+			timeout = time.Duration(ms * float64(time.Millisecond))
+		}
+	}
+	if !async && !agentCanSuspend(vmi) {
+		return vm.Undefined, vmi.NewTypeError("Atomics.wait cannot be called in this context")
+	}
+	key := waiterKeyFor(sab, byteIndex)
+
+	makeResult := func(isAsync bool, value vm.Value) vm.Value {
+		obj := vm.NewObject(vmi.ObjectPrototype).AsPlainObject()
+		obj.SetOwn("async", vm.BooleanValue(isAsync))
+		obj.SetOwn("value", value)
+		return vm.NewValueFromPlainObject(obj)
+	}
+
+	atomicsMu.Lock()
+	data := sab.GetData()
+	if byteIndex+size > len(data) || readBits(data[byteIndex:], size) != expected {
+		atomicsMu.Unlock()
+		if async {
+			return makeResult(false, vm.NewString("not-equal")), nil
+		}
+		return vm.NewString("not-equal"), nil
+	}
+	if async && !infinite && timeout == 0 {
+		atomicsMu.Unlock()
+		return makeResult(false, vm.NewString("timed-out")), nil
+	}
+
+	if async {
+		promiseVal := vmi.NewPendingPromise()
+		promise := promiseVal.AsPromise()
+		rt := vmi.GetAsyncRuntime()
+		rt.BeginExternalOp()
+		w := &atomicsWaiter{ch: make(chan struct{})}
+		// resolve runs under atomicsMu on whichever goroutine settles the
+		// waiter; the promise itself is settled on the owning VM's
+		// goroutine.
+		w.resolve = func(value string) {
+			// A microtask, not a macrotask: a page polling with
+			// setTimeout(f, 0) keeps timers due and would starve the
+			// macrotask queue.
+			rt.ScheduleMicrotask(func() {
+				vmi.ResolvePromise(promise, vm.NewString(value))
+			})
+			rt.EndExternalOp()
+		}
+		giveUp := func() {
+			atomicsMu.Lock()
+			defer atomicsMu.Unlock()
+			if !w.settled {
+				removeWaiterLocked(key, w)
+				w.settleLocked("timed-out")
+			}
+		}
+		if !infinite {
+			w.timer = time.AfterFunc(timeout, giveUp)
+		}
+		// The pending waiter keeps the event loop waiting; a host
+		// cancellation (a test timeout) must still let it finish.
+		go func() {
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-w.ch:
+					return
+				case <-ticker.C:
+					if vmi.CheckCancelled() != nil {
+						giveUp()
+						return
+					}
+				}
+			}
+		}()
+		waiterLists[key] = append(waiterLists[key], w)
+		atomicsMu.Unlock()
+		return makeResult(true, promiseVal), nil
+	}
+
+	w := &atomicsWaiter{ch: make(chan struct{})}
+	waiterLists[key] = append(waiterLists[key], w)
+	atomicsMu.Unlock()
+
+	var timerC <-chan time.Time
+	if !infinite {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		timerC = timer.C
+	}
+	// The ticker lets a host cancellation (a test timeout) end the wait.
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	giveUp := func() vm.Value {
+		atomicsMu.Lock()
+		defer atomicsMu.Unlock()
+		if w.settled {
+			return vm.NewString("ok")
+		}
+		removeWaiterLocked(key, w)
+		w.settleLocked("timed-out")
+		return vm.NewString("timed-out")
+	}
+	for {
+		select {
+		case <-w.ch:
+			return vm.NewString("ok"), nil
+		case <-timerC:
+			return giveUp(), nil
+		case <-ticker.C:
+			if vmi.CheckCancelled() != nil {
+				return giveUp(), nil
+			}
+		}
+	}
+}
+
+// validateIntegerTypedArray is ValidateIntegerTypedArray (25.4.3.1).
+func validateIntegerTypedArray(vmi *vm.VM, v vm.Value, waitable bool) (*vm.TypedArrayObject, error) {
+	ta := v.AsTypedArray()
+	if ta == nil {
+		return nil, vmi.NewTypeError("Atomics operation requires an integer TypedArray")
+	}
+	if ta.IsOutOfBounds() {
+		return nil, vmi.NewTypeError("Atomics operation on an out-of-bounds TypedArray")
+	}
+	kind := ta.GetElementType()
+	if waitable {
+		if kind != vm.TypedArrayInt32 && kind != vm.TypedArrayBigInt64 {
+			return nil, vmi.NewTypeError("Atomics operation requires an Int32Array or BigInt64Array")
+		}
+		return ta, nil
+	}
+	switch kind {
+	case vm.TypedArrayFloat16, vm.TypedArrayFloat32, vm.TypedArrayFloat64, vm.TypedArrayUint8Clamped:
+		return nil, vmi.NewTypeError("Atomics operation requires an integer TypedArray")
+	}
+	return ta, nil
+}
+
+// validateAtomicAccess is ValidateAtomicAccess (25.4.3.2): the length is
+// taken before the index is coerced, and the result is the byte index in
+// the buffer.
+func validateAtomicAccess(vmi *vm.VM, ta *vm.TypedArrayObject, index vm.Value) (int, error) {
+	length := ta.GetLength()
+	i, err := toIndexValue(vmi, index, "atomic access index")
+	if err != nil {
+		return 0, err
+	}
+	if i >= length {
+		return 0, vmi.NewRangeError("Invalid atomic access index")
+	}
+	return i*ta.GetBytesPerElement() + ta.GetByteOffset(), nil
+}
+
+func validateAtomicAccessOnIntegerTA(vmi *vm.VM, taVal, index vm.Value, waitable bool) (*vm.TypedArrayObject, int, error) {
+	ta, err := validateIntegerTypedArray(vmi, taVal, waitable)
+	if err != nil {
+		return nil, 0, err
+	}
+	byteIndex, err := validateAtomicAccess(vmi, ta, index)
+	if err != nil {
+		return nil, 0, err
+	}
+	return ta, byteIndex, nil
+}
+
+// revalidateAtomicAccess is RevalidateAtomicAccess (25.4.3.5): coercing the
+// operands may have detached or shrunk the buffer.
+func revalidateAtomicAccess(vmi *vm.VM, ta *vm.TypedArrayObject, byteIndex int) error {
+	if ta.IsOutOfBounds() {
+		return vmi.NewTypeError("Atomics operation on an out-of-bounds TypedArray")
+	}
+	if byteIndex+ta.GetBytesPerElement() > len(ta.GetBufferData().GetData()) {
+		return vmi.NewRangeError("Invalid atomic access index")
+	}
+	return nil
+}
+
+// atomicReadModifyWrite is AtomicReadModifyWrite (25.4.3.17). Every op the
+// spec uses here (add, sub, and, or, xor, exchange) is the same on the raw
+// two's-complement bits whatever the element's signedness.
+func atomicReadModifyWrite(vmi *vm.VM, args []vm.Value, op func(old, v uint64) uint64) (vm.Value, error) {
+	ta, byteIndex, err := validateAtomicAccessOnIntegerTA(vmi, argOrUndefined(args, 0), argOrUndefined(args, 1), false)
+	if err != nil {
+		return vm.Undefined, err
+	}
+	kind := ta.GetElementType()
+	v, err := vmi.TypedArrayToNumeric(kind, argOrUndefined(args, 2))
+	if err != nil {
+		return vm.Undefined, err
+	}
+	if err := revalidateAtomicAccess(vmi, ta, byteIndex); err != nil {
+		return vm.Undefined, err
+	}
+	size := ta.GetBytesPerElement()
+	bits := encodeBits(kind, size, v)
+	atomicsMu.Lock()
+	data := ta.GetBufferData().GetData()[byteIndex : byteIndex+size]
+	old := vm.DecodeElement(kind, data)
+	writeBits(data, size, op(readBits(data, size), bits))
+	atomicsMu.Unlock()
+	return old, nil
+}
+
+// encodeBits converts an already-coerced numeric value to the element's raw
+// little-endian bits.
+func encodeBits(kind vm.TypedArrayKind, size int, v vm.Value) uint64 {
+	var buf [8]byte
+	vm.EncodeElement(kind, buf[:size], v)
+	return readBits(buf[:size], size)
+}
+
+func readBits(data []byte, size int) uint64 {
+	switch size {
+	case 1:
+		return uint64(data[0])
+	case 2:
+		return uint64(binary.LittleEndian.Uint16(data))
+	case 4:
+		return uint64(binary.LittleEndian.Uint32(data))
+	default:
+		return binary.LittleEndian.Uint64(data)
+	}
+}
+
+func writeBits(data []byte, size int, bits uint64) {
+	switch size {
+	case 1:
+		data[0] = byte(bits)
+	case 2:
+		binary.LittleEndian.PutUint16(data, uint16(bits))
+	case 4:
+		binary.LittleEndian.PutUint32(data, uint32(bits))
+	default:
+		binary.LittleEndian.PutUint64(data, bits)
+	}
 }

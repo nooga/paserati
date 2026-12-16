@@ -22,7 +22,8 @@ func (e test262ExceptionError) GetExceptionValue() vm.Value { return e.v }
 // output goes to sink, where the runner reads the async completion
 // protocol ($DONE prints Test262:AsyncTestComplete / AsyncTestFailure).
 type Test262Initializer struct {
-	sink *printSink
+	sink   *printSink
+	agents *agentHost // $262.agent; nil disables it
 }
 
 func (t *Test262Initializer) Name() string {
@@ -153,6 +154,12 @@ func (t *Test262Initializer) InitRuntime(ctx *builtins.RuntimeContext) error {
 
 		return vm.NewValueFromPlainObject(realmObj), nil
 	}))
+
+	if t.agents != nil {
+		agentObj := vm.NewObject(vm.Null).AsPlainObject()
+		t.agents.installMainAgentAPI(ctx.VM, agentObj)
+		harness262.SetOwn("agent", vm.NewValueFromPlainObject(agentObj))
+	}
 
 	if err := ctx.DefineGlobal("$262", vm.NewValueFromPlainObject(harness262)); err != nil {
 		return err

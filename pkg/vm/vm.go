@@ -1074,6 +1074,12 @@ func (vm *VM) GetPrototypeFromConstructor(constructor Value, intrinsicDefault st
 		return realm.BigInt64ArrayPrototype, nil
 	case "%BigUint64Array.prototype%":
 		return realm.BigUint64ArrayPrototype, nil
+	case "%DataView.prototype%":
+		return realm.DataViewPrototype, nil
+	case "%ArrayBuffer.prototype%":
+		return realm.ArrayBufferPrototype, nil
+	case "%SharedArrayBuffer.prototype%":
+		return realm.SharedArrayBufferPrototype, nil
 	default:
 		// Fallback to ObjectPrototype
 		return realm.ObjectPrototype, nil
@@ -8740,9 +8746,13 @@ startExecution:
 			case TypeTypedArray:
 				ta := baseVal.AsTypedArray()
 				if IsNumber(indexVal) {
-					// Numeric index - access typed array elements
-					idx := int(AsNumber(indexVal))
-					registers[destReg] = ta.GetElement(idx)
+					// Numeric index - TypedArrayGetElement: undefined unless
+					// a valid integer index (1.5, -0, -1 never read).
+					if n := AsNumber(indexVal); ta.IsValidIntegerIndex(n) {
+						registers[destReg] = ta.GetElement(int(n))
+					} else {
+						registers[destReg] = Undefined
+					}
 				} else {
 					// Non-numeric index (Symbol, string, etc.) - access properties via prototype chain
 					switch indexVal.Type() {
@@ -9720,9 +9730,16 @@ startExecution:
 			case TypeTypedArray:
 				ta := baseVal.AsTypedArray()
 				if IsNumber(indexVal) {
-					// Numeric index - set typed array element
-					idx := int(AsNumber(indexVal))
-					ta.SetElement(idx, valueVal)
+					// Numeric index - TypedArraySetElement: ToNumber/ToBigInt
+					// the value first (observable, may throw), then write
+					// only if the index is a valid integer index.
+					frame.ip = ip
+					if !vm.typedArraySetForInterpreter(ta, AsNumber(indexVal), valueVal) {
+						if vm.unwinding {
+							return InterpretRuntimeError, Undefined
+						}
+						goto reloadFrame
+					}
 				} else {
 					// Non-numeric index (Symbol, string, etc.) - set property via prototype chain
 					switch indexVal.Type() {

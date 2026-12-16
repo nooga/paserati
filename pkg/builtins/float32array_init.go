@@ -25,8 +25,8 @@ func (f *Float32ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		WithSimpleCallSignature([]types.Type{types.Any}, float32ArrayProtoType).                                   // Float32Array(buffer, byteOffset?, length?)
 		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, float32ArrayProtoType). // Float32Array(array)
 		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewSimpleFunction([]types.Type{types.Any}, float32ArrayProtoType)).
-		WithProperty("of", types.NewSimpleFunction([]types.Type{}, float32ArrayProtoType)).
+		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, float32ArrayProtoType, []bool{false, true, true})).
+		WithProperty("of", types.NewVariadicFunction([]types.Type{}, float32ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
 		WithProperty("prototype", float32ArrayProtoType)
 
 	return ctx.DefineGlobal("Float32Array", float32ArrayCtorType)
@@ -49,22 +49,8 @@ func (f *Float32ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// Set up constructor properties with correct descriptors (BYTES_PER_ELEMENT, prototype)
 	SetupTypedArrayConstructorProperties(ctorWithProps, float32ArrayProto, 4)
 
-
-
 	// Set constructor property on prototype
 	float32ArrayProto.SetOwnNonEnumerable("constructor", ctorWithProps)
-
-	// Add Symbol.iterator implementation for typed arrays
-	iterFn := vm.NewNativeFunction(0, false, "[Symbol.iterator]", func(args []vm.Value) (vm.Value, error) {
-		thisArray := vmInstance.GetThis()
-		if thisArray.AsTypedArray() == nil {
-			return vm.Undefined, nil
-		}
-		// Create a typed array iterator object (reuse array iterator logic)
-		return createTypedArrayIterator(vmInstance, thisArray), nil
-	})
-	// Register [Symbol.iterator] using native symbol key
-	float32ArrayProto.DefineOwnPropertyByKey(vm.NewSymbolKey(SymbolIterator), iterFn, nil, nil, nil)
 
 	// Set the constructor's [[Prototype]] to TypedArray (for proper inheritance chain)
 	// This makes Object.getPrototypeOf(Float32Array) === TypedArray
@@ -75,33 +61,4 @@ func (f *Float32ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Register Float32Array constructor as global
 	return ctx.DefineGlobal("Float32Array", ctorWithProps)
-}
-
-// createTypedArrayIterator creates an iterator for typed arrays
-func createTypedArrayIterator(vmInstance *vm.VM, typedArray vm.Value) vm.Value {
-	index := 0
-	ta := typedArray.AsTypedArray()
-	length := ta.GetLength()
-
-	// Create iterator object with next() method
-	iteratorObj := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-	iteratorObj.SetOwnNonEnumerable("next", vm.NewNativeFunction(0, false, "next", func(args []vm.Value) (vm.Value, error) {
-		// Create result object {value, done}
-		result := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-		if index >= length {
-			result.SetOwn("value", vm.Undefined)
-			result.SetOwn("done", vm.BooleanValue(true))
-		} else {
-			val := ta.GetElement(index)
-			index++
-			result.SetOwn("value", val)
-			result.SetOwn("done", vm.BooleanValue(false))
-		}
-
-		return vm.NewValueFromPlainObject(result), nil
-	}))
-
-	return vm.NewValueFromPlainObject(iteratorObj)
 }

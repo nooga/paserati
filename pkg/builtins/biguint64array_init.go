@@ -25,8 +25,8 @@ func (i *BigUint64ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		WithSimpleCallSignature([]types.Type{types.Any}, bigUint64ArrayProtoType).                                   // BigUint64Array(buffer, byteOffset?, length?)
 		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.BigInt}}, bigUint64ArrayProtoType). // BigUint64Array(array)
 		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewSimpleFunction([]types.Type{types.Any}, bigUint64ArrayProtoType)).
-		WithProperty("of", types.NewSimpleFunction([]types.Type{}, bigUint64ArrayProtoType)).
+		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, bigUint64ArrayProtoType, []bool{false, true, true})).
+		WithProperty("of", types.NewVariadicFunction([]types.Type{}, bigUint64ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
 		WithProperty("prototype", bigUint64ArrayProtoType)
 
 	return ctx.DefineGlobal("BigUint64Array", bigUint64ArrayCtorType)
@@ -48,8 +48,6 @@ func (i *BigUint64ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Set up constructor properties with correct descriptors (BYTES_PER_ELEMENT, prototype)
 	SetupTypedArrayConstructorProperties(ctorWithProps, bigUint64ArrayProto, 8)
-
-
 
 	// Set constructor property on prototype
 	bigUint64ArrayProto.SetOwnNonEnumerable("constructor", ctorWithProps)

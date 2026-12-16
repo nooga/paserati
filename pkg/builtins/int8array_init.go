@@ -18,8 +18,8 @@ func (i *Int8ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		WithSimpleCallSignature([]types.Type{types.Any}, int8ArrayProtoType).
 		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, int8ArrayProtoType).
 		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewSimpleFunction([]types.Type{types.Any}, int8ArrayProtoType)).
-		WithProperty("of", types.NewSimpleFunction([]types.Type{}, int8ArrayProtoType)).
+		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, int8ArrayProtoType, []bool{false, true, true})).
+		WithProperty("of", types.NewVariadicFunction([]types.Type{}, int8ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
 		WithProperty("prototype", int8ArrayProtoType)
 
 	return ctx.DefineGlobal("Int8Array", ctorType)
