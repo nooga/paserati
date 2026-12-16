@@ -2213,8 +2213,15 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 			globalEnv.MarkBindingKind(name, BindingFunction)
 			if !globalEnv.Define(name, initialObjectType, false) { // Define with initial (maybe incomplete) signature
 				if existingType, found := globalEnv.ResolveType(name); found {
-					if _, isNamespace := existingType.(*types.NamespaceType); isNamespace {
-						globalEnv.Update(name, initialObjectType)
+					if ns, isNamespace := existingType.(*types.NamespaceType); isNamespace {
+						// The namespace merges with the function (Pass 1
+						// declared it first, whatever the source order): its
+						// object, which `typeof` may already have captured,
+						// becomes callable with the function's signature.
+						ns.ValueShape.Materialize()
+						ns.ValueShape.CallSignatures = []*types.Signature{initialSignature}
+						ns.Instantiated = true
+						globalEnv.Update(name, ns.ValueShape)
 					} else {
 						c.redeclarationReportedByBinder()
 					}
@@ -2663,6 +2670,14 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		}
 
 		if targetName != "" {
+			if ns, isNS := globalEnv.typeAliases[targetName].(*types.NamespaceType); isNS && funcLit.Name != nil {
+				// A function merged with a namespace is the namespace's
+				// object with the function's final signature.
+				if prev, _, ok := globalEnv.Resolve(targetName); ok && prev == types.Type(ns.ValueShape) {
+					ns.ValueShape.CallSignatures = finalFuncType.CallSigs()
+					finalFuncType = ns.ValueShape
+				}
+			}
 			if !globalEnv.Update(targetName, finalFuncType) {
 				debugPrintf("// [Checker Pass 3] WARNING: Failed global env update for '%s'\n", targetName)
 			} else {
