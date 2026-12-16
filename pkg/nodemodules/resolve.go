@@ -432,7 +432,7 @@ func tryFileOpt(c *fsCache, pkgDir, rel string, mode Mode, exact exactMode) (str
 				src = ".cts"
 			}
 			candidates = append(candidates, dts, base+src)
-		} else if ext := filepath.Ext(rel); ext != "" && ext != ".json" && !strings.Contains(ext, "/") {
+		} else if ext := filepath.Ext(rel); ext != "" && !strings.Contains(ext, "/") {
 			// An arbitrary extension ("./styles.css") maps to the
 			// declaration file "styles.d.css.ts" (allowArbitraryExtensions).
 			candidates = append(candidates, strings.TrimSuffix(rel, ext)+".d"+ext+".ts")
