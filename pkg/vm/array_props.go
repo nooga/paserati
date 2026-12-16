@@ -267,6 +267,10 @@ func (vm *VM) ArrayDefineOwnProperty(
 	}
 
 	a.DefineOwnProperty(key, newValue, writable, enumerable, configurable)
+	// An accessor turning into a data property loses its get/set (after
+	// the define, so the key keeps its place in the creation order).
+	delete(a.getters, key)
+	delete(a.setters, key)
 	return nil
 }
 

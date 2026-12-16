@@ -714,6 +714,18 @@ func (vm *VM) handlePrimitiveMethod(objVal Value, propName string) (Value, bool)
 		// `prototype` nil rather than fall to the intrinsic below it -
 		// TypeNull is a real, deliberately-stored override (see subclass.go's
 		// InstancePrototypeOverride), not "unset".
+		// An own property - an index accessor or element - shadows anything
+		// inherited; opGetProp's array step reads it.
+		if arr := objVal.AsArray(); arr != nil {
+			if arr.HasAccessors() {
+				if _, _, _, _, ok := arr.GetOwnAccessor(propName); ok {
+					return Undefined, false
+				}
+			}
+			if idx, ok := tryParseArrayIndex(propName); ok && ArrayHasOwnIndex(arr, idx) {
+				return Undefined, false
+			}
+		}
 		if arr := objVal.AsArray(); arr != nil && arr.prototype.Type() == TypeObject {
 			prototype = arr.prototype.AsPlainObject()
 		} else if arr == nil || arr.prototype.Type() != TypeNull {

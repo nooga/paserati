@@ -1556,88 +1556,119 @@ func objectCreateWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 // objectDefinePropertiesImpl is the core implementation for Object.defineProperties and Object.create
 // It properly handles getters on descriptor objects per ECMAScript 8.10.5 ToPropertyDescriptor
 func objectDefinePropertiesImpl(vmInstance *vm.VM, obj vm.Value, propertiesDesc vm.Value) (vm.Value, error) {
-	// Per spec: call ToObject(Properties) first - wraps primitives to their wrapper objects
-	if !propertiesDesc.IsObject() && !propertiesDesc.IsCallable() {
-		// For strings, ToObject creates a String wrapper with indexed chars as enumerable properties.
-		// Since our String wrapper doesn't expose indexed chars, handle it directly:
-		// non-empty strings will fail in ToPropertyDescriptor when char values aren't objects.
-		if propertiesDesc.Type() == vm.TypeString && len(propertiesDesc.ToString()) > 0 {
-			ch := string(propertiesDesc.ToString()[0])
-			return vm.Undefined, vmInstance.NewTypeError("Property description must be an object: " + ch)
-		}
+	// ObjectDefineProperties (ECMA-262 20.1.2.3.1). Step 1: ToObject.
+	props := propertiesDesc
+	if !props.IsObject() && !props.IsCallable() {
 		var err error
-		propertiesDesc, err = vmInstance.ToObject(propertiesDesc)
+		props, err = vmInstance.ToObject(props)
 		if err != nil {
 			return vm.Undefined, err
 		}
-	}
-
-	// Get keys from the properties descriptor
-	var keys []string
-	var symKeys []vm.Value // enumerable own symbol keys, after the string keys (OwnPropertyKeys order)
-	switch propertiesDesc.Type() {
-	case vm.TypeObject:
-		if propertiesDesc.Type() == vm.TypeObject {
-			po := propertiesDesc.AsPlainObject()
-			for _, key := range po.OwnKeys() {
-				if _, _, enumerable, _, ok := po.GetOwnDescriptor(key); ok && enumerable {
-					keys = append(keys, key)
-				}
-			}
-			for _, sym := range po.OwnSymbolKeys() {
-				if _, _, enumerable, _, ok := po.GetOwnDescriptorByKey(vm.NewSymbolKey(sym)); ok && enumerable {
-					symKeys = append(symKeys, sym)
-				}
-			}
-		}
-	case vm.TypeArray:
-		if propertiesDesc.Type() == vm.TypeArray {
-			arr := propertiesDesc.AsArray()
-			// Include numeric indices
-			for i := 0; i < arr.Length(); i++ {
-				keys = append(keys, strconv.Itoa(i))
-			}
-			// Include named properties (like "prop" in the test)
-			keys = append(keys, arrayNamedKeys(arr, true)...)
-		}
-	default:
-		// For function types and others, try to get as PlainObject if possible
-		if propertiesDesc.Type() == vm.TypeObject {
-			po := propertiesDesc.AsPlainObject()
-			for _, key := range po.OwnKeys() {
-				if _, _, enumerable, _, ok := po.GetOwnDescriptor(key); ok && enumerable {
-					keys = append(keys, key)
-				}
-			}
+		if !props.IsObject() && !props.IsCallable() {
+			// A wrapper this engine keeps as a primitive (BigInt) has no
+			// own properties to define from.
+			return obj, nil
 		}
 	}
-
-	// Process each property by delegating to objectDefinePropertyWithVM
-	// This reuses all validation (extensibility checks, non-configurable violations, etc.)
-	for _, key := range keys {
-		// Get the property descriptor object
-		propDesc, err := vmInstance.GetProperty(propertiesDesc, key)
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		// Delegate to Object.defineProperty which handles all validation
-		_, err = objectDefinePropertyWithVM(vmInstance, []vm.Value{obj, vm.NewString(key), propDesc})
-		if err != nil {
-			return vm.Undefined, err
+	// Step 2: props.[[OwnPropertyKeys]]() - any kind of object.
+	keysVal, err := reflectOwnKeysWithVM(vmInstance, props)
+	if err != nil {
+		return vm.Undefined, err
+	}
+	type pending struct {
+		key  vm.Value
+		desc vm.Value
+	}
+	var descriptors []pending
+	if keysVal.Type() == vm.TypeArray {
+		keys := keysVal.AsArray()
+		for i := 0; i < keys.Length(); i++ {
+			key := keys.Get(i)
+			// Step 4.a-b: only own enumerable properties count.
+			own, err := objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{props, key})
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if own.IsUndefined() {
+				continue
+			}
+			en, err := vmInstance.GetProperty(own, "enumerable")
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if !en.IsTruthy() {
+				continue
+			}
+			var descObj vm.Value
+			if key.Type() == vm.TypeSymbol {
+				descObj, _, err = vmInstance.GetSymbolPropertyWithGetter(props, key)
+			} else {
+				descObj, err = vmInstance.GetProperty(props, key.ToString())
+			}
+			if err != nil {
+				return vm.Undefined, err
+			}
+			// Step 4.b.ii: ToPropertyDescriptor before anything is defined.
+			desc, err := toPropertyDescriptorSnapshot(vmInstance, descObj)
+			if err != nil {
+				return vm.Undefined, err
+			}
+			descriptors = append(descriptors, pending{key, desc})
 		}
 	}
-	for _, sym := range symKeys {
-		propDesc, _, err := vmInstance.GetSymbolPropertyWithGetter(propertiesDesc, sym)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		if _, err = objectDefinePropertyWithVM(vmInstance, []vm.Value{obj, sym, propDesc}); err != nil {
+	// Step 5: DefinePropertyOrThrow for each, in order.
+	for _, d := range descriptors {
+		if _, err := objectDefinePropertyWithVM(vmInstance, []vm.Value{obj, d.key, d.desc}); err != nil {
 			return vm.Undefined, err
 		}
 	}
-
 	return obj, nil
+}
+
+// toPropertyDescriptorSnapshot is ToPropertyDescriptor (ECMA-262 6.2.6.5):
+// it reads the descriptor fields once, in spec order, through [[HasProperty]]
+// and [[Get]], validates them, and returns a plain data-only object holding
+// exactly the fields present, so defining from it later has no further
+// observable effects.
+func toPropertyDescriptorSnapshot(vmInstance *vm.VM, descObj vm.Value) (vm.Value, error) {
+	if !descObj.IsObject() && !descObj.IsCallable() {
+		return vm.Undefined, vmInstance.NewTypeError("Property description must be an object: " + descObj.ToString())
+	}
+	snap := vm.NewObject(vmInstance.ObjectPrototype)
+	sp := snap.AsPlainObject()
+	var hasGetOrSet, hasValueOrWritable bool
+	for _, field := range []string{"enumerable", "configurable", "value", "writable", "get", "set"} {
+		has, err := reflectHas(vmInstance, descObj, vm.NewString(field))
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if !has {
+			continue
+		}
+		v, err := vmInstance.GetProperty(descObj, field)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		switch field {
+		case "enumerable", "configurable", "writable":
+			v = vm.BooleanValue(v.IsTruthy())
+		case "get", "set":
+			if !v.IsUndefined() && !v.IsCallable() {
+				return vm.Undefined, vmInstance.NewTypeError("Getter must be a function: " + v.ToString())
+			}
+		}
+		if field == "get" || field == "set" {
+			hasGetOrSet = true
+		}
+		if field == "value" || field == "writable" {
+			hasValueOrWritable = true
+		}
+		sp.SetOwn(field, v)
+	}
+	if hasGetOrSet && hasValueOrWritable {
+		return vm.Undefined, vmInstance.NewTypeError("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute")
+	}
+	return snap, nil
 }
 
 func objectDefinePropertiesWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
@@ -3177,6 +3208,18 @@ func objectGetOwnPropertyNamesWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Val
 			// (paserati#535).
 			for _, k := range obj.AsArguments().OwnKeys() {
 				arrObj.Append(vm.NewString(k))
+			}
+		}
+		if obj.Type() == vm.TypeRegExp {
+			// lastIndex is created first (RegExpAlloc), then whatever was
+			// added to the side table.
+			arrObj.Append(vm.NewString("lastIndex"))
+			if props := vm.OwnPropertiesTable(obj); props != nil {
+				for _, k := range props.OwnPropertyNames() {
+					if k != "lastIndex" {
+						arrObj.Append(vm.NewString(k))
+					}
+				}
 			}
 		}
 		// Non-object types return empty array

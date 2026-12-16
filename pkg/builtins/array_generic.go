@@ -115,12 +115,20 @@ func arrayLikeLength(vmInstance *vm.VM, thisVal vm.Value) (int, error) {
 	case vm.TypeArray:
 		return thisVal.AsArray().Length(), nil
 	case vm.TypeObject:
-		lv, exists, err := getOwnPlainObjectProperty(vmInstance, thisVal.AsPlainObject(), thisVal, "length")
+		po := thisVal.AsPlainObject()
+		lv, exists, err := getOwnPlainObjectProperty(vmInstance, po, thisVal, "length")
 		if err != nil {
 			return 0, err
 		}
 		if !exists {
-			return 0, nil
+			// [[Get]] continues up the prototype chain.
+			lv, exists, err = protoChainGet(vmInstance, po.GetPrototype(), thisVal, "length")
+			if err != nil {
+				return 0, err
+			}
+			if !exists {
+				return 0, nil
+			}
 		}
 		return toLengthWithVM(vmInstance, lv)
 	default:
@@ -212,6 +220,19 @@ func protoChainGet(vmInstance *vm.VM, proto vm.Value, receiver vm.Value, key str
 			return v, true, nil
 		}
 		proto = po.GetPrototype()
+	}
+	// Any other kind of object on the chain (an Array, a Proxy, a
+	// function, ...): its own [[HasProperty]] and [[Get]] take over.
+	if proto.IsObject() || proto.IsCallable() {
+		has, err := reflectHas(vmInstance, proto, vm.NewString(key))
+		if err != nil || !has {
+			return vm.Undefined, false, err
+		}
+		v, err := vmInstance.GetPropertyWithReceiver(proto, key, receiver)
+		if err != nil {
+			return vm.Undefined, false, err
+		}
+		return v, true, nil
 	}
 	return vm.Undefined, false, nil
 }
@@ -442,13 +463,17 @@ func arrayLikeSet(vmInstance *vm.VM, thisVal vm.Value, i int, val vm.Value) erro
 		arr.Set(i, val)
 		return nil
 	case vm.TypeObject:
-		po := thisVal.AsPlainObject()
+		// Set(O, P, V, true): a full ordinary [[Set]] (setters and
+		// non-writable properties anywhere on the chain), throwing when it
+		// fails.
 		key := strconv.Itoa(i)
-		if _, s, _, _, ok := po.GetOwnAccessor(key); ok && s.Type() != vm.TypeUndefined {
-			_, err := vmInstance.Call(s, thisVal, []vm.Value{val})
+		ok, err := reflectSetDispatch(vmInstance, thisVal, key, val, thisVal)
+		if err != nil {
 			return err
 		}
-		po.SetOwn(key, val)
+		if !ok {
+			return vmInstance.NewTypeError("Cannot assign to read only property '" + key + "' of object")
+		}
 		return nil
 	default:
 		return vmInstance.SetProperty(thisVal, strconv.Itoa(i), val)
@@ -480,11 +505,13 @@ func arrayLikeSetLength(vmInstance *vm.VM, thisVal vm.Value, length int) error {
 		arr.SetLength(length)
 		return nil
 	case vm.TypeObject:
-		po := thisVal.AsPlainObject()
-		if _, writable, _, _, exists := po.GetOwnDescriptor("length"); exists && !writable {
+		ok, err := reflectSetDispatch(vmInstance, thisVal, "length", vm.NumberValue(float64(length)), thisVal)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			return vmInstance.NewTypeError("Cannot assign to read only property 'length' of object")
 		}
-		po.SetOwn("length", vm.NumberValue(float64(length)))
 		return nil
 	case vm.TypeString:
 		// A String exotic object's "length" is always non-configurable and
