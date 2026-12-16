@@ -1,7 +1,6 @@
 package builtins
 
 import (
-	"errors"
 	"fmt"
 	"github.com/nooga/paserati/pkg/wtf8"
 	"math"
@@ -19,7 +18,7 @@ import (
 // with an exception. When this error is returned, the caller should abort
 // and return vm.Undefined immediately (without returning an error) to let
 // the exception continue to propagate.
-var ErrVMUnwinding = errors.New("VM unwinding")
+var ErrVMUnwinding = vm.ErrUnwinding
 
 // requireObjectCoercible checks if a value can be converted to an object (not null or undefined).
 // Returns an error if the value is null or undefined, nil otherwise.
@@ -667,20 +666,18 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if len(args) < 1 || args[0].Type() == vm.TypeUndefined {
 			return vm.NewString(thisStr), nil
 		}
-		start := int(args[0].ToFloat())
-		if start < 0 {
-			start = 0
-		} else if start > length {
-			start = length
+		startF, err := toIntegerOrInfinityF(vmInstance, args[0])
+		if err != nil {
+			return vm.Undefined, err
 		}
+		start := int(math.Max(0, math.Min(startF, float64(length))))
 		end := length
 		if len(args) >= 2 && args[1].Type() != vm.TypeUndefined {
-			end = int(args[1].ToFloat())
-			if end < 0 {
-				end = 0
-			} else if end > length {
-				end = length
+			endF, err := toIntegerOrInfinityF(vmInstance, args[1])
+			if err != nil {
+				return vm.Undefined, err
 			}
+			end = int(math.Max(0, math.Min(endF, float64(length))))
 		}
 		// substring swaps start and end if start > end
 		if start > end {
@@ -839,12 +836,11 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 			if err != nil {
 				return vm.Undefined, err
 			}
-			position = int(positionF)
-			if position < 0 {
-				position = 0
-			} else if position > utf16Len(thisStr) {
-				position = utf16Len(thisStr)
+			// NaN means +Infinity here (22.1.3.11 step 6).
+			if math.IsNaN(positionF) {
+				positionF = math.Inf(1)
 			}
+			position = int(math.Max(0, math.Min(math.Trunc(positionF), float64(utf16Len(thisStr)))))
 		}
 		if wtf8.HasSurrogate(searchStr) {
 			return vm.NumberValue(float64(vm.UTF16LastIndexOf(thisStr, searchStr, position))), nil
@@ -876,7 +872,12 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.BooleanValue(strings.Contains(thisStr, "undefined")), nil
 		}
 		// Reject RegExp arguments
-		if isRegExp(args[0]) {
+		if isRE, err := (&regexpRT{vm: vmInstance}).isRegExp(args[0]); err != nil {
+			if err == ErrVMUnwinding {
+				return vm.Undefined, nil
+			}
+			return vm.Undefined, err
+		} else if isRE {
 			return vm.Undefined, vmInstance.NewTypeError("First argument to String.prototype.includes must not be a regular expression")
 		}
 		// Convert searchString - throws TypeError for Symbols
@@ -924,7 +925,12 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.BooleanValue(strings.HasPrefix(thisStr, "undefined")), nil
 		}
 		// Reject RegExp arguments
-		if isRegExp(args[0]) {
+		if isRE, err := (&regexpRT{vm: vmInstance}).isRegExp(args[0]); err != nil {
+			if err == ErrVMUnwinding {
+				return vm.Undefined, nil
+			}
+			return vm.Undefined, err
+		} else if isRE {
 			return vm.Undefined, vmInstance.NewTypeError("First argument to String.prototype.startsWith must not be a regular expression")
 		}
 		// Convert searchString - throws TypeError for Symbols
@@ -943,6 +949,12 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 			if position < 0 {
 				position = 0
 			}
+		}
+		if position > utf16Len(thisStr) {
+			position = utf16Len(thisStr)
+		}
+		if searchStr == "" {
+			return vm.BooleanValue(true), nil
 		}
 		if position >= utf16Len(thisStr) {
 			return vm.BooleanValue(false), nil
@@ -968,7 +980,12 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.BooleanValue(strings.HasSuffix(thisStr, "undefined")), nil
 		}
 		// Reject RegExp arguments
-		if isRegExp(args[0]) {
+		if isRE, err := (&regexpRT{vm: vmInstance}).isRegExp(args[0]); err != nil {
+			if err == ErrVMUnwinding {
+				return vm.Undefined, nil
+			}
+			return vm.Undefined, err
+		} else if isRE {
 			return vm.Undefined, vmInstance.NewTypeError("First argument to String.prototype.endsWith must not be a regular expression")
 		}
 		// Convert searchString - throws TypeError for Symbols
@@ -1073,7 +1090,10 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// Default form is "NFC"
 		formName := "NFC"
 		if len(args) >= 1 && args[0].Type() != vm.TypeUndefined {
-			formName = args[0].ToString()
+			formName, err = getStringValueWithVM(vmInstance, args[0])
+			if err != nil {
+				return vm.Undefined, err
+			}
 		}
 
 		var result string
@@ -1246,14 +1266,18 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if err != nil {
 			return vm.Undefined, err
 		}
-		if len(args) < 1 {
-			return vm.NewString(""), nil
+		// n = ToIntegerOrInfinity(count); RangeError when negative or +Infinity.
+		nf, err := toIntegerOrInfinityF(vmInstance, argAt(args, 0))
+		if err != nil {
+			return vm.Undefined, err
 		}
-		count := int(args[0].ToFloat())
-		if count < 0 {
-			// TODO: Should throw RangeError
-			return vm.NewString(""), nil
+		if nf < 0 || math.IsInf(nf, 1) {
+			return vm.Undefined, vmInstance.NewRangeError("Invalid count value: " + vm.NumberValue(nf).ToString())
 		}
+		if nf*float64(utf16Len(thisStr)) > 1<<29 {
+			return vm.Undefined, vmInstance.NewRangeError("Invalid string length")
+		}
+		count := int(nf)
 		if count == 0 || thisStr == "" {
 			return vm.NewString(""), nil
 		}
@@ -1628,242 +1652,13 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 		}
 	}))
 
-	stringProto.SetOwnNonEnumerable("replace", vm.NewNativeFunction(2, false, "replace", func(args []vm.Value) (vm.Value, error) {
-		thisVal := vmInstance.GetThis()
-		// RequireObjectCoercible: throw TypeError for null/undefined
-		if err := requireObjectCoercible(vmInstance, thisVal, "replace"); err != nil {
-			return vm.Undefined, err
-		}
+	stringProto.SetOwnNonEnumerable("replace", vm.NewNativeFunction(2, false, "replace", unwindSafe(func(args []vm.Value) (vm.Value, error) {
+		return stringReplace(vmInstance, false, args)
+	})))
 
-		// Get searchValue and replaceValue from args
-		var searchArg vm.Value
-		var replaceArg vm.Value
-		if len(args) > 0 {
-			searchArg = args[0]
-		} else {
-			searchArg = vm.Undefined
-		}
-		if len(args) > 1 {
-			replaceArg = args[1]
-		} else {
-			replaceArg = vm.Undefined
-		}
-
-		// Step 2: If searchValue is not null/undefined, check for Symbol.replace
-		if searchArg.Type() != vm.TypeUndefined && searchArg.Type() != vm.TypeNull {
-			vmInstance.EnterHelperCall()
-			replacer, ok, err := vmInstance.GetSymbolPropertyWithGetter(searchArg, SymbolReplace)
-			vmInstance.ExitHelperCall()
-			if err != nil {
-				return vm.Undefined, err
-			}
-			if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
-				return vm.Undefined, nil
-			}
-
-			// If replacer exists and is callable, invoke it
-			if ok && replacer.Type() != vm.TypeUndefined && replacer.Type() != vm.TypeNull {
-				if replacer.IsCallable() {
-					vmInstance.EnterHelperCall()
-					result, err := vmInstance.CallArgs2(replacer, searchArg, thisVal, replaceArg)
-					vmInstance.ExitHelperCall()
-					if err != nil {
-						return vm.Undefined, err
-					}
-					if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
-						return vm.Undefined, nil
-					}
-					return vm.NewString(result.ToString()), nil
-				}
-			}
-		}
-
-		// Fallback: Convert this to string
-		thisStr, err := getStringValueWithVM(vmInstance, thisVal)
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		// Convert searchArg to string
-		searchValue := searchArg.ToString()
-
-		// Check if replaceArg is callable
-		isCallable := replaceArg.IsCallable()
-
-		// Find first occurrence
-		idx := strings.Index(thisStr, searchValue)
-		if idx == -1 {
-			return vm.NewString(thisStr), nil
-		}
-
-		var replacement string
-		if isCallable {
-			// Call replacer function with (matched, position, string)
-			vmInstance.EnterHelperCall()
-			res, err := vmInstance.Call(replaceArg, vm.Undefined, []vm.Value{
-				vm.NewString(searchValue),
-				vm.NumberValue(float64(byteToUTF16Offset(thisStr, idx))),
-				vm.NewString(thisStr),
-			})
-			vmInstance.ExitHelperCall()
-			if err != nil {
-				return vm.Undefined, err
-			}
-			replacement = res.ToString()
-		} else {
-			// Process $ patterns in replacement string
-			replaceStr := replaceArg.ToString()
-			// For simple string search, we only have the match itself (no groups)
-			// Build a pseudo match slice: [start, end]
-			match := []int{idx, idx + len(searchValue)}
-			replacement = processStringReplacementPattern(thisStr, match, replaceStr)
-		}
-
-		result := thisStr[:idx] + replacement + thisStr[idx+len(searchValue):]
-		return vm.NewString(wtf8.JoinSurrogatePairs(result)), nil
-	}))
-
-	// String.prototype.replaceAll - replaces all occurrences of a search string/pattern
-	stringProto.SetOwnNonEnumerable("replaceAll", vm.NewNativeFunction(2, false, "replaceAll", func(args []vm.Value) (vm.Value, error) {
-		thisVal := vmInstance.GetThis()
-		// RequireObjectCoercible: throw TypeError for null/undefined
-		if err := requireObjectCoercible(vmInstance, thisVal, "replaceAll"); err != nil {
-			return vm.Undefined, err
-		}
-
-		// Get searchValue and replaceValue from args
-		var searchArg vm.Value
-		var replaceArg vm.Value
-		if len(args) > 0 {
-			searchArg = args[0]
-		} else {
-			searchArg = vm.Undefined
-		}
-		if len(args) > 1 {
-			replaceArg = args[1]
-		} else {
-			replaceArg = vm.Undefined
-		}
-
-		// Step 2: If searchValue is not null/undefined, check for Symbol.replace
-		if searchArg.Type() != vm.TypeUndefined && searchArg.Type() != vm.TypeNull {
-			// If it's a RegExp, check if it's global
-			if searchArg.IsRegExp() {
-				regexObj := searchArg.AsRegExpObject()
-				if !regexObj.IsGlobal() {
-					return vm.Undefined, vmInstance.NewTypeError("String.prototype.replaceAll called with a non-global RegExp argument")
-				}
-			}
-
-			vmInstance.EnterHelperCall()
-			replacer, ok, err := vmInstance.GetSymbolPropertyWithGetter(searchArg, SymbolReplace)
-			vmInstance.ExitHelperCall()
-			if err != nil {
-				return vm.Undefined, err
-			}
-			if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
-				return vm.Undefined, nil
-			}
-
-			// If replacer exists and is callable, invoke it
-			if ok && replacer.Type() != vm.TypeUndefined && replacer.Type() != vm.TypeNull {
-				if replacer.IsCallable() {
-					vmInstance.EnterHelperCall()
-					result, err := vmInstance.CallArgs2(replacer, searchArg, thisVal, replaceArg)
-					vmInstance.ExitHelperCall()
-					if err != nil {
-						return vm.Undefined, err
-					}
-					if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
-						return vm.Undefined, nil
-					}
-					return vm.NewString(result.ToString()), nil
-				}
-			}
-		}
-
-		// Fallback: Convert this to string
-		thisStr, err := getStringValueWithVM(vmInstance, thisVal)
-		if err != nil {
-			return vm.Undefined, err
-		}
-
-		// Convert searchArg to string
-		searchValue := searchArg.ToString()
-
-		// Check if replaceArg is callable
-		isCallable := replaceArg.IsCallable()
-
-		// Handle empty string search
-		if searchValue == "" {
-			// Empty string matches between every character
-			var result strings.Builder
-			runes := []rune(thisStr)
-			for i := 0; i <= len(runes); i++ {
-				var replacement string
-				if isCallable {
-					vmInstance.EnterHelperCall()
-					res, err := vmInstance.Call(replaceArg, vm.Undefined, []vm.Value{
-						vm.NewString(""),
-						vm.NumberValue(float64(i)),
-						vm.NewString(thisStr),
-					})
-					vmInstance.ExitHelperCall()
-					if err != nil {
-						return vm.Undefined, err
-					}
-					replacement = res.ToString()
-				} else {
-					match := []int{i, i}
-					replacement = processStringReplacementPattern(thisStr, match, replaceArg.ToString())
-				}
-				result.WriteString(replacement)
-				if i < len(runes) {
-					result.WriteRune(runes[i])
-				}
-			}
-			return vm.NewString(wtf8.JoinSurrogatePairs(result.String())), nil
-		}
-
-		// Find all occurrences and replace
-		var result strings.Builder
-		lastIndex := 0
-		for {
-			idx := strings.Index(thisStr[lastIndex:], searchValue)
-			if idx == -1 {
-				break
-			}
-			idx += lastIndex // Convert to absolute index
-
-			// Add the part before the match
-			result.WriteString(thisStr[lastIndex:idx])
-
-			var replacement string
-			if isCallable {
-				vmInstance.EnterHelperCall()
-				res, err := vmInstance.Call(replaceArg, vm.Undefined, []vm.Value{
-					vm.NewString(searchValue),
-					vm.NumberValue(float64(byteToUTF16Offset(thisStr, idx))),
-					vm.NewString(thisStr),
-				})
-				vmInstance.ExitHelperCall()
-				if err != nil {
-					return vm.Undefined, err
-				}
-				replacement = res.ToString()
-			} else {
-				match := []int{idx, idx + len(searchValue)}
-				replacement = processStringReplacementPattern(thisStr, match, replaceArg.ToString())
-			}
-
-			result.WriteString(replacement)
-			lastIndex = idx + len(searchValue)
-		}
-
-		// Add the rest of the string
-		result.WriteString(thisStr[lastIndex:])
-		return vm.NewString(wtf8.JoinSurrogatePairs(result.String())), nil
-	}))
+	stringProto.SetOwnNonEnumerable("replaceAll", vm.NewNativeFunction(2, false, "replaceAll", unwindSafe(func(args []vm.Value) (vm.Value, error) {
+		return stringReplace(vmInstance, true, args)
+	})))
 
 	stringProto.SetOwnNonEnumerable("match", vm.NewNativeFunction(1, false, "match", func(args []vm.Value) (vm.Value, error) {
 		thisVal := vmInstance.GetThis()
@@ -1969,7 +1764,7 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}))
 
 	// String.prototype.matchAll - returns an iterator of all matches
-	stringProto.SetOwnNonEnumerable("matchAll", vm.NewNativeFunction(1, false, "matchAll", func(args []vm.Value) (vm.Value, error) {
+	stringProto.SetOwnNonEnumerable("matchAll", vm.NewNativeFunction(1, false, "matchAll", unwindSafe(func(args []vm.Value) (vm.Value, error) {
 		thisVal := vmInstance.GetThis()
 		// RequireObjectCoercible: throw TypeError for null/undefined
 		if err := requireObjectCoercible(vmInstance, thisVal, "matchAll"); err != nil {
@@ -1985,38 +1780,44 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// ECMAScript step 2: If regexp is neither undefined nor null,
 		// check for Symbol.matchAll method and call it if exists
 		if regexpArg.Type() != vm.TypeUndefined && regexpArg.Type() != vm.TypeNull {
-			// First check: if regexp is a RegExp, check if it's global (required for matchAll)
-			if regexpArg.IsRegExp() {
-				regexObj := regexpArg.AsRegExpObject()
-				if !regexObj.IsGlobal() {
-					return vm.Undefined, vmInstance.NewTypeError("String.prototype.matchAll called with a non-global RegExp argument")
-				}
-			}
-
-			// Check for Symbol.matchAll method
-			vmInstance.EnterHelperCall()
-			matcher, ok, err := vmInstance.GetSymbolPropertyWithGetter(regexpArg, SymbolMatchAll)
-			vmInstance.ExitHelperCall()
-			if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
-				return vm.Undefined, nil
-			}
+			// Step 2.a-b: a regexp-like argument must be global.
+			rt := &regexpRT{vm: vmInstance}
+			isRE, err := rt.isRegExp(regexpArg)
 			if err != nil {
 				return vm.Undefined, err
 			}
-			if ok && matcher.Type() != vm.TypeUndefined && matcher.Type() != vm.TypeNull {
-				if matcher.IsCallable() {
-					// Call matcher with regexp as 'this' and (O) as argument
-					vmInstance.EnterHelperCall()
-					result, err := vmInstance.Call(matcher, regexpArg, []vm.Value{thisVal})
-					vmInstance.ExitHelperCall()
-					if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
-						return vm.Undefined, nil
-					}
-					if err != nil {
-						return vm.Undefined, err
-					}
-					return result, nil
+			if isRE {
+				flags, err := rt.get(regexpArg, "flags")
+				if err != nil {
+					return vm.Undefined, err
 				}
+				if flags.Type() == vm.TypeUndefined || flags.Type() == vm.TypeNull {
+					return vm.Undefined, vmInstance.NewTypeError("String.prototype.matchAll called with a RegExp whose flags are " + flags.ToString())
+				}
+				fs, err := rt.toStr(flags)
+				if err != nil {
+					return vm.Undefined, err
+				}
+				if !strings.Contains(fs, "g") {
+					return vm.Undefined, vmInstance.NewTypeError("String.prototype.matchAll called with a non-global RegExp argument")
+				}
+			}
+			// Step 2.c-d: GetMethod(regexp, @@matchAll), and call it.
+			matcher, err := getMethodSym(vmInstance, regexpArg, SymbolMatchAll, "Symbol.matchAll")
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if matcher.Type() != vm.TypeUndefined {
+				vmInstance.EnterHelperCall()
+				result, err := vmInstance.Call(matcher, regexpArg, []vm.Value{thisVal})
+				vmInstance.ExitHelperCall()
+				if err != nil {
+					return vm.Undefined, err
+				}
+				if vmInstance.IsUnwinding() {
+					return vm.Undefined, ErrVMUnwinding
+				}
+				return result, nil
 			}
 		}
 
@@ -2083,7 +1884,7 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		// Fallback: no Symbol.matchAll method
 		return vm.Undefined, vmInstance.NewTypeError("RegExp.prototype[@@matchAll] is not a function")
-	}))
+	})))
 
 	stringProto.SetOwnNonEnumerable("search", vm.NewNativeFunction(1, false, "search", func(args []vm.Value) (vm.Value, error) {
 		thisVal := vmInstance.GetThis()
@@ -2483,4 +2284,17 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// toIntegerOrInfinityF is ToIntegerOrInfinity with exceptions propagated, as
+// a float64 so that the infinities survive.
+func toIntegerOrInfinityF(vmi *vm.VM, v vm.Value) (float64, error) {
+	f, err := toNumberWithVM(vmi, v)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(f) {
+		return 0, nil
+	}
+	return math.Trunc(f) + 0, nil
 }

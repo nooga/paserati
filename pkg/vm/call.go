@@ -613,6 +613,12 @@ func (vm *VM) prepareCallWithGeneratorMode(calleeVal Value, thisValue Value, arg
 		// Native functions execute immediately in caller's context
 		result, err := nativeFunc.Fn(args)
 		vm.currentThis = oldThis
+		if err == ErrUnwinding {
+			// The native saw an exception already in flight (a user valueOf
+			// threw inside a helper call): the VM's own unwinding state
+			// carries it, so this is not a second, new error.
+			err = nil
+		}
 		if debugCalls {
 			// fmt.Printf("[DEBUG call.go] Native function %s returned, err=%v, frameCount=%d, unwinding=%v\n",
 			// 	nativeFunc.Name, err != nil, vm.frameCount, vm.unwinding)
@@ -662,6 +668,12 @@ func (vm *VM) prepareCallWithGeneratorMode(calleeVal Value, thisValue Value, arg
 		// Execute immediately
 		result, err := nativeFuncWithProps.Fn(args)
 		vm.currentThis = oldThis
+		if err == ErrUnwinding {
+			// The native saw an exception already in flight (a user valueOf
+			// threw inside a helper call): the VM's own unwinding state
+			// carries it, so this is not a second, new error.
+			err = nil
+		}
 
 		// Check if an exception was thrown and a handler was found during the native call.
 		// When handleCatchBlock is called: unwinding=false, handlerFound=true (if helperCallDepth > 0).
