@@ -628,3 +628,10 @@ func (a *ArrayObject) IndexEnumerable(key string) bool {
 	}
 	return true
 }
+
+// CanFastDefineIndex reports whether CreateDataProperty(a, idx, v) is
+// certain to succeed as a plain element store: an extensible array with no
+// integrity level, attribute overrides, accessors or non-writable length.
+func (a *ArrayObject) CanFastDefineIndex(idx int) bool {
+	return !a.mayRejectIndexWrite() && !a.sealed && !a.HasAccessors() && idx >= 0
+}
