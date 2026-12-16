@@ -428,11 +428,37 @@ func (p *Parser) parseClassBody() *ClassBody {
 		firstModTok := p.curToken
 		staticBlockMods := false
 		var overrideTok *lexer.Token
+		var accessorTok *lexer.Token
+		accErr := func(tok *lexer.Token, code, msg string) {
+			if modErrSeen {
+				return
+			}
+			modErrSeen = true
+			p.addGrammarErrorWithCode(tok, code, msg)
+		}
 		for {
 			if p.tscDiagnostics && p.curTokenIs(lexer.STATIC) && p.peekTokenIs(lexer.LBRACE) {
 				// `public static {`: a static block after other modifiers.
 				staticBlockMods = true
 				break
+			}
+			if p.tscDiagnostics && accessorTok != nil && !isFieldName() {
+				// checkGrammarModifiers: modifiers after 'accessor'
+				switch p.curToken.Type {
+				case lexer.PUBLIC, lexer.PRIVATE, lexer.PROTECTED, lexer.ABSTRACT, lexer.STATIC, lexer.OVERRIDE:
+					accErr(p.curToken, "TS1029", "'"+p.curToken.Literal+"' modifier must precede 'accessor' modifier.")
+				case lexer.READONLY:
+					accErr(p.curToken, "TS1243", "'readonly' modifier cannot be used with 'accessor' modifier.")
+				case lexer.IDENT:
+					if p.curToken.Literal == "declare" {
+						accErr(p.curToken, "TS1243", "'declare' modifier cannot be used with 'accessor' modifier.")
+					}
+				}
+			}
+			if p.tscDiagnostics && p.curTokenIs(lexer.READONLY) && isReadonly && !isFieldName() {
+				accErr(p.curToken, "TS1030", "'readonly' modifier already seen.")
+				p.nextToken()
+				continue
 			}
 			if p.curTokenIs(lexer.READONLY) && !isReadonly && !isFieldName() {
 				isReadonly = true
@@ -442,6 +468,8 @@ func (p *Parser) parseClassBody() *ClassBody {
 					modError(p.curToken, "'static' modifier must precede 'override' modifier.")
 				} else if seenAsync {
 					modError(p.curToken, "'static' modifier must precede 'async' modifier.")
+				} else if isAbstract && p.tscDiagnostics {
+					accErr(p.curToken, "TS1243", "'static' modifier cannot be used with 'abstract' modifier.")
 				}
 				isStatic = true
 				p.nextToken()
@@ -477,6 +505,12 @@ func (p *Parser) parseClassBody() *ClassBody {
 					modError(p.curToken, fmt.Sprintf("'%s' modifier must precede 'override' modifier.", p.curToken.Literal))
 				} else if seenAsync {
 					modError(p.curToken, fmt.Sprintf("'%s' modifier must precede 'async' modifier.", p.curToken.Literal))
+				} else if isAbstract && p.tscDiagnostics {
+					if p.curTokenIs(lexer.PRIVATE) {
+						accErr(p.curToken, "TS1243", "'private' modifier cannot be used with 'abstract' modifier.")
+					} else {
+						accErr(p.curToken, "TS1029", "'"+p.curToken.Literal+"' modifier must precede 'abstract' modifier.")
+					}
 				}
 				hasAccessibility = true
 				if p.curTokenIs(lexer.PUBLIC) {
@@ -498,6 +532,8 @@ func (p *Parser) parseClassBody() *ClassBody {
 						p.addGrammarErrorWithCode(p.curToken, "TS1243", "'static' modifier cannot be used with 'abstract' modifier.")
 					} else if isPrivate {
 						p.addGrammarErrorWithCode(p.curToken, "TS1243", "'private' modifier cannot be used with 'abstract' modifier.")
+					} else if seenAsync && asyncTok != nil {
+						accErr(asyncTok, "TS1243", "'async' modifier cannot be used with 'abstract' modifier.")
 					}
 				}
 				if !abstractClass && p.tscDiagnostics {
@@ -521,13 +557,27 @@ func (p *Parser) parseClassBody() *ClassBody {
 				seenOverride = true
 				p.nextToken()
 			} else if p.curToken.Type == lexer.IDENT && p.curToken.Literal == "accessor" && !isFieldName() &&
-				p.peekToken.Type != lexer.ASTERISK && p.peekToken.Type != lexer.GET && p.peekToken.Type != lexer.SET {
+				(p.tscDiagnostics || p.peekToken.Type != lexer.ASTERISK && p.peekToken.Type != lexer.GET && p.peekToken.Type != lexer.SET) {
 				// Decorators proposal auto-accessor: `accessor x = v`.
 				// FIXME: parsed as a plain field; the getter/setter pair backed
 				// by a private slot is not implemented.
+				if p.tscDiagnostics {
+					switch {
+					case accessorTok != nil:
+						accErr(p.curToken, "TS1030", "'accessor' modifier already seen.")
+					case isReadonly:
+						accErr(p.curToken, "TS1243", "'accessor' modifier cannot be used with 'readonly' modifier.")
+					case isDeclare:
+						accErr(p.curToken, "TS1243", "'accessor' modifier cannot be used with 'declare' modifier.")
+					}
+					accessorTok = p.curToken
+				}
 				isAccessor = true
 				p.nextToken()
 			} else if p.curTokenIs(lexer.ASYNC) && !isAsync && !isFieldName() {
+				if isAbstract && p.tscDiagnostics {
+					accErr(p.curToken, "TS1243", "'async' modifier cannot be used with 'abstract' modifier.")
+				}
 				isAsync = true
 				seenAsync = true
 				asyncStart = p.curToken.StartPos
@@ -538,6 +588,18 @@ func (p *Parser) parseClassBody() *ClassBody {
 			}
 		}
 
+		if accessorTok != nil {
+			// 'accessor' on anything but a property: TS1275; on an optional
+			// property: TS1276.
+			notProperty := p.curTokenIs(lexer.ASTERISK) || p.peekTokenIs(lexer.LPAREN) || p.peekTokenIs(lexer.LT) ||
+				((p.curTokenIs(lexer.GET) || p.curTokenIs(lexer.SET)) && !isFieldName())
+			if notProperty {
+				accErr(accessorTok, "TS1275", "'accessor' modifier can only appear on a property declaration.")
+				isAccessor = false
+			} else if p.peekTokenIs(lexer.QUESTION) {
+				p.addGrammarErrorWithCode(p.peekToken, "TS1276", "An 'accessor' property cannot be declared optional.")
+			}
+		}
 		if overrideTok != nil && p.tscDiagnostics && p.curToken.Literal == "constructor" && p.peekTokenIs(lexer.LPAREN) && !isStatic {
 			modError(overrideTok, "'override' modifier cannot appear on a constructor declaration.")
 		}

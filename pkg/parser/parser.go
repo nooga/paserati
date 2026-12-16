@@ -4195,6 +4195,9 @@ func (p *Parser) parseOneParameter(allowParameterProperties bool, first bool, de
 				param.IsProtected = true
 			}
 		case lexer.READONLY:
+			if p.tscDiagnostics && param.IsReadonly {
+				p.addGrammarErrorWithCode(p.curToken, "TS1030", "'readonly' modifier already seen.")
+			}
 			param.IsReadonly = true
 		case lexer.OVERRIDE:
 			if p.tscDiagnostics && param.IsReadonly {
@@ -10198,7 +10201,7 @@ func (p *Parser) parseInterfaceProperty() *InterfaceProperty {
 	// Check for invalid access modifiers on interface type members (TS1070)
 	if (p.curTokenIs(lexer.PUBLIC) || p.curTokenIs(lexer.PRIVATE) ||
 		p.curTokenIs(lexer.PROTECTED) || p.curTokenIs(lexer.STATIC) ||
-		p.curTokenIs(lexer.OVERRIDE)) &&
+		p.curTokenIs(lexer.OVERRIDE) || p.tscDiagnostics && p.curToken.Type == lexer.IDENT && p.curToken.Literal == "accessor" && !p.curToken.HasEscape) &&
 		!p.peekTokenIs(lexer.LPAREN) && !p.peekTokenIs(lexer.QUESTION) &&
 		!p.peekTokenIs(lexer.COLON) && !p.peekTokenIs(lexer.SEMICOLON) &&
 		!p.peekTokenIs(lexer.RBRACE) && p.peekToken.Line == p.curToken.Line {
@@ -10816,7 +10819,7 @@ func (p *Parser) parseObjectTypeExpression() Expression {
 			// checker (TS1070).
 			if (p.curTokenIs(lexer.PUBLIC) || p.curTokenIs(lexer.PRIVATE) ||
 				p.curTokenIs(lexer.PROTECTED) || p.curTokenIs(lexer.STATIC) ||
-				p.curTokenIs(lexer.OVERRIDE)) &&
+				p.curTokenIs(lexer.OVERRIDE) || p.tscDiagnostics && p.curToken.Type == lexer.IDENT && p.curToken.Literal == "accessor" && !p.curToken.HasEscape) &&
 				!p.peekTokenIs(lexer.LPAREN) && !p.peekTokenIs(lexer.QUESTION) && !p.peekTokenIs(lexer.LBRACKET) &&
 				!p.peekTokenIs(lexer.COLON) && !p.peekTokenIs(lexer.SEMICOLON) && !p.peekTokenIs(lexer.COMMA) &&
 				!p.peekTokenIs(lexer.LT) && !p.peekTokenIs(lexer.RBRACE) && p.peekToken.Line == p.curToken.Line {
