@@ -1523,3 +1523,9 @@ func reflectOwnKeysWithVM(vmInstance *vm.VM, target vm.Value) (vm.Value, error) 
 
 	return keysArray, nil
 }
+
+func init() {
+	// Ordinary [[Set]] in the VM hands a key over to a Proxy found on a plain
+	// object's prototype chain through this hook.
+	vm.ProxySetHook = reflectProxySet
+}

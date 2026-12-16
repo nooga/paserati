@@ -725,6 +725,27 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 			}
 			current = protoVal.AsPlainObject()
 		}
+		// OrdinarySet: a key not owned by po and not found on the plain
+		// prototypes before a Proxy is the proxy's to set, with po as the
+		// receiver (its set trap, or the target's [[Set]]).
+		if ProxySetHook != nil && po.shape.lookupStringField(propName) < 0 {
+			if pv := plainChainProxyFor(po, keyFromString(propName)); pv.Type() == TypeProxy {
+				ok, err := ProxySetHook(vm, pv, propName, *valueToSet, *objVal)
+				if err != nil {
+					vm.throwFromCallError(err)
+					return false, InterpretRuntimeError, Undefined
+				}
+				if !ok && vm.IsInStrictMode() {
+					err := vm.NewTypeError(fmt.Sprintf("Cannot assign to property '%s'", propName))
+					if excErr, ok := err.(ExceptionError); ok {
+						vm.throwException(excErr.GetExceptionValue())
+						return false, InterpretRuntimeError, Undefined
+					}
+				}
+				return true, InterpretOK, *valueToSet
+			}
+		}
+
 		// Data property path
 		if debugOpSetProp {
 			fmt.Printf("[DEBUG opSetProp] No accessor found, using data property path\n")
@@ -1362,6 +1383,14 @@ func (vm *VM) opSetPropSymbol(ip int, objVal *Value, symKey Value, valueToSet *V
 	if debugVM {
 		fmt.Printf("[DBG opSetPropSymbol] Defining new symbol property on obj=%p, symbol=%s, value=%s\n", po, symKey.AsSymbol(), valueToSet.Inspect())
 	}
+	// OrdinarySet → CreateDataProperty fails on a non-extensible object.
+	if !po.IsExtensible() {
+		if vm.IsInStrictMode() {
+			vm.ThrowTypeError(fmt.Sprintf("Cannot add property %s, object is not extensible", symKey.AsSymbol()))
+			return false, InterpretRuntimeError, Undefined
+		}
+		return true, InterpretOK, *valueToSet
+	}
 	w, e, c := true, true, true
 	po.DefineOwnPropertyByKey(NewSymbolKey(symKey), *valueToSet, &w, &e, &c)
 	// Find new field to cache
@@ -1458,3 +1487,8 @@ func (vm *VM) arraySetNamed(arr *ArrayObject, objVal *Value, propName string, va
 	arr.SetOwn(propName, *valueToSet)
 	return true, InterpretOK, *valueToSet
 }
+
+// ProxySetHook is the Proxy [[Set]](P, V, Receiver), installed by the
+// builtins package (which owns the trap logic) so ordinary [[Set]] can hand
+// over to a Proxy found on a plain object's prototype chain.
+var ProxySetHook func(vm *VM, proxy Value, propName string, value Value, receiver Value) (bool, error)

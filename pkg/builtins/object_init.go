@@ -1044,7 +1044,7 @@ func (o *ObjectInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return objectGetOwnPropertyDescriptorWithVM(vmInstance, args)
 		}))
 		ctorPropsObj.Properties.SetOwnNonEnumerable("getOwnPropertyDescriptors", vm.NewNativeFunction(1, false, "getOwnPropertyDescriptors", func(args []vm.Value) (vm.Value, error) {
-			return objectGetOwnPropertyDescriptorsWithVM(vmInstance, args)
+			return objectGetOwnPropertyDescriptorsSpec(vmInstance, args)
 		}))
 		ctorPropsObj.Properties.SetOwnNonEnumerable("isExtensible", vm.NewNativeFunction(1, false, "isExtensible", func(args []vm.Value) (vm.Value, error) {
 			return objectIsExtensibleWithVM(vmInstance, args)
@@ -3805,27 +3805,13 @@ func objectAssignWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 		return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 	}
 
-	// Box primitive targets to objects
-	if !target.IsObject() {
-		// Box primitives: Number, String, Boolean, Symbol
-		switch target.Type() {
-		case vm.TypeFloatNumber, vm.TypeIntegerNumber:
-			// Box to Number object - but Object.assign returns the boxed object
-			target = vmInstance.NewNumberObject(target.ToFloat())
-		case vm.TypeString:
-			target = vmInstance.NewStringObject(target.ToString())
-		case vm.TypeBoolean:
-			// Box to Boolean object (we'd need to add NewBooleanObject)
-			// For now, create a plain object with [[PrimitiveValue]]
-			obj := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-			obj.SetInternal("[[PrimitiveValue]]", target)
-			target = vm.NewValueFromPlainObject(obj)
-		case vm.TypeSymbol:
-			// Box to Symbol object
-			obj := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-			obj.SetInternal("[[PrimitiveValue]]", target)
-			target = vm.NewValueFromPlainObject(obj)
+	// Step 1: Let to be ? ToObject(target).
+	if !target.IsObject() && !target.IsCallable() {
+		boxed, err := vmInstance.ToObject(target)
+		if err != nil {
+			return vm.Undefined, err
 		}
+		target = boxed
 	}
 
 	// Copy properties from all source objects
@@ -7208,4 +7194,54 @@ func proxyLookupAccessor(vmInstance *vm.VM, p vm.Value, key vm.Value, field stri
 		return true, v, nil
 	}
 	return true, vm.Undefined, nil
+}
+
+// objectGetOwnPropertyDescriptorsSpec is Object.getOwnPropertyDescriptors
+// (20.1.2.9): ToObject, then O.[[OwnPropertyKeys]]() and
+// O.[[GetOwnProperty]](key) for each key, in that order, so Proxy traps and
+// exotic objects (String wrappers, arrays, functions) are all observed the
+// way the spec orders them.
+func objectGetOwnPropertyDescriptorsSpec(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
+	var obj vm.Value
+	if len(args) > 0 {
+		obj = args[0]
+	}
+	if obj.Type() == vm.TypeNull || obj.Type() == vm.TypeUndefined {
+		return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
+	}
+	if !obj.IsObject() && !obj.IsCallable() {
+		boxed, err := vmInstance.ToObject(obj)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		obj = boxed
+	}
+	keysVal, err := reflectOwnKeysWithVM(vmInstance, obj)
+	if err != nil {
+		return vm.Undefined, err
+	}
+	result := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
+	t := true
+	keys := keysVal.AsArray()
+	for i := 0; i < keys.Length(); i++ {
+		key := keys.Get(i)
+		desc, err := objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{obj, key})
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if vmInstance.IsUnwinding() {
+			return vm.Undefined, ErrVMUnwinding
+		}
+		if desc.IsUndefined() {
+			continue
+		}
+		var pk vm.PropertyKey
+		if key.Type() == vm.TypeSymbol {
+			pk = vm.NewSymbolKey(key)
+		} else {
+			pk = vm.NewStringKey(key.ToString())
+		}
+		result.DefineOwnPropertyByKey(pk, desc, &t, &t, &t)
+	}
+	return vm.NewValueFromPlainObject(result), nil
 }

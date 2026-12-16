@@ -99,6 +99,10 @@ func (p *ProxyInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Create Proxy constructor
 	proxyConstructor := vm.NewConstructorWithProps(2, false, "Proxy", func(args []vm.Value) (vm.Value, error) {
+		// Step 1: If NewTarget is undefined, throw a TypeError.
+		if !vmInstance.IsConstructorCall() {
+			return vm.Undefined, vmInstance.NewTypeError("Constructor Proxy requires 'new'")
+		}
 		if len(args) < 2 {
 			return vm.Undefined, vmInstance.NewTypeError("Proxy constructor requires target and handler arguments")
 		}
@@ -123,7 +127,7 @@ func (p *ProxyInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// Proxies inherit from their target's prototype, not from Proxy.prototype
 
 	// Create Proxy.revocable static method
-	revocableFn := vm.NewNativeFunction(2, false, "Proxy.revocable", func(args []vm.Value) (vm.Value, error) {
+	revocableFn := vm.NewNativeFunction(2, false, "revocable", func(args []vm.Value) (vm.Value, error) {
 		if len(args) < 2 {
 			return vm.Undefined, vmInstance.NewTypeError("Proxy.revocable requires target and handler arguments")
 		}
@@ -145,7 +149,7 @@ func (p *ProxyInitializer) InitRuntime(ctx *RuntimeContext) error {
 		proxy := vm.NewProxy(target, handler)
 
 		// Create the revoke function
-		revokeFn := vm.NewNativeFunction(0, false, "revoke", func([]vm.Value) (vm.Value, error) {
+		revokeFn := vm.NewNativeFunction(0, false, "", func([]vm.Value) (vm.Value, error) {
 			// Revoke the proxy
 			proxy.AsProxy().Revoked = true
 			return vm.Undefined, nil
@@ -153,8 +157,8 @@ func (p *ProxyInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		// Create the result object
 		result := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-		result.SetOwnNonEnumerable("proxy", proxy)
-		result.SetOwnNonEnumerable("revoke", revokeFn)
+		result.SetOwn("proxy", proxy)
+		result.SetOwn("revoke", revokeFn)
 
 		return vm.NewValueFromPlainObject(result), nil
 	})
