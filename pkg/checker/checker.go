@@ -347,6 +347,10 @@ type Checker struct {
 	// jsx is the JSX namespace's declarations, looked up on the first JSX
 	// element (see jsx.go).
 	jsx *jsxNamespace
+	// jsxOptions are the JSX compiler options; jsxState the file's JSX
+	// pragmas (see jsx_options.go).
+	jsxOptions JSXOptions
+	jsxState   *jsxFileState
 	// jsxAttributes maps the attributes object of each JSX element checked to
 	// the element's tag name, where a mismatch is reported.
 	jsxAttributes map[parser.Expression]parser.Node
