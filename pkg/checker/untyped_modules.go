@@ -3,6 +3,7 @@ package checker
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/nooga/paserati/pkg/errors"
 
@@ -41,4 +42,21 @@ func (c *Checker) reportModuleNotFound(at parser.Node, spec string) {
 		return
 	}
 	c.addErrorWithCode(at, errors.TS2307, fmt.Sprintf("Cannot find module '%s' or its corresponding type declarations.", spec))
+}
+
+// SetAllowArbitraryExtensions mirrors --allowArbitraryExtensions.
+func (c *Checker) SetAllowArbitraryExtensions(on bool) { c.allowArbitraryExtensions = on }
+
+// checkArbitraryExtension reports TS6263 for an import of a file with an
+// arbitrary extension ("./styles.css") that resolved to its declaration
+// file ("styles.d.css.ts") without --allowArbitraryExtensions.
+func (c *Checker) checkArbitraryExtension(source *parser.StringLiteral, resolvedPath string) {
+	if c.allowArbitraryExtensions || source == nil {
+		return
+	}
+	ext := parser.ArbitraryDeclarationExtension(resolvedPath)
+	if ext == "" || !strings.HasSuffix(source.Value, ext) {
+		return
+	}
+	c.addErrorWithCode(source, "TS6263", fmt.Sprintf("Module '%s' was resolved to '%s', but '--allowArbitraryExtensions' is not set.", source.Value, filepath.Base(resolvedPath)))
 }

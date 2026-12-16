@@ -90,6 +90,8 @@ func configureTscChecker(c *checker.Checker, opts Options) {
 	c.SetNodeModuleResolution(nodeFormatResolution(opts), opts.moduleIs("node16", "node18"))
 	c.SetModuleKind(strings.ToLower(strings.TrimSpace(opts["module"])))
 	c.SetClassicModuleResolution(moduleResolutionKind(opts) == "classic")
+	arbitrary, _ := opts.boolOpt("allowarbitraryextensions")
+	c.SetAllowArbitraryExtensions(arbitrary)
 	c.SetJSXOptions(checker.JSXOptions{
 		Mode:            strings.ToLower(strings.TrimSpace(opts["jsx"])),
 		Factory:         strings.TrimSpace(opts["jsxfactory"]),
