@@ -584,6 +584,8 @@ type Checker struct {
 	classicModuleResolution bool
 	// allowArbitraryExtensions: --allowArbitraryExtensions (TS6263).
 	allowArbitraryExtensions bool
+	// allowUMDGlobalAccess: --allowUmdGlobalAccess (no TS2686).
+	allowUMDGlobalAccess bool
 	// currentClassAmbient: the class being checked is ambient (declare).
 	currentClassAmbient bool
 	// parameterProperties marks the properties synthesized from constructor
@@ -2876,6 +2878,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	c.reportImplicitAnyParameters()
 
 	c.applyModuleAugmentations()
+	c.publishUMDGlobals(program)
 	c.applyCommentDirectives()
 	return c.errors
 }
@@ -4040,6 +4043,7 @@ func (c *Checker) visit(node parser.Node) {
 			c.checkBlockScopedUse(node)
 			typ = c.checkNamespaceUsedAsValue(node, typ)
 			c.checkTypeOnlyImportUse(node)
+			c.checkUMDGlobalUse(node, typ)
 		}
 
 		// If not found as a regular variable, try with object resolution
