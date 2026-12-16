@@ -87,6 +87,7 @@ func (d *DateInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("constructor", types.Any). // Avoid circular reference, use Any for constructor property
 		// Annex B methods
 		WithProperty("getYear", types.NewSimpleFunction([]types.Type{}, types.Number)).
+		WithProperty("toGMTString", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("setYear", types.NewSimpleFunction([]types.Type{types.Number}, types.Number))
 
 	// Create Date constructor type
@@ -843,6 +844,10 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}))
 
 	// Annex B methods
+	// B.2.3.3: the initial value of toGMTString is toUTCString itself.
+	if utc, ok := dateProto.GetOwn("toUTCString"); ok {
+		dateProto.SetOwnNonEnumerable("toGMTString", utc)
+	}
 	dateProto.SetOwnNonEnumerable("getYear", vm.NewNativeFunction(0, false, "getYear", func(args []vm.Value) (vm.Value, error) {
 		timestamp, err := thisTimeValue(vmInstance, vmInstance.GetThis())
 		if err != nil {
@@ -857,52 +862,34 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}))
 
 	dateProto.SetOwnNonEnumerable("setYear", vm.NewNativeFunction(1, false, "setYear", func(args []vm.Value) (vm.Value, error) {
+		// B.2.3.2 Date.prototype.setYear(year)
 		thisDate := vmInstance.GetThis()
-		if thisDate.Type() != vm.TypeObject {
-			return vm.Undefined, vmInstance.NewTypeError("setYear called on non-Date object")
+		timestamp, err := thisTimeValue(vmInstance, thisDate)
+		if err != nil {
+			return vm.Undefined, err
 		}
-		dateObj := thisDate.AsPlainObject()
-
-		// Check if it's a Date object by verifying it has __timestamp__ property
-		if _, exists := dateObj.GetInternal("__timestamp__"); !exists {
-			return vm.Undefined, vmInstance.NewTypeError("setYear called on non-Date object")
+		y := math.NaN()
+		if len(args) > 0 {
+			if y, err = dateToNumber(vmInstance, args[0]); err != nil {
+				return vm.Undefined, err
+			}
 		}
-
-		if len(args) == 0 {
-			// Set to NaN if no arguments
-			dateObj.SetInternal("__timestamp__", vm.NaN)
-			return vm.NaN, nil
+		var t time.Time
+		if math.IsNaN(timestamp) {
+			t = time.Date(1970, 1, 1, 0, 0, 0, 0, time.Local)
+		} else {
+			t = time.UnixMilli(int64(timestamp))
 		}
-
-		yearArg := args[0].ToFloat()
-		if math.IsNaN(yearArg) {
-			dateObj.SetInternal("__timestamp__", vm.NaN)
-			return vm.NaN, nil
+		// MakeFullYear: 0..99 map to 1900..1999 after truncation
+		if math.IsNaN(y) || math.IsInf(y, 0) || math.Abs(y) > 400000 {
+			return vm.NumberValue(setDateTimestamp(thisDate, math.NaN())), nil
 		}
-
-		// Get current timestamp
-		currentTimestamp, _ := getDateTimestamp(thisDate)
-		if math.IsNaN(currentTimestamp) {
-			// If date is invalid, initialize to January 1, 1900
-			t := time.Date(1900, time.January, 1, 0, 0, 0, 0, time.UTC)
-			currentTimestamp = float64(t.UnixMilli())
+		yt := math.Trunc(y)
+		if yt >= 0 && yt <= 99 {
+			yt += 1900
 		}
-
-		t := time.UnixMilli(int64(currentTimestamp))
-
-		// Year interpretation: 0-99 means 1900-1999
-		year := int(yearArg)
-		if year >= 0 && year <= 99 {
-			year += 1900
-		}
-
-		// Create new time with updated year
-		newTime := time.Date(year, t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), t.Location())
-		newTimestamp := float64(newTime.UnixMilli())
-
-		// Update the date object
-		dateObj.SetInternal("__timestamp__", vm.NumberValue(newTimestamp))
-		return vm.NumberValue(newTimestamp), nil
+		newTime := time.Date(int(yt), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
+		return vm.NumberValue(setDateTimestamp(thisDate, timeClip(float64(newTime.UnixMilli())))), nil
 	}))
 
 	// UTC setter methods

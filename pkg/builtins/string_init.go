@@ -369,6 +369,7 @@ func (s *StringInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("matchAll", types.NewSimpleFunction([]types.Type{types.NewUnionType(types.String, types.RegExp)}, types.Any)). // Returns IterableIterator<RegExpMatchArray>
 		WithProperty("search", types.NewSimpleFunction([]types.Type{types.NewUnionType(types.String, types.RegExp)}, types.Number)).
 		WithProperty("constructor", types.Any) // Avoid circular reference, use Any for constructor property
+	stringProtoType = annexBStringProtoTypes(stringProtoType)
 
 	// Add Symbol.iterator to string prototype type to make strings iterable
 	// Get the Iterator<T> generic type if available (use internal name)
@@ -413,6 +414,8 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 	stringProto.SetInternal("[[PrimitiveValue]]", vm.NewString(""))
 	// String.prototype.length should be 0 (length of empty string "")
 	stringProto.SetOwnNonEnumerable("length", vm.NumberValue(0))
+
+	installAnnexBStringHTML(vmInstance, stringProto)
 
 	// Add String prototype methods
 	stringProto.SetOwnNonEnumerable("valueOf", vm.NewNativeFunction(0, false, "valueOf", func(args []vm.Value) (vm.Value, error) {
@@ -713,7 +716,17 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 			}
 			return math.Trunc(f)
 		}
-		startFloat := toIntegerOrInfinity(args[0].ToFloat())
+		startNum, err := toNumberWithVM(vmInstance, args[0])
+		if err != nil {
+			return vm.Undefined, err
+		}
+		lengthNum := math.Inf(1)
+		if len(args) >= 2 && args[1].Type() != vm.TypeUndefined {
+			if lengthNum, err = toNumberWithVM(vmInstance, args[1]); err != nil {
+				return vm.Undefined, err
+			}
+		}
+		startFloat := toIntegerOrInfinity(startNum)
 		var start int
 		switch {
 		case math.IsInf(startFloat, -1):
@@ -730,7 +743,7 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 		}
 		substrLength := length - start
 		if len(args) >= 2 && args[1].Type() != vm.TypeUndefined {
-			lengthFloat := toIntegerOrInfinity(args[1].ToFloat())
+			lengthFloat := toIntegerOrInfinity(lengthNum)
 			switch {
 			case lengthFloat < 0:
 				return vm.NewString(""), nil

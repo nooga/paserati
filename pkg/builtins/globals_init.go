@@ -121,12 +121,19 @@ func (g *GlobalsInitializer) InitTypes(ctx *TypeContext) error {
 		}
 	}
 
+	if err := defineAnnexBGlobalTypes(ctx); err != nil {
+		return err
+	}
+
 	// Add globalThis (refers to the global object)
 	return ctx.DefineGlobal("globalThis", types.Any)
 }
 
 func (g *GlobalsInitializer) InitRuntime(ctx *RuntimeContext) error {
 	vmInstance := ctx.VM
+	if err := defineAnnexBGlobals(ctx); err != nil {
+		return err
+	}
 
 	// Define global constants
 	if err := ctx.DefineGlobal("Infinity", vm.NumberValue(math.Inf(1))); err != nil {

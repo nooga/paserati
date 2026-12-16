@@ -438,6 +438,9 @@ func (r *RegExpInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if proto.Type() != vm.TypeUndefined {
 			result.AsRegExpObject().SetPrototype(proto)
 		}
+		if newTarget != regexpCtor {
+			result.AsRegExpObject().LegacyFeaturesDisabled = true
+		}
 		return result, nil
 	}))
 
@@ -452,7 +455,7 @@ func (r *RegExpInitializer) InitRuntime(ctx *RuntimeContext) error {
 				thisVal := vmInstance.GetThis()
 				// Per spec: if this is not an object, throw TypeError
 				if !thisVal.IsObject() && !thisVal.IsRegExp() {
-					return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype." + name + " getter called on non-object")
+					return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype."+name+" getter called on non-object")
 				}
 				// Per spec: RegExp.prototype itself returns undefined for flag getters
 				if thisVal.IsObject() && !thisVal.IsRegExp() {
@@ -462,11 +465,11 @@ func (r *RegExpInitializer) InitRuntime(ctx *RuntimeContext) error {
 							return vm.Undefined, nil
 						}
 					}
-					return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype." + name + " getter called on incompatible receiver")
+					return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype."+name+" getter called on incompatible receiver")
 				}
 				regex := thisVal.AsRegExpObject()
 				if regex == nil {
-					return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype." + name + " getter called on incompatible receiver")
+					return vm.Undefined, vmInstance.NewTypeErrorInRealm(regexpHomeRealm, "RegExp.prototype."+name+" getter called on incompatible receiver")
 				}
 				return vm.BooleanValue(flagFn(regex)), nil
 			})
@@ -537,6 +540,7 @@ func (r *RegExpInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// Set up prototype relationship
 	regexpCtorProps := regexpCtor.AsNativeFunctionWithProps()
 	regexpCtorProps.Properties.DefineFixedProperty("prototype", vm.NewValueFromPlainObject(regexpProto))
+	installRegExpAnnexB(vmInstance, rt, regexpCtor, regexpCtorProps.Properties, regexpProto)
 
 	// RegExp.escape(string) - ES2025
 	regexpCtorProps.Properties.SetOwnNonEnumerable("escape", vm.NewNativeFunction(1, false, "escape", func(args []vm.Value) (vm.Value, error) {

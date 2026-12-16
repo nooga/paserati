@@ -45,6 +45,26 @@ type RegExpObject struct {
 	prototype      Value           // Per-instance [[Prototype]] override for subclassing; Undefined = intrinsic
 	groupNames     []string        // Capture names by number (0 = whole match); nil without named groups
 	captureCount   int             // Number of capture groups
+	// LegacyFeaturesDisabled is the negation of [[LegacyFeaturesEnabled]]
+	// (Annex B legacy RegExp features): set for subclass instances.
+	LegacyFeaturesDisabled bool
+}
+
+// Reinitialize recompiles r in place with a new pattern and flags (the
+// RegExpInitialize step of Annex B RegExp.prototype.compile). Identity,
+// own properties, prototype and lastIndex are kept; on error r is unchanged.
+func (r *RegExpObject) Reinitialize(pattern, flags string) error {
+	v, err := NewRegExp(pattern, flags)
+	if err != nil {
+		return err
+	}
+	n := v.AsRegExpObject()
+	r.compiledRegex, r.compiledRegex2 = n.compiledRegex, n.compiledRegex2
+	r.source, r.flags = n.source, n.flags
+	r.global, r.ignoreCase, r.multiline, r.dotAll, r.sticky = n.global, n.ignoreCase, n.multiline, n.dotAll, n.sticky
+	r.compileError = n.compileError
+	r.groupNames, r.captureCount = n.groupNames, n.captureCount
+	return nil
 }
 
 func (re *RegExpObject) GetPrototype() Value  { return re.prototype }
