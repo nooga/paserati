@@ -1028,6 +1028,9 @@ func (p *Parser) ParseProgram() (*Program, []errors.PaseratiError) {
 	}
 	p.safeFinishBinding(program)
 	if p.jsFile && !p.jsdocSub {
+		if p.tscDiagnostics {
+			p.reportJSOnlySyntax(program)
+		}
 		p.prependJSDocDeclarations(program)
 	}
 	program.UnresolvedPrivateNames = p.unresolvedPrivateNames
@@ -8860,7 +8863,21 @@ func (p *Parser) parseObjectLiteral() Expression {
 	objLit := p.arena.NewObjectLiteral()
 	objLit.Token = p.curToken // The '{' token
 	objLit.Properties = []*ObjectProperty{}
+	// In a JS file a member's JSDoc types the function it holds; flushed
+	// once the member is parsed (the loop body has many exits).
+	docMember, docCount := -1, 0
+	flushDoc := func() {
+		if docMember >= 0 && len(objLit.Properties) > docCount {
+			p.applyJSDocToObjectMember(docMember, objLit.Properties[docCount])
+		}
+		docMember = -1
+	}
+	defer flushDoc()
 	for !p.peekTokenIs(lexer.RBRACE) && !p.peekTokenIs(lexer.EOF) {
+		flushDoc()
+		if p.jsFile {
+			docMember, docCount = p.peekToken.StartPos, len(objLit.Properties)
+		}
 		if p.tscDiagnostics && p.canRecover() && !startsObjectLiteralMember(p.peekToken) {
 			// abortParsingListOrMoveToNextToken: TS1136, then the list ends
 			// at a token an enclosing construct can use, else it is skipped.

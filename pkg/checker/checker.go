@@ -281,10 +281,13 @@ type Checker struct {
 
 	// jsCtors and jsFuncThis model JavaScript constructor functions (see
 	// js_constructors.go); only set for JavaScript sources.
-	jsSource     bool
-	jsCtors      map[string]*jsCtor
-	jsFuncThis   map[*parser.FunctionLiteral]types.Type
-	expandoProps map[expandoKey]bool
+	jsSource   bool
+	jsCtors    map[string]*jsCtor
+	jsFuncThis map[*parser.FunctionLiteral]types.Type
+	// jsLiteralThis is the instance type `this` has in the methods of a
+	// `F.prototype = { ... }` object literal.
+	jsLiteralThis map[*parser.ObjectLiteral]types.Type
+	expandoProps  map[expandoKey]bool
 
 	// inferTopParam and inferSig describe the parameter and the
 	// signature an inference is collecting candidates for: a literal argument
@@ -565,7 +568,7 @@ type Checker struct {
 	sourceFileName, moduleKind string
 	// nodeModuleResolution applies node16/nodenext import rules.
 	nodeModuleResolution, nodeRequireESMError bool
-	pendingSelfImports         []*parser.ImportDeclaration
+	pendingSelfImports                        []*parser.ImportDeclaration
 	// currentClassAmbient: the class being checked is ambient (declare).
 	currentClassAmbient bool
 	// parameterProperties marks the properties synthesized from constructor
@@ -1762,7 +1765,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	c.program = program
 	c.constAliases = collectConstAliases(program)
 	c.expandoNames = collectExpandoNames(program)
-	c.jsCtors, c.jsFuncThis = nil, nil
+	c.jsCtors, c.jsFuncThis, c.jsLiteralThis = nil, nil, nil
 	c.jsSource = program.Source != nil && parser.IsJavaScriptName(program.Source.Name)
 	if c.jsSource {
 		c.collectJSConstructors(program)
