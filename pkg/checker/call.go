@@ -2525,6 +2525,14 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		}
 
 	case *types.UnionType:
+		// An object argument infers only to the members its discriminant
+		// matches (`{ kind: 'b', data: [1] }` against `{ kind: 'a', data: T }
+		// | { kind: 'b', data: T[] }`), as tsc's inferToMultipleTypes
+		// discriminates the target first.
+		if narrowed := discriminatedInferenceTarget(pType, argType); narrowed != nil {
+			constraints = append(constraints, c.collectConstraintsFromTypeSeen(narrowed, argType, seen)...)
+			break
+		}
 		// T | undefined (one naked type parameter beside fixed members): the
 		// argument's members matching a fixed member are left out, and the
 		// rest infers T, as tsc's inferFromMatchingTypes does. So does an

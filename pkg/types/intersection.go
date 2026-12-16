@@ -345,6 +345,10 @@ func primitiveKind(t Type) string {
 		return "null"
 	case Undefined:
 		return "undefined"
+	case NonPrimitive:
+		// `object` has no value in common with a primitive: string &
+		// object is never.
+		return "object"
 	}
 	if lit, ok := t.(*LiteralType); ok {
 		switch lit.Value.Type() {
