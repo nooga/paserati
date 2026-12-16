@@ -360,6 +360,11 @@ type ObjectType struct {
 	// arguments (`next(): Grow<Wrap<T>>`) has no last instantiation.
 	ClosedInstance bool
 
+	// JSLiteral marks the type of an object literal in a JavaScript file
+	// (tsc's ObjectFlags.JSLiteral): without noImplicitAny, reading a
+	// property it does not have is any, not an error.
+	JSLiteral bool
+
 	// Using a map for simplicity now. Consider ordered map or slice for stability.
 	Properties         map[string]Type
 	OptionalProperties map[string]bool // Tracks which properties are optional
