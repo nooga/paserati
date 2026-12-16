@@ -350,6 +350,9 @@ type Checker struct {
 	// jsxOptions are the JSX compiler options; jsxState the file's JSX
 	// pragmas (see jsx_options.go).
 	jsxOptions JSXOptions
+	// reportedImplicitAnyVars are the ambient declarators TS7005 was
+	// reported for (Pass 2 and the visitor both see top-level ones).
+	reportedImplicitAnyVars map[*parser.VarDeclarator]bool
 	jsxState   *jsxFileState
 	// jsxAttributes maps the attributes object of each JSX element checked to
 	// the element's tag name, where a mismatch is reported.
@@ -1492,6 +1495,7 @@ func varLikeDeclarationParts(stmt parser.Statement) ([]*parser.VarDeclarator, st
 // var/let/const the same way it already can a non-exported one.
 func (c *Checker) hoistVarLikeDeclarationsPass2(declarations []*parser.VarDeclarator, stmtType string, isConst bool, ambient bool, globalEnv *Environment, nodesProcessedPass2 map[parser.Node]bool) []*parser.FunctionLiteral {
 	var functionsToVisitBody []*parser.FunctionLiteral
+	c.reportImplicitAnyAmbientVars(ambient, declarations)
 
 	for _, declarator := range declarations {
 		varName := declarator.Name
@@ -7300,10 +7304,20 @@ func (c *Checker) reportImplicitAnyAmbientVars(declare bool, decls []*parser.Var
 	if !c.noImplicitAny || !(declare || c.inAmbientNamespace || c.inDeclarationFile()) {
 		return
 	}
+	// `declare` in a block or function body is misplaced (TS1184), and a
+	// file with parse errors may have lost the declarator's type or
+	// initializer.
+	if c.blockDepth > 0 || c.functionNestingDepth > 0 || c.grammarErrorsSuppressed() {
+		return
+	}
 	for _, d := range decls {
-		if d.Name == nil || d.TypeAnnotation != nil || d.Value != nil {
+		if d.Name == nil || d.TypeAnnotation != nil || d.Value != nil || d.DefiniteAssignment || c.reportedImplicitAnyVars[d] {
 			continue
 		}
+		if c.reportedImplicitAnyVars == nil {
+			c.reportedImplicitAnyVars = map[*parser.VarDeclarator]bool{}
+		}
+		c.reportedImplicitAnyVars[d] = true
 		c.addErrorWithCode(d.Name, "TS7005", fmt.Sprintf("Variable '%s' implicitly has an 'any' type.", d.Name.Value))
 	}
 }
