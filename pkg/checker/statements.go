@@ -2052,7 +2052,7 @@ func (c *Checker) checkForInStatement(node *parser.ForInStatement) {
 							// An undeclared target is an unresolved name, as in
 							// a for-of head (tsc's checkIdentifier).
 							c.reportUnresolvedOrTDZ(ident)
-						} else if !c.rel.IsAssignable(elementType, varType) {
+						} else if !c.rel.IsAssignable(elementType, varType) && !c.forInKeysAssignable(objectType, varType) {
 							c.addErrorWithCode(ident, "TS2405", "The left-hand side of a 'for...in' statement must be of type 'string' or 'any'.")
 						}
 						ident.SetComputedType(elementType)
@@ -2594,4 +2594,18 @@ func (c *Checker) checkForInExpressionTarget(expr parser.Expression, keyType typ
 		return
 	}
 	c.addErrorWithCode(expr, "TS2406", "The left-hand side of a 'for...in' statement must be a variable or a property access.")
+}
+
+// forInKeysAssignable reports whether the keys a for-in yields fit target:
+// tsc relates `keyof obj & string` (getIndexTypeOrString), so `let k: K;
+// for (k in obj)` with obj a `{ [P in K]: T }` is fine.
+func (c *Checker) forInKeysAssignable(objectType, target types.Type) bool {
+	if objectType == types.Any {
+		return false
+	}
+	keys := c.computeKeyofType(objectType)
+	if keys == nil || keys == types.Never {
+		return false
+	}
+	return c.rel.IsAssignable(keys, target)
 }
