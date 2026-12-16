@@ -1277,7 +1277,11 @@ func (vm *VM) opSetPropSymbol(ip int, objVal *Value, symKey Value, valueToSet *V
 				}
 				return true, InterpretOK, *valueToSet
 			}
-			// No setter: ignore in non-strict
+			// No setter: ignored in sloppy code, a TypeError in strict code.
+			if vm.IsInStrictMode() {
+				vm.ThrowTypeError(fmt.Sprintf("Cannot set property %s of object which has only a getter", symKey.AsSymbol()))
+				return false, InterpretRuntimeError, Undefined
+			}
 			return true, InterpretOK, *valueToSet
 		}
 
@@ -1321,7 +1325,11 @@ func (vm *VM) opSetPropSymbol(ip int, objVal *Value, symKey Value, valueToSet *V
 			}
 			return true, InterpretOK, *valueToSet
 		}
-		// No setter: ignore
+		// No setter: ignored in sloppy code, a TypeError in strict code.
+		if vm.IsInStrictMode() {
+			vm.ThrowTypeError(fmt.Sprintf("Cannot set property %s of object which has only a getter", symKey.AsSymbol()))
+			return false, InterpretRuntimeError, Undefined
+		}
 		return true, InterpretOK, *valueToSet
 	}
 
@@ -1331,6 +1339,10 @@ func (vm *VM) opSetPropSymbol(ip int, objVal *Value, symKey Value, valueToSet *V
 		if f.keyKind == KeyKindSymbol && f.symbolVal.obj == symKey.obj {
 			if debugVM {
 				fmt.Printf("[DBG opSetPropSymbol] Updating existing symbol property on obj=%p, symbol=%s, offset=%d, writable=%v, value=%s\n", po, symKey.AsSymbol(), f.offset, f.writable, valueToSet.Inspect())
+			}
+			if !f.writable && vm.IsInStrictMode() {
+				vm.ThrowTypeError(fmt.Sprintf("Cannot assign to read only property '%s' of object", symKey.AsSymbol()))
+				return false, InterpretRuntimeError, Undefined
 			}
 			if f.writable && f.offset < len(po.properties) {
 				po.properties[f.offset] = *valueToSet
