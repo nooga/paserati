@@ -49,13 +49,7 @@ func (f *Float32ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// Set up constructor properties with correct descriptors (BYTES_PER_ELEMENT, prototype)
 	SetupTypedArrayConstructorProperties(ctorWithProps, float32ArrayProto, 4)
 
-	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("from", vm.NewNativeFunction(1, false, "from", func(args []vm.Value) (vm.Value, error) {
-		return TypedArrayFromArrayLike(float32EK, args), nil
-	}))
 
-	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("of", vm.NewNativeFunction(0, true, "of", func(args []vm.Value) (vm.Value, error) {
-		return TypedArrayOfValues(float32EK, args), nil
-	}))
 
 	// Set constructor property on prototype
 	float32ArrayProto.SetOwnNonEnumerable("constructor", ctorWithProps)
@@ -97,13 +91,13 @@ func createTypedArrayIterator(vmInstance *vm.VM, typedArray vm.Value) vm.Value {
 		result := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
 
 		if index >= length {
-			result.SetOwnNonEnumerable("done", vm.BooleanValue(true))
-			result.SetOwnNonEnumerable("value", vm.Undefined)
+			result.SetOwn("value", vm.Undefined)
+			result.SetOwn("done", vm.BooleanValue(true))
 		} else {
 			val := ta.GetElement(index)
 			index++
-			result.SetOwnNonEnumerable("done", vm.BooleanValue(false))
-			result.SetOwnNonEnumerable("value", val)
+			result.SetOwn("value", val)
+			result.SetOwn("done", vm.BooleanValue(false))
 		}
 
 		return vm.NewValueFromPlainObject(result), nil

@@ -136,6 +136,7 @@ const (
 	OpCheckUninitialized             OpCode = 141 // Rx: Check if register Rx is uninitialized (TDZ), throw ReferenceError if so. Self-rewrites to OpNop on success.
 	OpCloseUpvalue                   OpCode = 142 // Rx: Close any open upvalue pointing to register Rx (for per-iteration bindings in for loops)
 	OpIteratorCleanupAbrupt          OpCode = 143 // IteratorReg: Call iterator.return() with error suppression (for exception cleanup per ECMAScript IteratorClose with throw completion)
+	OpAsyncIteratorCleanupAbrupt     OpCode = 220 // IteratorReg ResultReg FlagReg: OpIteratorCleanupAbrupt for for-await; leaves return()'s result to await in ResultReg (FlagReg: whether to await)
 	OpIteratorCleanupAbruptIfNotDone OpCode = 155 // IteratorReg DoneReg: Only call iterator.return() if done is false (per spec: don't close if iteration itself threw)
 	OpDefineMethodComputed           OpCode = 116 // ObjReg ValueReg KeyReg: Define non-enumerable method on object with computed key (sets [[HomeObject]])
 	OpDefineMethodEnumerable         OpCode = 117 // ObjReg ValueReg NameIdx(16bit): Define enumerable method on object (for object literals, sets [[HomeObject]])
@@ -566,6 +567,8 @@ func (op OpCode) String() string {
 		return "OpCloseUpvalueSpill16"
 	case OpIteratorCleanupAbrupt:
 		return "OpIteratorCleanupAbrupt"
+	case OpAsyncIteratorCleanupAbrupt:
+		return "OpAsyncIteratorCleanupAbrupt"
 	case OpIteratorCleanupAbruptIfNotDone:
 		return "OpIteratorCleanupAbruptIfNotDone"
 	case OpValidateSuperclass:
@@ -1332,7 +1335,7 @@ func (c *Chunk) disassembleInstruction(builder *strings.Builder, offset int) int
 		OpIn, OpInstanceof,
 		OpBitwiseAnd, OpBitwiseOr, OpBitwiseXor,
 		OpShiftLeft, OpShiftRight, OpUnsignedShiftRight,
-		OpIterFastCheck:
+		OpIterFastCheck, OpAsyncIteratorCleanupAbrupt:
 		return c.registerRegisterRegisterInstruction(builder, instruction.String(), offset) // Rx, Ry, Rz
 
 	case OpFastIterNext:

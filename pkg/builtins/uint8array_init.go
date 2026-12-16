@@ -261,13 +261,7 @@ func (u *Uint8ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// Set up constructor properties with correct descriptors (BYTES_PER_ELEMENT, prototype)
 	SetupTypedArrayConstructorProperties(ctorWithProps, uint8ArrayProto, 1)
 
-	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("from", vm.NewNativeFunction(1, false, "from", func(args []vm.Value) (vm.Value, error) {
-		return TypedArrayFromArrayLike(uint8EK, args), nil
-	}))
 
-	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("of", vm.NewNativeFunction(0, true, "of", func(args []vm.Value) (vm.Value, error) {
-		return TypedArrayOfValues(uint8EK, args), nil
-	}))
 
 	// ES2024: Uint8Array.fromBase64(string, options?)
 	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("fromBase64", vm.NewNativeFunction(1, false, "fromBase64", func(args []vm.Value) (vm.Value, error) {

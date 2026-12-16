@@ -49,13 +49,7 @@ func (i *BigUint64ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// Set up constructor properties with correct descriptors (BYTES_PER_ELEMENT, prototype)
 	SetupTypedArrayConstructorProperties(ctorWithProps, bigUint64ArrayProto, 8)
 
-	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("from", vm.NewNativeFunction(1, false, "from", func(args []vm.Value) (vm.Value, error) {
-		return TypedArrayFromArrayLike(bigUint64EK, args), nil
-	}))
 
-	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("of", vm.NewNativeFunction(0, true, "of", func(args []vm.Value) (vm.Value, error) {
-		return TypedArrayOfValues(bigUint64EK, args), nil
-	}))
 
 	// Set constructor property on prototype
 	bigUint64ArrayProto.SetOwnNonEnumerable("constructor", ctorWithProps)

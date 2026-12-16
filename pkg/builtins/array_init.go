@@ -2747,8 +2747,8 @@ func makeBuiltinIterNext(vmInstance *vm.VM, state *vm.BuiltinIterState) vm.Value
 			return vm.Undefined, err
 		}
 		result := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-		result.SetOwnNonEnumerable("value", v)
-		result.SetOwnNonEnumerable("done", vm.BooleanValue(done))
+		result.SetOwn("value", v)
+		result.SetOwn("done", vm.BooleanValue(done))
 		return vm.NewValueFromPlainObject(result), nil
 	})
 	nextFn.AsNativeFunction().IterState = state

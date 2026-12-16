@@ -3,6 +3,7 @@ package vm
 import (
 	"math"
 	"strconv"
+	"strings"
 )
 
 // --- V8 Stack Trace API (#492) ---
@@ -77,7 +78,53 @@ func (vm *VM) CaptureStackValueExcluding(errorObject Value, target *FunctionObje
 		return vm.Call(prepare, Undefined, []Value{errorObject, vm.buildCallSites(frames)})
 	}
 
-	return NewString(vm.formatStackFrames(frames)), nil
+	return NewString(vm.stackWithHeader(errorObject, vm.formatStackFrames(frames))), nil
+}
+
+// stackWithHeader prefixes formatted frames with the line V8 puts first in
+// error.stack: the error's "Name: message", read with [[Get]] when the stack
+// is captured ("Error" when name is undefined, just the name when the message
+// is empty).
+func (vm *VM) stackWithHeader(errorObject Value, frames string) string {
+	header := vm.errorStackHeader(errorObject)
+	if frames == "" {
+		return header
+	}
+	return header + "\n" + frames
+}
+
+func (vm *VM) errorStackHeader(errorObject Value) string {
+	name, msg := "Error", ""
+	if errorObject.IsObject() {
+		if v, err := vm.GetProperty(errorObject, "name"); err == nil && v.Type() != TypeUndefined {
+			name = v.ToString()
+		}
+		if v, err := vm.GetProperty(errorObject, "message"); err == nil && v.Type() != TypeUndefined {
+			msg = v.ToString()
+		}
+	}
+	switch {
+	case name == "":
+		return msg
+	case msg == "":
+		return name
+	}
+	return name + ": " + msg
+}
+
+// StackFramesOnly drops the "Name: message" header (which may span several
+// lines) from a stack string, for printers that show the header themselves.
+func StackFramesOnly(stack string) string {
+	for {
+		if strings.HasPrefix(stack, "    at ") {
+			return stack
+		}
+		i := strings.IndexByte(stack, '\n')
+		if i < 0 {
+			return ""
+		}
+		stack = stack[i+1:]
+	}
 }
 
 // buildCallSites builds a real JS Array of CallSite-like objects from raw

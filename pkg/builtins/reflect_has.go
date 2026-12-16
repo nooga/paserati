@@ -209,9 +209,9 @@ func reflectHas(vmInstance *vm.VM, target vm.Value, key vm.Value) (bool, error) 
 			// doc comment), but with in's walk now fixed, leaving this
 			// unconditionally false would make the disagreement real
 			// instead of masked.
-			return vmInstance.HasFunctionPrototypeSymbolProperty(propKey), nil
+			return vmInstance.CallableInheritedHas(target, propKey), nil
 		}
-		return vmInstance.HasFunctionPrototypeProperty(name), nil
+		return vmInstance.CallableInheritedHas(target, vm.NewStringKey(name)), nil
 	}
 
 	// TypedArray: a canonical numeric key is an own property exactly when it

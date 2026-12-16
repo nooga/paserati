@@ -107,149 +107,6 @@ func (vm *VM) handleCallableProperty(objVal Value, propName string) (Value, bool
 		}
 	}
 
-	// Walk the closure's [[Prototype]] chain for inherited static properties (class inheritance)
-	// This handles `class C extends B { }` where C.staticMethod should find B.staticMethod
-	// Only walk user-defined class constructors (Closure/Function), stop at built-in prototypes
-	// NOTE: never resolve "prototype" itself here. closure.GetProto() is the function's
-	// internal [[Prototype]] slot (e.g. GeneratorFunction.prototype for `function*(){}`), which
-	// is a distinct concept from the function's own visible `.prototype` property. Generator
-	// functions' [[Prototype]] carries an own "prototype" property pointing at the *shared*
-	// GeneratorPrototype singleton — matching on it here would hand out that shared object
-	// instead of lazily creating a fresh per-instance prototype below.
-	if closure != nil && propName != "prototype" && closure.GetProto().Type() != TypeNull && closure.GetProto().Type() != TypeUndefined {
-		proto := closure.GetProto()
-		for proto.Type() != TypeNull && proto.Type() != TypeUndefined {
-			switch proto.Type() {
-			case TypeClosure:
-				cl := proto.AsClosure()
-				if cl.Properties != nil {
-					// Check accessor properties (getters/setters) before plain data
-					// properties — e.g. chalk's `level` getter defined via
-					// Object.defineProperty on a Function-typed prototype.
-					if getter, _, _, _, exists := cl.Properties.GetOwnAccessor(propName); exists {
-						if getter.Type() != TypeUndefined {
-							res, err := vm.Call(getter, objVal, nil)
-							if err != nil {
-								if ee, ok := err.(ExceptionError); ok {
-									vm.throwException(ee.GetExceptionValue())
-								} else {
-									vm.throwException(NewString(err.Error()))
-								}
-								return Undefined, false
-							}
-							return res, true
-						}
-						return Undefined, true
-					}
-					if prop, exists := cl.Properties.GetOwn(propName); exists {
-						return prop, true
-					}
-				}
-				proto = cl.GetProto()
-			case TypeFunction:
-				fn := proto.AsFunction()
-				if fn.Properties != nil {
-					// Check accessor properties (getters/setters) before plain data
-					// properties — see TypeClosure case above for rationale.
-					if getter, _, _, _, exists := fn.Properties.GetOwnAccessor(propName); exists {
-						if getter.Type() != TypeUndefined {
-							res, err := vm.Call(getter, objVal, nil)
-							if err != nil {
-								if ee, ok := err.(ExceptionError); ok {
-									vm.throwException(ee.GetExceptionValue())
-								} else {
-									vm.throwException(NewString(err.Error()))
-								}
-								return Undefined, false
-							}
-							return res, true
-						}
-						return Undefined, true
-					}
-					if prop, exists := fn.Properties.GetOwn(propName); exists {
-						return prop, true
-					}
-				}
-				proto = fn.Prototype
-			case TypeObject:
-				// Object.setPrototypeOf(fn, plainObject) — e.g. chalk's createChalk.prototype
-				po := proto.AsPlainObject()
-				if po == nil {
-					proto = Null
-					break
-				}
-				if getter, _, _, _, exists := po.GetOwnAccessor(propName); exists {
-					if getter.Type() != TypeUndefined {
-						res, err := vm.Call(getter, objVal, nil)
-						if err != nil {
-							if ee, ok := err.(ExceptionError); ok {
-								vm.throwException(ee.GetExceptionValue())
-							} else {
-								vm.throwException(NewString(err.Error()))
-							}
-							return Undefined, false
-						}
-						return res, true
-					}
-					return Undefined, true
-				}
-				if prop, exists := po.GetOwn(propName); exists {
-					return prop, true
-				}
-				proto = po.GetPrototype()
-			case TypeNativeFunctionWithProps, TypeNativeFunction:
-				// `caller` and `arguments` are modelled only as
-				// Function.prototype's %ThrowTypeError% poison-pill accessors
-				// here; ordinary non-strict functions carry no own legacy
-				// versions to shadow them. Reaching the pill through this new
-				// link would turn every legacy `f.caller` read into a throw,
-				// where both this VM (undefined) and V8 (null) answer with a
-				// value - so leave those two to the handling further down.
-				if propName == "caller" || propName == "arguments" {
-					proto = Null
-					break
-				}
-				// A built-in constructor standing in the chain, i.e.
-				// `class P extends Promise {}`. This used to hit the default
-				// below and stop dead, so a class extending a native
-				// constructor inherited none of its statics - Promise.resolve,
-				// Uint8Array.from, Map.groupBy and friends were all undefined
-				// on the subclass. Function.prototype is itself one of these
-				// and is reached the same way, which is what the old comment
-				// meant by "handled by the FunctionPrototype lookup below";
-				// finding call/apply/bind here instead gives the same answer.
-				props := OwnPropertiesTable(proto)
-				if props == nil {
-					proto = Null
-					break
-				}
-				if getter, _, _, _, exists := props.GetOwnAccessor(propName); exists {
-					if getter.Type() != TypeUndefined {
-						res, err := vm.Call(getter, objVal, nil)
-						if err != nil {
-							if ee, ok := err.(ExceptionError); ok {
-								vm.throwException(ee.GetExceptionValue())
-							} else {
-								vm.throwException(NewString(err.Error()))
-							}
-							return Undefined, false
-						}
-						return res, true
-					}
-					return Undefined, true
-				}
-				if prop, exists := props.GetOwn(propName); exists {
-					return prop, true
-				}
-				proto = props.GetPrototype()
-			default:
-				// Any other kind can't carry static properties in this VM's
-				// model; stop rather than spin.
-				proto = Null
-			}
-		}
-	}
-
 	// Special handling for "prototype" property (not available on bound functions)
 	if fn != nil && propName == "prototype" {
 		if closure != nil {
@@ -414,6 +271,162 @@ func (vm *VM) handleCallableProperty(objVal Value, propName string) (Value, bool
 				}
 			}
 			// Deleted — fall through
+		}
+	}
+
+	// Walk the closure's [[Prototype]] chain for inherited static properties (class inheritance).
+	// This runs only after every own property (Properties, intrinsic name and
+	// length) has missed: an own property always shadows an inherited one, so a
+	// subclass keeps its own name/length even when its parent redefined them.
+	// This handles `class C extends B { }` where C.staticMethod should find B.staticMethod
+	// Only walk user-defined class constructors (Closure/Function), stop at built-in prototypes
+	// NOTE: never resolve "prototype" itself here. closure.GetProto() is the function's
+	// internal [[Prototype]] slot (e.g. GeneratorFunction.prototype for `function*(){}`), which
+	// is a distinct concept from the function's own visible `.prototype` property. Generator
+	// functions' [[Prototype]] carries an own "prototype" property pointing at the *shared*
+	// GeneratorPrototype singleton — matching on it here would hand out that shared object
+	// instead of lazily creating a fresh per-instance prototype below.
+	// A built-in constructor with an explicit [[Prototype]] (Uint8Array's is
+	// %TypedArray%) inherits its statics (from, of) the same way.
+	inheritFrom := Undefined
+	if closure != nil {
+		inheritFrom = closure.GetProto()
+	} else if objVal.Type() == TypeNativeFunctionWithProps {
+		if p := vm.prototypeOf(objVal); p != vm.FunctionPrototype && p != objVal {
+			inheritFrom = p
+		}
+	}
+	if propName != "prototype" && inheritFrom.Type() != TypeNull && inheritFrom.Type() != TypeUndefined {
+		proto := inheritFrom
+		for proto.Type() != TypeNull && proto.Type() != TypeUndefined {
+			switch proto.Type() {
+			case TypeClosure:
+				cl := proto.AsClosure()
+				if cl.Properties != nil {
+					// Check accessor properties (getters/setters) before plain data
+					// properties — e.g. chalk's `level` getter defined via
+					// Object.defineProperty on a Function-typed prototype.
+					if getter, _, _, _, exists := cl.Properties.GetOwnAccessor(propName); exists {
+						if getter.Type() != TypeUndefined {
+							res, err := vm.Call(getter, objVal, nil)
+							if err != nil {
+								if ee, ok := err.(ExceptionError); ok {
+									vm.throwException(ee.GetExceptionValue())
+								} else {
+									vm.throwException(NewString(err.Error()))
+								}
+								return Undefined, false
+							}
+							return res, true
+						}
+						return Undefined, true
+					}
+					if prop, exists := cl.Properties.GetOwn(propName); exists {
+						return prop, true
+					}
+				}
+				proto = cl.GetProto()
+			case TypeFunction:
+				fn := proto.AsFunction()
+				if fn.Properties != nil {
+					// Check accessor properties (getters/setters) before plain data
+					// properties — see TypeClosure case above for rationale.
+					if getter, _, _, _, exists := fn.Properties.GetOwnAccessor(propName); exists {
+						if getter.Type() != TypeUndefined {
+							res, err := vm.Call(getter, objVal, nil)
+							if err != nil {
+								if ee, ok := err.(ExceptionError); ok {
+									vm.throwException(ee.GetExceptionValue())
+								} else {
+									vm.throwException(NewString(err.Error()))
+								}
+								return Undefined, false
+							}
+							return res, true
+						}
+						return Undefined, true
+					}
+					if prop, exists := fn.Properties.GetOwn(propName); exists {
+						return prop, true
+					}
+				}
+				proto = fn.Prototype
+			case TypeObject:
+				// Object.setPrototypeOf(fn, plainObject) — e.g. chalk's createChalk.prototype
+				po := proto.AsPlainObject()
+				if po == nil {
+					proto = Null
+					break
+				}
+				if getter, _, _, _, exists := po.GetOwnAccessor(propName); exists {
+					if getter.Type() != TypeUndefined {
+						res, err := vm.Call(getter, objVal, nil)
+						if err != nil {
+							if ee, ok := err.(ExceptionError); ok {
+								vm.throwException(ee.GetExceptionValue())
+							} else {
+								vm.throwException(NewString(err.Error()))
+							}
+							return Undefined, false
+						}
+						return res, true
+					}
+					return Undefined, true
+				}
+				if prop, exists := po.GetOwn(propName); exists {
+					return prop, true
+				}
+				proto = po.GetPrototype()
+			case TypeNativeFunctionWithProps, TypeNativeFunction:
+				// `caller` and `arguments` are modelled only as
+				// Function.prototype's %ThrowTypeError% poison-pill accessors
+				// here; ordinary non-strict functions carry no own legacy
+				// versions to shadow them. Reaching the pill through this new
+				// link would turn every legacy `f.caller` read into a throw,
+				// where both this VM (undefined) and V8 (null) answer with a
+				// value - so leave those two to the handling further down.
+				if propName == "caller" || propName == "arguments" {
+					proto = Null
+					break
+				}
+				// A built-in constructor standing in the chain, i.e.
+				// `class P extends Promise {}`. This used to hit the default
+				// below and stop dead, so a class extending a native
+				// constructor inherited none of its statics - Promise.resolve,
+				// Uint8Array.from, Map.groupBy and friends were all undefined
+				// on the subclass. Function.prototype is itself one of these
+				// and is reached the same way, which is what the old comment
+				// meant by "handled by the FunctionPrototype lookup below";
+				// finding call/apply/bind here instead gives the same answer.
+				props := OwnPropertiesTable(proto)
+				if props == nil {
+					proto = Null
+					break
+				}
+				if getter, _, _, _, exists := props.GetOwnAccessor(propName); exists {
+					if getter.Type() != TypeUndefined {
+						res, err := vm.Call(getter, objVal, nil)
+						if err != nil {
+							if ee, ok := err.(ExceptionError); ok {
+								vm.throwException(ee.GetExceptionValue())
+							} else {
+								vm.throwException(NewString(err.Error()))
+							}
+							return Undefined, false
+						}
+						return res, true
+					}
+					return Undefined, true
+				}
+				if prop, exists := props.GetOwn(propName); exists {
+					return prop, true
+				}
+				proto = props.GetPrototype()
+			default:
+				// Any other kind can't carry static properties in this VM's
+				// model; stop rather than spin.
+				proto = Null
+			}
 		}
 	}
 

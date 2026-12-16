@@ -560,36 +560,6 @@ func NumericTypedArrayCtorBody(vmInstance *vm.VM, ek TypedArrayElementKind) func
 	}
 }
 
-// TypedArrayFromArrayLike implements the shared body of the legacy (non-spec,
-// array-only) %TypedArray%.from used by each subclass's own "from" method.
-func TypedArrayFromArrayLike(ek TypedArrayElementKind, args []vm.Value) vm.Value {
-	if len(args) == 0 {
-		return vm.NewTypedArray(ek.Kind, 0, 0, 0)
-	}
-	source := args[0]
-	if source.Type() == vm.TypeArray {
-		sourceArray := source.AsArray()
-		values := make([]vm.Value, sourceArray.Length())
-		for i := 0; i < sourceArray.Length(); i++ {
-			values[i] = ek.coerceElement(sourceArray.Get(i))
-		}
-		return vm.NewTypedArray(ek.Kind, values, 0, 0)
-	}
-	return vm.NewTypedArray(ek.Kind, 0, 0, 0)
-}
-
-// TypedArrayOfValues implements the shared body of each subclass's "of" method.
-func TypedArrayOfValues(ek TypedArrayElementKind, args []vm.Value) vm.Value {
-	if !ek.IsBigInt {
-		return vm.NewTypedArray(ek.Kind, args, 0, 0)
-	}
-	values := make([]vm.Value, len(args))
-	for i, v := range args {
-		values[i] = ek.coerceElement(v)
-	}
-	return vm.NewTypedArray(ek.Kind, values, 0, 0)
-}
-
 // SetupTypedArrayConstructorProperties sets up the constructor properties with correct descriptors.
 // Per ECMAScript spec:
 // - BYTES_PER_ELEMENT: { writable: false, enumerable: false, configurable: false }

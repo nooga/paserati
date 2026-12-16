@@ -394,6 +394,10 @@ type VM struct {
 	SymbolHasInstance        Value
 	SymbolIsConcatSpreadable Value
 	SymbolSpecies            Value
+	// FunctionProtoHasInstance is the intrinsic Function.prototype[@@hasInstance]
+	// (non-writable, non-configurable). OpInstanceof skips the call when the
+	// resolved handler is this function and runs OrdinaryHasInstance inline.
+	FunctionProtoHasInstance Value
 	SymbolMatch              Value
 	SymbolMatchAll           Value
 	SymbolReplace            Value
@@ -2292,87 +2296,23 @@ startExecution:
 			// - Step 9: If Type(innerResult.[[value]]) is not Object, throw TypeError
 			iteratorReg := code[ip]
 			ip++
-			iterator := registers[iteratorReg]
-			if iterator.IsObject() {
-				// vm.pendingAction/pendingValue record *our own* completion type
-				// (why we're closing this iterator) - captured before doing
-				// anything else, because both the property read below (a
-				// throwing "return" accessor runs GetMethod's own bytecode) and
-				// the vm.Call further down run arbitrary nested bytecode. If
-				// that nested bytecode throws while vm.finallyDepth is still
-				// elevated from *our* caller's dynamic nesting (a single
-				// global counter, unaware it doesn't apply to this unrelated
-				// nested call), throwException's own "a throw inside a
-				// finally block supersedes the pending one" logic wrongly
-				// wipes vm.pendingAction/pendingValue out from under us.
-				// Restoring from this snapshot whenever that happens keeps a
-				// corrupted-away ActionThrow from being silently downgraded
-				// to ActionNone, which would let an inner error through
-				// instead of suppressing it per spec.
-				savedPendingAction := vm.pendingAction
-				savedPendingValue := vm.pendingValue
+			vm.iteratorCloseAbrupt(registers[iteratorReg], false)
 
-				// Try to get the "return" method using GetProperty (prototype chain lookup)
-				// This is necessary because generator's return method is on GeneratorPrototype
-				returnMethod, getErr := vm.GetProperty(iterator, "return")
-				if savedPendingAction == ActionThrow && vm.pendingAction != ActionThrow {
-					vm.pendingAction = ActionThrow
-					vm.pendingValue = savedPendingValue
-				}
-				if getErr != nil {
-					// GetMethod (7.3.10) itself threw - e.g. a throwing "return" accessor.
-					// Per IteratorClose steps 6-7: suppress this if our own completion is
-					// already a throw, otherwise propagate GetMethod's error as the new one.
-					if vm.pendingAction == ActionThrow {
-						vm.clearException()
-						vm.unwinding = false
-					} else {
-						vm.pendingAction = ActionThrow
-						if excErr, ok := getErr.(exceptionError); ok {
-							vm.pendingValue = excErr.exception
-						} else {
-							vm.pendingValue = vm.currentException
-						}
-						vm.clearException()
-						vm.unwinding = false
-					}
-				} else if returnMethod.IsCallable() {
-					innerResult, callErr := vm.Call(returnMethod, iterator, nil)
-					if savedPendingAction == ActionThrow && vm.pendingAction != ActionThrow {
-						vm.pendingAction = ActionThrow
-						vm.pendingValue = savedPendingValue
-					}
-
-					// Check pending action to determine how to handle errors
-					if vm.pendingAction == ActionThrow {
-						// Step 7: completion is throw, suppress inner errors
-						if callErr != nil {
-							vm.clearException()
-							vm.unwinding = false
-						}
-					} else if vm.pendingAction == ActionReturn {
-						// Return completion - check step 8 and 9
-						if callErr != nil {
-							// Step 8: return() threw - extract exception and propagate
-							vm.pendingAction = ActionThrow
-							if excErr, ok := callErr.(exceptionError); ok {
-								vm.pendingValue = excErr.exception
-							} else {
-								vm.pendingValue = vm.currentException
-							}
-							vm.clearException()
-							vm.unwinding = false
-						} else if !innerResult.IsObject() && !innerResult.IsCallable() {
-							// Step 9: return value is not an Object, throw TypeError
-							vm.pendingAction = ActionThrow
-							typeErr := vm.NewTypeError("Iterator result is not an object")
-							if excErr, ok := typeErr.(ExceptionError); ok {
-								vm.pendingValue = excErr.GetExceptionValue()
-							}
-						}
-					}
-				}
-			}
+		case OpAsyncIteratorCleanupAbrupt:
+			// IteratorReg ResultReg FlagReg: OpIteratorCleanupAbrupt for a
+			// for-await loop. AsyncIteratorClose awaits return()'s result, so
+			// instead of dropping it this leaves it in ResultReg with FlagReg
+			// true; the compiler emits the OpAwait (and, for a return
+			// completion, the object check) and then OpHandlePending. For a
+			// throw completion the value is a promise that fulfills whichever
+			// way return()'s result settles, since that throw wins.
+			iteratorReg := code[ip]
+			resultReg := code[ip+1]
+			flagReg := code[ip+2]
+			ip += 3
+			awaitVal, needAwait := vm.iteratorCloseAbrupt(registers[iteratorReg], true)
+			registers[resultReg] = awaitVal
+			registers[flagReg] = BooleanValue(needAwait)
 
 		case OpIteratorCleanupAbruptIfNotDone:
 			// Call iterator.return() but ONLY if done is false.
@@ -3754,7 +3694,7 @@ startExecution:
 						}
 					}
 					// Walk Function.prototype chain
-					if vm.hasFunctionPrototypeSymbolProperty(symKey) {
+					if vm.callableInheritedHas(objVal, symKey) {
 						hasProperty = true
 					}
 				case TypeClosure:
@@ -3775,7 +3715,7 @@ startExecution:
 						}
 					}
 					// Walk Function.prototype chain
-					if vm.hasFunctionPrototypeSymbolProperty(symKey) {
+					if vm.callableInheritedHas(objVal, symKey) {
 						hasProperty = true
 					}
 				case TypeBoundFunction, TypeNativeFunction, TypeNativeFunctionWithProps:
@@ -3803,7 +3743,7 @@ startExecution:
 							break
 						}
 					}
-					if vm.hasFunctionPrototypeSymbolProperty(symKey) {
+					if vm.callableInheritedHas(objVal, symKey) {
 						hasProperty = true
 					}
 				case TypeProxy:
@@ -4111,7 +4051,7 @@ startExecution:
 						hasProperty = true
 					} else {
 						// Check FunctionPrototype for inherited properties (call, apply, bind)
-						hasProperty = vm.hasFunctionPrototypeProperty(propKey)
+						hasProperty = vm.callableInheritedHas(objVal, keyFromString(propKey))
 					}
 				case TypeNativeFunctionWithProps:
 					// Native functions with properties (like Number, String, etc.).
@@ -4130,7 +4070,7 @@ startExecution:
 						hasProperty = true
 					} else {
 						// Check FunctionPrototype for inherited properties (call, apply, bind)
-						hasProperty = vm.hasFunctionPrototypeProperty(propKey)
+						hasProperty = vm.callableInheritedHas(objVal, keyFromString(propKey))
 					}
 				case TypeClosure:
 					// Closures can have their own properties (in cl.Properties) or inherit from FunctionObject.
@@ -4145,7 +4085,7 @@ startExecution:
 						hasProperty = true
 					} else {
 						// Check FunctionPrototype for inherited properties (call, apply, bind)
-						hasProperty = vm.hasFunctionPrototypeProperty(propKey)
+						hasProperty = vm.callableInheritedHas(objVal, keyFromString(propKey))
 					}
 				case TypeNativeFunction:
 					// A plain native function CAN have custom own properties -
@@ -4170,7 +4110,7 @@ startExecution:
 					} else if nf.Properties != nil && nf.Properties.Has(propKey) {
 						hasProperty = true
 					} else {
-						hasProperty = vm.hasFunctionPrototypeProperty(propKey)
+						hasProperty = vm.callableInheritedHas(objVal, keyFromString(propKey))
 					}
 				case TypeBoundFunction:
 					// Bound functions can have their own properties (in
@@ -4185,7 +4125,7 @@ startExecution:
 					if bf.Properties != nil && bf.Properties.Has(propKey) {
 						hasProperty = true
 					} else {
-						hasProperty = vm.hasFunctionPrototypeProperty(propKey)
+						hasProperty = vm.callableInheritedHas(objVal, keyFromString(propKey))
 					}
 				case TypeSet:
 					// Set: check own property "size", then prototype chain
@@ -4336,10 +4276,14 @@ startExecution:
 
 			// 2-4. Check for Symbol.hasInstance method
 			var hasInstanceHandler Value = Undefined
-			if constructorVal.IsObject() {
+			if constructorVal.IsObject() || constructorVal.IsCallable() {
 				// Try to get @@hasInstance from the constructor
 				// Per spec: GetMethod may throw an error (e.g., from getter)
 				frame.ip = ip
+				// handlerFound reports a throw caught during *this* lookup; a
+				// stale value (left by an earlier native throw that a catch
+				// already handled) would skip writing the result below.
+				vm.handlerFound = false
 				vm.helperCallDepth++
 				ok, status, _ := vm.opGetPropSymbol(frame, ip, &constructorVal, vm.SymbolHasInstance, &hasInstanceHandler)
 				vm.helperCallDepth--
@@ -4369,7 +4313,7 @@ startExecution:
 					ip = frame.ip
 					continue
 				}
-				if ok {
+				if ok && !(vm.FunctionProtoHasInstance.typ != TypeUndefined && hasInstanceHandler.Is(vm.FunctionProtoHasInstance)) {
 					if hasInstanceHandler.IsCallable() {
 						// Call the handler: instOfHandler.call(C, O)
 						result, err := vm.Call(hasInstanceHandler, constructorVal, []Value{objVal})
@@ -14924,6 +14868,8 @@ startExecution:
 						pv = vm.prototypeOf(pv)
 					}
 					if pv.Type() != TypeObject {
+						// A function, array, Map... further up the chain.
+						keys = vm.appendForInChainKeys(pv, seen, keys)
 						break
 					}
 					cur = pv.AsPlainObject()
@@ -15135,6 +15081,11 @@ startExecution:
 			default:
 				// For primitive types, return empty array
 				keys = []string{}
+			}
+			// Every kind but a plain object (whose walk is above) gets its
+			// inherited enumerable keys here.
+			if t := objValue.Type(); t != TypeObject && t != TypeProxy && (objValue.IsObject() || objValue.IsCallable()) {
+				keys = vm.appendInheritedForInKeys(objValue, keys)
 			}
 
 			// Convert string keys to Value array
@@ -16675,6 +16626,9 @@ startExecution:
 				frame.promiseObj.Frame.homeObject = frame.homeObject // Update [[HomeObject]]
 			}
 			copy(frame.promiseObj.Frame.registers, registers)
+			// Carry this body's pending completion across the await too
+			// (enterAsyncBody puts it back on resume).
+			frame.promiseObj.asyncPending = asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
 			// Carry the frame's open-upvalue list across the await (not closed on suspend)
 			frame.promiseObj.Frame.openUpvalues = frame.openUpvalues
 			// Re-home any register-backed upvalue into the copy just made above,
@@ -19479,7 +19433,7 @@ func (vm *VM) extractSpreadArguments(iterableVal Value) ([]Value, error) {
 			return nil, err
 		}
 
-		if iterator.Type() != TypeObject && iterator.Type() != TypeDictObject {
+		if !iterator.IsObject() && !iterator.IsCallable() { // a generator object is an iterator too
 			return nil, vm.NewTypeError("Iterator is not an object")
 		}
 
@@ -20782,7 +20736,7 @@ func (vm *VM) resumeGenerator(genObj *GeneratorObject, sentValue Value) (Value, 
 	if genObj.DelegationResultReady {
 		// Get the bytecode to find the resultReg for the yield* loop
 		// The saved PC points to the OpJump instruction after OpYieldDelegated
-		// Structure: [OpYieldDelegated, resultReg, outputReg, iteratorReg, OpJump, offset_lo, offset_hi]
+		// Structure: [OpYieldDelegated, resultReg, outputReg, iteratorReg, OpJump, offset(4 bytes)]
 		// So code[pc-3] is resultReg
 		code := funcObj.Chunk.Code
 		savedPC := genObj.Frame.pc
@@ -20799,8 +20753,10 @@ func (vm *VM) resumeGenerator(genObj *GeneratorObject, sentValue Value) (Value, 
 				frame.registers[resultReg] = NewValueFromPlainObject(iterResult)
 			}
 
-			// Advance PC past the OpJump instruction (1 byte opcode + 2 byte offset)
-			frame.ip = savedPC + 3
+			// Advance PC past the OpJump instruction (1 byte opcode + 4 byte
+			// offset - this said 2 since jump offsets were widened, landing
+			// mid-instruction: "Unknown opcode 255" in yield* throw tests).
+			frame.ip = savedPC + 5
 		}
 
 		// Clear the delegation result
@@ -21474,7 +21430,9 @@ func (vm *VM) resumeAsyncFunction(promiseObj *PromiseObject, resolvedValue Value
 	// promiseObj.Frame = nil  // Don't clear yet - might await again
 
 	// Execute the VM run loop - it will return when the async function completes or awaits again
+	callerPending := vm.enterAsyncBody(promiseObj)
 	status, result := vm.run()
+	vm.leaveAsyncBody(callerPending)
 
 	if status == InterpretRuntimeError {
 		// Mirror resumeAsyncFunctionWithException's identical fix (paserati#118):
@@ -21652,7 +21610,9 @@ func (vm *VM) resumeAsyncFunctionWithException(promiseObj *PromiseObject, except
 	}
 
 	// Execute the VM run loop - it will return when the exception is handled or propagates
+	callerPending := vm.enterAsyncBody(promiseObj)
 	status, result := vm.run()
+	vm.leaveAsyncBody(callerPending)
 
 	if status == InterpretRuntimeError {
 		// vm.run() surfaced this (e.g. the case ActionThrow path re-throwing
@@ -22597,7 +22557,7 @@ func (vm *VM) createTypeError(message string) Value {
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("TypeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 		return NewValueFromPlainObject(errObj)
 	}
 
@@ -22608,7 +22568,7 @@ func (vm *VM) createTypeError(message string) Value {
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("TypeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 		return NewValueFromPlainObject(errObj)
 	}
 
@@ -22716,7 +22676,7 @@ func (vm *VM) proxyHasPropertyFallback(target Value, propKey string) bool {
 		// false` - silently false whenever FunctionPrototype is (as it
 		// always is at runtime) TypeNativeFunctionWithProps rather than
 		// TypeObject. See hasFunctionPrototypeProperty's doc comment.
-		return vm.hasFunctionPrototypeProperty(propKey)
+		return vm.callableInheritedHas(target, keyFromString(propKey))
 	case TypeClosure:
 		cl := target.AsClosure()
 		if propKey == "name" || propKey == "length" {
@@ -22735,7 +22695,7 @@ func (vm *VM) proxyHasPropertyFallback(target Value, propKey string) bool {
 				return true
 			}
 		}
-		return vm.hasFunctionPrototypeProperty(propKey)
+		return vm.callableInheritedHas(target, keyFromString(propKey))
 	case TypeNativeFunctionWithProps:
 		// Same own-table-then-FunctionPrototype shape as TypeFunction/
 		// TypeClosure above - mirrors OpIn's own direct-target
@@ -22747,7 +22707,7 @@ func (vm *VM) proxyHasPropertyFallback(target Value, propKey string) bool {
 		if nf.Properties != nil && nf.Properties.Has(propKey) {
 			return true
 		}
-		return vm.hasFunctionPrototypeProperty(propKey)
+		return vm.callableInheritedHas(target, keyFromString(propKey))
 	case TypeNativeFunction:
 		// Mirrors OpIn's own direct-target TypeNativeFunction case.
 		nf := target.AsNativeFunction()
@@ -22757,14 +22717,14 @@ func (vm *VM) proxyHasPropertyFallback(target Value, propKey string) bool {
 		if nf.Properties != nil && nf.Properties.Has(propKey) {
 			return true
 		}
-		return vm.hasFunctionPrototypeProperty(propKey)
+		return vm.callableInheritedHas(target, keyFromString(propKey))
 	case TypeBoundFunction:
 		// Mirrors OpIn's own direct-target TypeBoundFunction case.
 		bf := target.AsBoundFunction()
 		if bf.Properties != nil && bf.Properties.Has(propKey) {
 			return true
 		}
-		return vm.hasFunctionPrototypeProperty(propKey)
+		return vm.callableInheritedHas(target, keyFromString(propKey))
 	case TypeSet:
 		// Mirrors OpIn's own direct-target TypeSet case: own "size", then
 		// the side table, then Set.prototype and beyond.
@@ -23144,7 +23104,7 @@ func (vm *VM) ThrowTypeError(message string) {
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("TypeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23159,7 +23119,7 @@ func (vm *VM) ThrowTypeError(message string) {
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("TypeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23211,7 +23171,7 @@ func (vm *VM) ThrowReferenceError(message string) {
 		errObj := NewObject(vm.ReferenceErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("ReferenceError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23223,7 +23183,7 @@ func (vm *VM) ThrowReferenceError(message string) {
 		errObj := NewObject(vm.ReferenceErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("ReferenceError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23241,7 +23201,7 @@ func (vm *VM) ThrowSyntaxError(message string) {
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("SyntaxError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23256,7 +23216,7 @@ func (vm *VM) ThrowSyntaxError(message string) {
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("SyntaxError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23282,7 +23242,7 @@ func (vm *VM) newStackOverflowError() Value {
 	errObj := NewObject(vm.currentRealm.RangeErrorPrototype).AsPlainObject()
 	errObj.SetOwn("name", NewString("RangeError"))
 	errObj.SetOwn("message", NewString("Maximum call stack size exceeded"))
-	errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+	errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 	return NewValueFromPlainObject(errObj)
 }
 
@@ -23296,7 +23256,7 @@ func (vm *VM) ThrowRangeError(message string) {
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("RangeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23311,7 +23271,7 @@ func (vm *VM) ThrowRangeError(message string) {
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
 		errObj.SetOwn("name", NewString("RangeError"))
 		errObj.SetOwn("message", NewString(message))
-		errObj.SetOwn("stack", NewString(vm.CaptureStackTrace()))
+		errObj.SetOwn("stack", NewString(vm.stackWithHeader(NewValueFromPlainObject(errObj), vm.CaptureStackTrace())))
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23373,4 +23333,120 @@ func arrayForInOwnKeys(arr *ArrayObject) []string {
 		}
 	}
 	return keys
+}
+
+// iteratorCloseAbrupt is IteratorClose (ES 7.4.10) / AsyncIteratorClose
+// (7.4.13) for the completion recorded in vm.pendingAction/pendingValue
+// (a throw, or a return injected by generator.return()). In async mode a
+// successful return() call's result is handed back for the caller to await
+// (needAwait true) instead of being checked here.
+func (vm *VM) iteratorCloseAbrupt(iterator Value, async bool) (awaitVal Value, needAwait bool) {
+	awaitVal = Undefined
+	if !iterator.IsObject() {
+		return
+	}
+	// vm.pendingAction/pendingValue record *our own* completion type
+	// (why we're closing this iterator) - captured before doing
+	// anything else, because both the property read below (a
+	// throwing "return" accessor runs GetMethod's own bytecode) and
+	// the vm.Call further down run arbitrary nested bytecode. If
+	// that nested bytecode throws while vm.finallyDepth is still
+	// elevated from *our* caller's dynamic nesting (a single
+	// global counter, unaware it doesn't apply to this unrelated
+	// nested call), throwException's own "a throw inside a
+	// finally block supersedes the pending one" logic wrongly
+	// wipes vm.pendingAction/pendingValue out from under us.
+	// Restoring from this snapshot whenever that happens keeps a
+	// corrupted-away ActionThrow from being silently downgraded
+	// to ActionNone, which would let an inner error through
+	// instead of suppressing it per spec.
+	savedPendingAction := vm.pendingAction
+	savedPendingValue := vm.pendingValue
+
+	// Try to get the "return" method using GetProperty (prototype chain lookup)
+	// This is necessary because generator's return method is on GeneratorPrototype
+	returnMethod, getErr := vm.GetProperty(iterator, "return")
+	if savedPendingAction == ActionThrow && vm.pendingAction != ActionThrow {
+		vm.pendingAction = ActionThrow
+		vm.pendingValue = savedPendingValue
+	}
+	if getErr != nil {
+		// GetMethod (7.3.10) itself threw - e.g. a throwing "return" accessor.
+		// Per IteratorClose steps 6-7: suppress this if our own completion is
+		// already a throw, otherwise propagate GetMethod's error as the new one.
+		if vm.pendingAction == ActionThrow {
+			vm.clearException()
+			vm.unwinding = false
+		} else {
+			vm.pendingAction = ActionThrow
+			if excErr, ok := getErr.(exceptionError); ok {
+				vm.pendingValue = excErr.exception
+			} else {
+				vm.pendingValue = vm.currentException
+			}
+			vm.clearException()
+			vm.unwinding = false
+		}
+	} else if returnMethod.IsCallable() {
+		innerResult, callErr := vm.Call(returnMethod, iterator, nil)
+		if savedPendingAction == ActionThrow && vm.pendingAction != ActionThrow {
+			vm.pendingAction = ActionThrow
+			vm.pendingValue = savedPendingValue
+		}
+		if async && callErr == nil {
+			// AsyncIteratorClose awaits innerResult before checking it:
+			// hand it back for the caller's OpAwait. A throw completion
+			// wins whatever innerResult settles to.
+			if vm.pendingAction == ActionThrow {
+				return vm.settleQuietly(innerResult), true
+			}
+			return innerResult, true
+		}
+
+		// Check pending action to determine how to handle errors
+		if vm.pendingAction == ActionThrow {
+			// Step 7: completion is throw, suppress inner errors
+			if callErr != nil {
+				vm.clearException()
+				vm.unwinding = false
+			}
+		} else if vm.pendingAction == ActionReturn {
+			// Return completion - check step 8 and 9
+			if callErr != nil {
+				// Step 8: return() threw - extract exception and propagate
+				vm.pendingAction = ActionThrow
+				if excErr, ok := callErr.(exceptionError); ok {
+					vm.pendingValue = excErr.exception
+				} else {
+					vm.pendingValue = vm.currentException
+				}
+				vm.clearException()
+				vm.unwinding = false
+			} else if !innerResult.IsObject() && !innerResult.IsCallable() {
+				// Step 9: return value is not an Object, throw TypeError
+				vm.pendingAction = ActionThrow
+				typeErr := vm.NewTypeError("Iterator result is not an object")
+				if excErr, ok := typeErr.(ExceptionError); ok {
+					vm.pendingValue = excErr.GetExceptionValue()
+				}
+			}
+		}
+	}
+	return
+}
+
+// settleQuietly returns a promise that fulfills (with an empty object, so a
+// later iterator-result check passes) once v settles, whether v fulfills or
+// rejects - an Await on it never throws.
+func (vm *VM) settleQuietly(v Value) Value {
+	p, err := vm.awaitPromiseResolve(v)
+	if err != nil {
+		vm.clearException()
+		vm.unwinding = false
+		return NewObject(vm.ObjectPrototype)
+	}
+	out := vm.NewPendingPromise()
+	done := func(Value) { vm.resolvePromise(out.AsPromise(), NewObject(vm.ObjectPrototype)) }
+	vm.thenGo(p, done, done)
+	return out
 }

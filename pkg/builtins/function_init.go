@@ -116,6 +116,7 @@ func (f *FunctionInitializer) InitRuntime(ctx *RuntimeContext) error {
 		return functionHasInstanceImpl(vmInstance, thisFunc, args[0])
 	}
 	hasInstanceFn := vm.NewNativeFunction(1, false, "[Symbol.hasInstance]", hasInstanceImpl)
+	vmInstance.FunctionProtoHasInstance = hasInstanceFn
 	w, eHI, cHI := false, false, false
 	functionProtoObj.Properties.DefineOwnPropertyByKey(
 		vm.NewSymbolKey(vmInstance.SymbolHasInstance), hasInstanceFn, &w, &eHI, &cHI,

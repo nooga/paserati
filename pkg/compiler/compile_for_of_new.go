@@ -311,10 +311,16 @@ func (c *Compiler) compileForOfStatementLabeled(node *parser.ForOfStatement, lab
 			if keyIdent, ok := prop.Key.(*parser.Identifier); ok {
 				propConstIdx := c.chunk.AddConstant(vm.String(keyIdent.Value))
 				c.emitGetProp(extractedReg, valueReg, propConstIdx, node.Token.Line)
-			} else if computed, ok := prop.Key.(*parser.ComputedPropertyName); ok {
+			} else if prop.Key != nil {
+				// Computed keys, and literal keys like {0: k, "a-b": v}: evaluate
+				// the key and read it with OpGetIndex, which applies ToPropertyKey.
+				keyExpr := prop.Key
+				if computed, ok := prop.Key.(*parser.ComputedPropertyName); ok {
+					keyExpr = computed.Expr
+				}
 				keyReg := c.regAlloc.Alloc()
 				tempRegs = append(tempRegs, keyReg)
-				_, err := c.compileNode(computed.Expr, keyReg)
+				_, err := c.compileNode(keyExpr, keyReg)
 				if err != nil {
 					return BadRegister, err
 				}
@@ -496,7 +502,27 @@ func (c *Compiler) compileForOfStatementLabeled(node *parser.ForOfStatement, lab
 
 	// Exception handler code: call iterator.return() with error suppression, then re-throw
 	iteratorCleanupHandlerPC := len(c.chunk.Code)
-	c.emitIteratorCleanupAbrupt(iteratorObjReg, node.Token.Line)
+	if node.IsAsync {
+		// AsyncIteratorClose: await return()'s result before the pending
+		// completion goes on (so an async generator's finally runs before
+		// the enclosing catch), then check it is an object.
+		resultReg := c.regAlloc.Alloc()
+		flagReg := c.regAlloc.Alloc()
+		c.emitOpCode(vm.OpAsyncIteratorCleanupAbrupt, node.Token.Line)
+		c.emitByte(byte(iteratorObjReg))
+		c.emitByte(byte(resultReg))
+		c.emitByte(byte(flagReg))
+		skipAwait := c.emitPlaceholderJump(vm.OpJumpIfFalse, flagReg, node.Token.Line)
+		c.emitOpCode(vm.OpAwait, node.Token.Line)
+		c.emitByte(byte(resultReg))
+		c.emitByte(byte(resultReg))
+		c.emitTypeGuardIteratorReturn(resultReg, node.Token.Line)
+		c.patchJump(skipAwait)
+		c.regAlloc.Free(flagReg)
+		c.regAlloc.Free(resultReg)
+	} else {
+		c.emitIteratorCleanupAbrupt(iteratorObjReg, node.Token.Line)
+	}
 	c.emitHandlePendingAction(node.Token.Line)
 
 	// Patch the skip jump to land after the handler

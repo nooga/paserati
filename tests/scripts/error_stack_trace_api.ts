@@ -59,7 +59,10 @@ function level3() {
 
 Error.stackTraceLimit = 1;
 const limitedStack = level1();
-const limitedLineCount = limitedStack.split("\n").length;
+// Like V8, the first line is the "Name: message" header, then the frames.
+const limitedLines = limitedStack.split("\n");
+const limitedHeaderOk = limitedLines[0] === "Error: deep";
+const limitedLineCount = limitedLines.filter((l) => l.startsWith("    at ")).length;
 Error.stackTraceLimit = 10;
 
 // expect: true
@@ -70,4 +73,5 @@ defaultLimitIsTen &&
   callSiteWorks &&
   captureStackTraceUsesHook &&
   restoredIsString &&
+  limitedHeaderOk &&
   limitedLineCount === 1;
