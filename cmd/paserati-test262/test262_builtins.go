@@ -108,6 +108,52 @@ func (t *Test262Initializer) InitRuntime(ctx *builtins.RuntimeContext) error {
 
 	harness262.SetOwn("AbstractModuleSource", builtins.NewAbstractModuleSource(ctx.VM))
 
+	// evalScriptIn runs source as a new Script in realm (the current one when
+	// nil). A parse/early error throws a SyntaxError and a runtime exception
+	// propagates as itself.
+	evalScriptIn := func(realm *vm.Realm, code string) (vm.Value, error) {
+		evalDriver, ok := ctx.Driver.(interface {
+			EvalScriptCode(string) (vm.Value, []error)
+		})
+		if !ok {
+			return vm.Undefined, ctx.VM.NewTypeError("evalScript is not supported")
+		}
+		var result vm.Value
+		var errs []error
+		if realm == nil {
+			result, errs = evalDriver.EvalScriptCode(code)
+		} else {
+			ctx.VM.WithRealm(realm, func() {
+				result, errs = evalDriver.EvalScriptCode(code)
+			})
+		}
+		if len(errs) == 0 {
+			return result, nil
+		}
+		if unwrapper, ok := errs[0].(interface{ Unwrap() error }); ok {
+			if cause := unwrapper.Unwrap(); cause != nil {
+				if exc, ok := cause.(vm.ExceptionError); ok {
+					return vm.Undefined, ctx.VM.NewExceptionError(exc.GetExceptionValue())
+				}
+			}
+		}
+		if exc, ok := errs[0].(vm.ExceptionError); ok {
+			return vm.Undefined, ctx.VM.NewExceptionError(exc.GetExceptionValue())
+		}
+		if realm == nil {
+			return vm.Undefined, ctx.VM.NewSyntaxError(errs[0].Error())
+		}
+		var err error
+		ctx.VM.WithRealm(realm, func() { err = ctx.VM.NewSyntaxError(errs[0].Error()) })
+		return vm.Undefined, err
+	}
+	harness262.SetOwn("evalScript", vm.NewNativeFunctionWithProps(1, false, "evalScript", func(args []vm.Value) (vm.Value, error) {
+		if len(args) < 1 {
+			return vm.Undefined, nil
+		}
+		return evalScriptIn(nil, args[0].ToString())
+	}))
+
 	harness262.SetOwn("createRealm", vm.NewNativeFunctionWithProps(0, false, "createRealm", func(args []vm.Value) (vm.Value, error) {
 		// Create a new realm with its own prototypes and symbols
 		newRealm := ctx.VM.CreateRealm()
@@ -131,27 +177,7 @@ func (t *Test262Initializer) InitRuntime(ctx *builtins.RuntimeContext) error {
 			if len(evalArgs) < 1 {
 				return vm.Undefined, nil
 			}
-			code := evalArgs[0].ToString()
-
-			// Execute code in the new realm's context
-			var result vm.Value
-			ctx.VM.WithRealm(newRealm, func() {
-				// Use eval driver if available
-				if evalDriver, ok := ctx.Driver.(interface {
-					EvalCode(string, bool) (vm.Value, []error)
-				}); ok {
-					val, errs := evalDriver.EvalCode(code, false)
-					if len(errs) > 0 {
-						// Return undefined on error for now
-						result = vm.Undefined
-					} else {
-						result = val
-					}
-				} else {
-					result = vm.Undefined
-				}
-			})
-			return result, nil
+			return evalScriptIn(newRealm, evalArgs[0].ToString())
 		}))
 
 		return vm.NewValueFromPlainObject(realmObj), nil

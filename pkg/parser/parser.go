@@ -3663,9 +3663,8 @@ func (p *Parser) parseImportMetaExpression() Expression {
 		} else if p.peekTokenIs(lexer.IDENT) && (p.peekToken.Literal == "defer" || p.peekToken.Literal == "source") {
 			importPhase := p.peekToken.Literal
 			p.nextToken() // Move to 'defer' or 'source'
-			if p.disallowModuleSyntax {
-				p.addError(importToken, "SyntaxError: 'import."+importPhase+"' is only valid in module code")
-			}
+			// import.defer(...) / import.source(...) are ImportCalls, valid
+			// in Script and eval code like import(...).
 
 			// Expect LPAREN after defer/source
 			if !p.expectPeek(lexer.LPAREN) {
