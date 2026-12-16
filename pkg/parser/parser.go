@@ -2770,7 +2770,7 @@ func (p *Parser) parseIfStatement() *IfStatement {
 		stmt.Consequence = &BlockStatement{
 			Token:               p.curToken,
 			Statements:          []Statement{consequenceStmt},
-			HoistedDeclarations: make(map[string]Expression),
+			HoistedDeclarations: subStatementHoisted(consequenceStmt),
 		}
 	}
 	// --- END MODIFICATION ---
@@ -2814,7 +2814,7 @@ func (p *Parser) parseIfStatement() *IfStatement {
 			stmt.Alternative = &BlockStatement{
 				Token:               p.curToken,
 				Statements:          []Statement{elseStmt},
-				HoistedDeclarations: make(map[string]Expression),
+				HoistedDeclarations: subStatementHoisted(elseStmt),
 			}
 			// --- END NEW ---
 		}
@@ -14746,4 +14746,17 @@ func isIdentifierLike(s string) bool {
 		return false
 	}
 	return true
+}
+
+// subStatementHoisted is the HoistedDeclarations of the block wrapping an
+// if/else sub-statement: a FunctionDeclaration there (Annex B.3.4) behaves as
+// if it were the only statement of a block.
+func subStatementHoisted(stmt Statement) map[string]Expression {
+	m := make(map[string]Expression)
+	if es, ok := stmt.(*ExpressionStatement); ok && es != nil {
+		if fl, ok := es.Expression.(*FunctionLiteral); ok && fl.Name != nil && !fl.Parenthesized {
+			m[fl.Name.Value] = fl
+		}
+	}
+	return m
 }

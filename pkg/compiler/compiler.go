@@ -514,6 +514,7 @@ type Compiler struct {
 	hasLexicalArguments       bool                // True when this function declares a let/const named 'arguments'
 	hasEvalInFieldInitializer bool                // True when direct eval was found in a class field initializer
 	allLocalNames             map[Register]string // Tracks all local variable allocations for ScopeDescriptor
+	annexBFuncs               map[*parser.FunctionLiteral]bool // Annex B block functions that also bind a var (annexb_functions.go)
 	lexicalScopes             [][]string          // let/const/class names of the enclosing scopes in this function, outermost first
 	evalEnvSyms               []string            // eval env bindings this level contributes, innermost first (compile_eval_env.go)
 	evalEnvBypass             parser.Node         // node compileViaEvalEnv is compiling statically (skip its env check)
@@ -1505,6 +1506,15 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 	// and initialized to undefined. This must happen before any statements execute.
 	if c.enclosing == nil {
 		varNames := collectVarDeclarations(program.Statements)
+		if !c.chunk.IsStrict && c.moduleBindings == nil && !c.isStrictEvalCode() {
+			blocked := map[string]bool{}
+			if c.callerScopeDesc != nil {
+				for _, name := range c.callerScopeDesc.LexicalBindings {
+					blocked[name] = true
+				}
+			}
+			varNames = c.addAnnexBNames(program.Statements, blocked, varNames)
+		}
 		debugPrintf("[Compile] Hoisting %d top-level var declarations\n", len(varNames))
 		for _, name := range varNames {
 			if c.evalHoistsToEnv() {
@@ -2141,6 +2151,14 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 				varNames = append(varNames, "arguments")
 			}
 		}
+		if !needsEnclosedScope && c.isFunctionBody && !c.chunk.IsStrict {
+			// Annex B block functions: parameters never get the var.
+			params := make(map[string]bool, len(c.currentSymbolTable.store))
+			for name := range c.currentSymbolTable.store {
+				params[name] = true
+			}
+			varNames = c.addAnnexBNames(node.Statements, params, varNames)
+		}
 		if !needsEnclosedScope {
 			// This is a function body - hoist vars here
 			for _, name := range varNames {
@@ -2291,7 +2309,13 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 			// capture of the outer binding, so the two disagreed on which binding
 			// "Foo" was (#406).
 			for _, name := range hoistedNames {
-				if sym, _, found := c.currentSymbolTable.ResolveUpTo(name, c.scopeBoundary); !found || sym.Register == nilRegister {
+				sym, _, found := c.currentSymbolTable.ResolveUpTo(name, c.scopeBoundary)
+				if needsEnclosedScope {
+					// A nested block's function is always a binding of the
+					// block itself, never an outer var of the same name.
+					sym, found = c.currentSymbolTable.store[name]
+				}
+				if !found || (sym.Register == nilRegister && !sym.IsSpilled) {
 					reg, ok := c.regAlloc.TryAllocForVariable()
 					if ok {
 						c.currentSymbolTable.Define(name, reg)
@@ -2404,7 +2428,9 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 			// For local hoisted functions, Register != nilRegister
 			if symbolRef, _, found := c.currentSymbolTable.Resolve(funcLit.Name.Value); found && (symbolRef.Register != nilRegister || symbolRef.IsGlobal) {
 				debugPrintf("// DEBUG ExprStmt: Function '%s' already hoisted, skipping duplicate processing.\n", funcLit.Name.Value)
-				// Function was already hoisted and processed, skip it
+				// Function was already hoisted and processed; evaluating the
+				// declaration only matters for an Annex B var binding.
+				c.emitAnnexBCopy(funcLit)
 				return BadRegister, nil
 			}
 
@@ -2432,8 +2458,8 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 			// (a switch's case block) only a plain sloppy function gets the
 			// Annex B var binding; generators and async functions stay
 			// block-scoped.
-			if c.enclosing == nil && (c.currentSymbolTable.Outer == nil ||
-				(!funcLit.IsGenerator && !funcLit.IsAsync && !c.chunk.IsStrict)) {
+			c.emitAnnexBCopy(funcLit)
+			if c.enclosing == nil && c.currentSymbolTable.Outer == nil {
 				globalIdx := c.GetOrAssignGlobalIndex(c.moduleGlobalKey(funcLit.Name.Value))
 				c.emitSetGlobal(globalIdx, bindingReg, funcLit.Token.Line)
 				c.currentSymbolTable.DefineGlobal(funcLit.Name.Value, globalIdx)
