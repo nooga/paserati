@@ -3087,6 +3087,7 @@ func (c *Checker) visit(node parser.Node) {
 		}
 
 	case *parser.LetStatement:
+		c.reportImplicitAnyAmbientVars(node.Declare, node.Declarations)
 		// Process all variable declarations in the statement
 		if len(node.Declarations) == 0 {
 			// Fallback to legacy fields if Declarations is not set
@@ -3261,6 +3262,7 @@ func (c *Checker) visit(node parser.Node) {
 		}
 
 	case *parser.ConstStatement:
+		c.reportImplicitAnyAmbientVars(node.Declare, node.Declarations)
 		// Process all constant declarations in the statement
 		for i, declarator := range node.Declarations {
 			// Set current declarator in legacy fields for backward compatibility
@@ -3412,6 +3414,7 @@ func (c *Checker) visit(node parser.Node) {
 		}
 
 	case *parser.VarStatement:
+		c.reportImplicitAnyAmbientVars(node.Declare, node.Declarations)
 		// Process all variable declarations in the statement
 		for i, declarator := range node.Declarations {
 			// Set current declarator in legacy fields for backward compatibility
@@ -6441,6 +6444,7 @@ func (c *Checker) checkImportDeclaration(node *parser.ImportDeclaration) {
 			// Use per-specifier type-only flag if available, otherwise fall back to declaration-level flag
 			isTypeOnly := importSpec.IsTypeOnly || node.IsTypeOnly
 			c.processImportBinding(localName, sourceModulePath, importedName, ImportNamed, isTypeOnly)
+			c.reportMissingNamedImport(node, importSpec)
 
 		case *parser.ImportNamespaceSpecifier:
 			// Namespace import: import * as name from "module"
@@ -6514,6 +6518,15 @@ func (c *Checker) processImportBinding(localName, sourceModule, sourceName strin
 // exports, on the type side and (unless type-only) the value side.
 func (c *Checker) bindImport(localName string, importType ImportBindingType, isTypeOnly bool) {
 	sourceName := c.moduleEnv.ImportedNames[localName].SourceName
+	if c.importsShorthandAmbient(c.moduleEnv.ImportedNames[localName].SourceModule) {
+		// Everything a shorthand ambient module (`declare module "m";`)
+		// exports is any, its namespace included.
+		c.env.DefineTypeAlias(localName, types.Any)
+		if !isTypeOnly && !c.env.Update(localName, types.Any) {
+			c.env.Define(localName, types.Any, false)
+		}
+		return
+	}
 	{
 		// Try to resolve the actual type from the source module
 		resolvedType := c.moduleEnv.ResolveImportedType(localName)
@@ -7260,4 +7273,18 @@ func memberDeclaringClass(obj *types.ObjectType, memberName string, depth int) *
 		}
 	}
 	return nil
+}
+
+// reportImplicitAnyAmbientVars reports TS7005 for an ambient variable without
+// a type annotation (`declare var x;`), which tsc types as an implicit any.
+func (c *Checker) reportImplicitAnyAmbientVars(declare bool, decls []*parser.VarDeclarator) {
+	if !c.noImplicitAny || !(declare || c.inAmbientNamespace || c.inDeclarationFile()) {
+		return
+	}
+	for _, d := range decls {
+		if d.Name == nil || d.TypeAnnotation != nil || d.Value != nil {
+			continue
+		}
+		c.addErrorWithCode(d.Name, "TS7005", fmt.Sprintf("Variable '%s' implicitly has an 'any' type.", d.Name.Value))
+	}
 }
