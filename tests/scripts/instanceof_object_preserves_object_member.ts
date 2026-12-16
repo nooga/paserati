@@ -1,5 +1,5 @@
 // expect: 1
-let value: string | number | Date = new Date();
+let value = new Date() as string | number | Date;
 
 if (value instanceof Object) {
     value.getFullYear();
