@@ -2428,8 +2428,12 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 			// 4. Update the symbol table entry with the register holding the closure.
 			c.currentSymbolTable.UpdateRegister(funcLit.Name.Value, bindingReg)
 
-			// 5. If at top level, also set as global variable
-			if c.enclosing == nil {
+			// 5. If at top level, also set as global variable. Inside a block
+			// (a switch's case block) only a plain sloppy function gets the
+			// Annex B var binding; generators and async functions stay
+			// block-scoped.
+			if c.enclosing == nil && (c.currentSymbolTable.Outer == nil ||
+				(!funcLit.IsGenerator && !funcLit.IsAsync && !c.chunk.IsStrict)) {
 				globalIdx := c.GetOrAssignGlobalIndex(c.moduleGlobalKey(funcLit.Name.Value))
 				c.emitSetGlobal(globalIdx, bindingReg, funcLit.Token.Line)
 				c.currentSymbolTable.DefineGlobal(funcLit.Name.Value, globalIdx)

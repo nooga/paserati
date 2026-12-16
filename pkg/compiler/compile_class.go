@@ -221,7 +221,9 @@ func (c *Compiler) compileClassDeclaration(node *parser.ClassDeclaration, hint R
 	// This is needed for cases like: constructor() { Counter.increment(); }
 	// For eval code (isIndirectEval=true), class declarations should be local
 	// to the eval's lexical environment, not global.
-	isGlobalClassScope := c.enclosing == nil && !c.isIndirectEval
+	// Only a class at the top level of a Script/Module is a global binding;
+	// one in a block or a switch's case block is block-scoped.
+	isGlobalClassScope := c.enclosing == nil && !c.isIndirectEval && c.currentSymbolTable.Outer == nil
 	var classGlobalIdx uint16 // only meaningful when isGlobalClassScope
 	var classSpillSlot uint16 // only meaningful when !isGlobalClassScope
 	if isGlobalClassScope {
@@ -274,15 +276,16 @@ func (c *Compiler) compileClassDeclaration(node *parser.ClassDeclaration, hint R
 	// spill slot). The TDZ case (class x extends x {}) is handled specially in
 	// heritage resolution.
 	var prevSymbolTable *SymbolTable
+	var innerSlot uint16 // the inner binding's own storage
 	if node.Name.Value != "" {
 		prevSymbolTable = c.currentSymbolTable
 		c.currentSymbolTable = NewEnclosedSymbolTable(c.currentSymbolTable)
-		// The inner binding shares storage with the outer binding but has IsStrictImmutable set.
-		if isGlobalClassScope {
-			c.currentSymbolTable.DefineGlobalStrictImmutable(node.Name.Value, classGlobalIdx)
-		} else {
-			c.currentSymbolTable.DefineSpilledStrictImmutable(node.Name.Value, classSpillSlot)
-		}
+		// The inner binding is a separate immutable binding: reassigning the
+		// outer class name (C = null) must not change what the class's own
+		// methods see through C. It gets its own spill slot, initialized
+		// with the constructor before static elements are evaluated.
+		innerSlot = c.AllocSpillSlot()
+		c.currentSymbolTable.DefineSpilledStrictImmutable(node.Name.Value, innerSlot)
 		debugPrintf("// DEBUG compileClassDeclaration: Created inner immutable binding for class '%s'\n", node.Name.Value)
 	}
 
@@ -508,6 +511,7 @@ func (c *Compiler) compileClassDeclaration(node *parser.ClassDeclaration, hint R
 	// store the constructor now; step 5 stores it again in case a class
 	// decorator replaced it (#608).
 	if node.Name.Value != "" {
+		c.emitStoreSpill(innerSlot, constructorReg, node.Token.Line)
 		if isGlobalClassScope {
 			c.emitSetGlobalInit(classGlobalIdx, constructorReg, node.Token.Line)
 		} else {
@@ -538,6 +542,11 @@ func (c *Compiler) compileClassDeclaration(node *parser.ClassDeclaration, hint R
 	}
 	c.currentClassDecorators = nil
 
+	// 5. Store the finished constructor into the class bindings (a class
+	// decorator may have replaced it).
+	if node.Name.Value != "" && classDecorators != nil {
+		c.emitStoreSpill(innerSlot, constructorReg, node.Token.Line)
+	}
 	// 5. Store the finished constructor into the class binding.
 	// For local classes, the inner and outer bindings already share the same
 	// spill slot (defined up front in step 1), so a single store satisfies both.
@@ -553,6 +562,10 @@ func (c *Compiler) compileClassDeclaration(node *parser.ClassDeclaration, hint R
 		// closures over the class name should see that iteration's class,
 		// not whichever one the loop ends on.
 		c.declareLoopBodyLocalSpill(classSpillSlot)
+	}
+	if node.Name.Value != "" {
+		// Likewise each iteration's class keeps its own inner binding.
+		c.declareLoopBodyLocalSpill(innerSlot)
 	}
 	// constructorReg's value now lives in the global slot or spill slot above
 	// (the class's own binding was already predefined as global/spilled back
