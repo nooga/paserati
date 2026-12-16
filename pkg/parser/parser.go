@@ -5906,6 +5906,12 @@ func (p *Parser) parseAsyncExpression() Expression {
 		return &Identifier{Token: asyncToken, Value: "async"}
 	}
 
+	// Remember the position at 'async' so that `async(...)` which turns out
+	// not to be an arrow head can be re-read as a call to a function named
+	// async.
+	asyncState := p.l.SaveState()
+	asyncCur, asyncPeek := p.curToken, p.peekToken
+
 	p.nextToken() // Move past 'async'
 
 	// async <T>(x: T) => body
@@ -5939,10 +5945,6 @@ func (p *Parser) parseAsyncExpression() Expression {
 
 	// Check if this is an async arrow function with parenthesized parameters: async () => ...
 	if p.curTokenIs(lexer.LPAREN) {
-		// Save parser state for potential backtracking
-		startState := p.l.SaveState()
-		startCur := p.curToken
-		startPeek := p.peekToken
 		startErrors := len(p.errors)
 
 		// parseParameterList expects curToken to be LPAREN
@@ -5964,13 +5966,13 @@ func (p *Parser) parseAsyncExpression() Expression {
 				return nil
 			}
 			return p.parseArrowFunctionBodyAndFinish(asyncToken.StartPos, nil, params, restParam, returnTypeAnnotation, true)
-		} else {
-			// Backtrack - not a valid async arrow function
-			p.l.RestoreState(startState)
-			p.curToken = startCur
-			p.peekToken = startPeek
-			p.errors = p.errors[:startErrors]
 		}
+		// Not an arrow head: `async(...)` is a call to a function named
+		// async. Back up to 'async' and let the infix loop parse the call.
+		p.l.RestoreState(asyncState)
+		p.curToken, p.peekToken = asyncCur, asyncPeek
+		p.errors = p.errors[:startErrors]
+		return &Identifier{Token: asyncToken, Value: "async"}
 	}
 
 	// If we get here, it's an invalid async expression. When `async` precedes a

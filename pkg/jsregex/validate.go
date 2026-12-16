@@ -1091,7 +1091,20 @@ type classAtom struct {
 // classRanges parses ClassContents up to and including ']' outside
 // UnicodeSets mode; '[' has been consumed.
 func (p *parser) classRanges() string {
-	p.eat('^')
+	start := p.pos - 1
+	negated := p.eat('^')
+	// An empty class has no spelling the engines agree on: both read a ']'
+	// right after '[' or '[^' as a literal member. [] matches nothing and
+	// [^] matches any code unit, so respell them as classes that say so.
+	if p.peek() == ']' {
+		p.pos++
+		text := `[^\s\S]`
+		if negated {
+			text = `[\s\S]`
+		}
+		p.edits = append(p.edits, edit{start, p.pos, text})
+		return ""
+	}
 	for {
 		if p.eof() {
 			return "Unterminated character class"
