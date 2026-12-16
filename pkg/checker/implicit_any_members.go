@@ -125,7 +125,7 @@ func (c *Checker) baseClassHasProperty(node *parser.ClassDeclaration, name strin
 }
 
 func (c *Checker) checkImplicitAnyInterfaceMembers(props []*parser.InterfaceProperty) {
-	if !c.noImplicitAny || c.inDeclarationFile() {
+	if !c.noImplicitAny || c.skipValidation() {
 		return
 	}
 	accessorMarker := false // the previous member was a split-off get/set
@@ -150,7 +150,7 @@ func (c *Checker) checkImplicitAnyInterfaceMembers(props []*parser.InterfaceProp
 }
 
 func (c *Checker) checkImplicitAnyTypeLiteralMembers(props []*parser.ObjectTypeProperty) {
-	if !c.noImplicitAny || c.inDeclarationFile() {
+	if !c.noImplicitAny || c.skipValidation() {
 		return
 	}
 	for _, p := range props {
