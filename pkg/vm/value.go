@@ -3588,8 +3588,10 @@ func (a *ArrayObject) HasAccessors() bool {
 // Returns (getter, setter, enumerable, configurable, isAccessor)
 func (a *ArrayObject) GetOwnAccessor(name string) (Value, Value, bool, bool, bool) {
 	// Check if this is an accessor property
-	hasGetter := a.getters != nil && a.getters[name].Type() != 0
-	hasSetter := a.setters != nil && a.setters[name].Type() != 0
+	// Presence of the key, not of a callable: {get: undefined} is still an
+	// accessor property.
+	_, hasGetter := a.getters[name]
+	_, hasSetter := a.setters[name]
 
 	if !hasGetter && !hasSetter {
 		return Undefined, Undefined, false, false, false

@@ -444,19 +444,26 @@ func (vm *VM) getPropertyWithReceiver(obj Value, propName string, receiver Value
 			if propName == "length" {
 				return NumberValue(float64(arr.Length())), nil
 			}
-			// Check for numeric index access (e.g., "0", "1", "2")
-			if idx, err := strconv.Atoi(propName); err == nil && idx >= 0 && idx < arr.Length() {
+			// An own accessor (index or named) - Object.defineProperty.
+			if arr.HasAccessors() {
+				if g, _, _, _, ok := arr.GetOwnAccessor(propName); ok {
+					if g.Type() == TypeUndefined {
+						return Undefined, nil
+					}
+					return vm.Call(g, receiver, nil)
+				}
+			}
+			// An own element; a hole or an index past the end is not an own
+			// property, so [[Get]] continues on the prototype chain.
+			if idx, ok := tryParseArrayIndex(propName); ok && idx < arr.Length() {
 				if idx < len(arr.elements) && arr.elements[idx].typ != TypeHole {
 					return arr.elements[idx], nil
 				}
-				// idx is within .length but not backed by a dense element -
-				// see paserati#176: fall back to the named-property store
-				// (where an index beyond maxDenseArraySetIndex/
-				// maxDenseArrayDefineIndex lives) before Undefined.
+				// see paserati#176: the sparse/named-property store holds
+				// indices past the dense slice.
 				if v, ok := arr.sparseOrNamed(idx); ok {
 					return v, nil
 				}
-				return Undefined, nil
 			}
 			// Check own named properties on the array
 			if v, ok := arr.GetOwn(propName); ok {
@@ -577,6 +584,12 @@ func (vm *VM) getPropertyWithReceiver(obj Value, propName string, receiver Value
 			}
 			// Check own properties (for overridden methods like custom exec)
 			if regexObj.Properties != nil {
+				if g, _, _, _, ok := regexObj.Properties.GetOwnAccessor(propName); ok {
+					if g.Type() == TypeUndefined {
+						return Undefined, nil
+					}
+					return vm.Call(g, receiver, nil)
+				}
 				if v, ok := regexObj.Properties.GetOwn(propName); ok {
 					return v, nil
 				}

@@ -266,6 +266,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 		// No TypeArray fast path (see pop's identical comment above for
 		// why): the old one appended directly, bypassing
 		// Set(..., "length", ..., true)'s required TypeError on a
@@ -281,6 +289,9 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		length, err := arrayLikeLength(vmInstance, thisVal)
 		if err != nil {
 			return vm.Undefined, err
+		}
+		if length+len(args) > maxSafeInteger {
+			return vm.Undefined, vmInstance.NewTypeError(fmt.Sprintf("Pushing %d elements on an array-like of length %d is disallowed, as the total surpasses 2**53-1", len(args), length))
 		}
 		for _, arg := range args {
 			if err := arrayLikeSet(vmInstance, thisVal, length, arg); err != nil {
@@ -298,6 +309,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 		// No TypeArray fast path here (unlike several sibling methods
 		// below): the generic arrayLike* helpers ARE the fast path for a
@@ -338,6 +357,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 		// No TypeArray fast path (see pop's identical comment just above
 		// for why): the old one rebuilt elements directly, bypassing
@@ -381,6 +408,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 		// No TypeArray fast path (see pop's identical comment above for
 		// why): the old one rebuilt elements directly, bypassing
@@ -449,6 +484,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 		obj, err := vmInstance.ToObject(thisVal)
 		if err != nil {
 			return vm.Undefined, err
@@ -467,6 +510,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 		length, err := arrayLikeLength(vmInstance, thisVal)
 		if err != nil {
@@ -517,6 +568,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 		length, err := arrayLikeLength(vmInstance, thisVal)
 		if err != nil {
 			return vm.Undefined, err
@@ -547,6 +606,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 		if thisVal.Type() == vm.TypeArray {
 			thisArray := thisVal.AsArray()
@@ -604,6 +671,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 		length, err := arrayLikeLength(vmInstance, thisVal)
 		if err != nil {
 			return vm.Undefined, err
@@ -645,6 +720,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 		length, err := arrayLikeLength(vmInstance, thisVal)
 		if err != nil {
@@ -700,6 +783,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 		length, err := arrayLikeLength(vmInstance, thisVal)
 		if err != nil {
 			return vm.Undefined, err
@@ -753,6 +844,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 		length, err := arrayLikeLength(vmInstance, thisVal)
 		if err != nil {
 			return vm.Undefined, err
@@ -803,6 +902,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.find called on null or undefined")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 		if len(args) < 1 {
 			return vm.Undefined, nil
 		}
@@ -841,6 +948,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.findIndex called on null or undefined")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 		if len(args) < 1 {
 			return vm.NumberValue(-1), nil
@@ -889,6 +1004,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.forEach called on null or undefined")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 
 		// 2. Let len be ? LengthOfArrayLike(O). - MUST access length BEFORE checking callback
@@ -941,6 +1064,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.every called on null or undefined")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 
 		// 2. Let len be ? LengthOfArrayLike(O). - MUST access length BEFORE checking callback
@@ -998,6 +1129,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.some called on null or undefined")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 
 		// 2. Let len be ? LengthOfArrayLike(O). - MUST access length BEFORE checking callback
 		length, err := arrayLikeLength(vmInstance, thisVal)
@@ -1054,6 +1193,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.reduce called on null or undefined")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 
 		// 2. Let len be ? LengthOfArrayLike(O). - MUST access length BEFORE checking callback
 		length, err := arrayLikeLength(vmInstance, thisVal)
@@ -1086,12 +1233,21 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if len(args) >= 2 {
 			accumulator = args[1]
 		} else {
-			v, _, err := arrayLikeGet(vmInstance, thisVal, 0)
-			if err != nil {
-				return vm.Undefined, err
+			// Step 8: the first present element seeds the accumulator;
+			// none at all is a TypeError.
+			found := false
+			for ; startIndex < length && !found; startIndex++ {
+				v, exists, err := arrayLikeGet(vmInstance, thisVal, startIndex)
+				if err != nil {
+					return vm.Undefined, err
+				}
+				if exists {
+					accumulator, found = v, true
+				}
 			}
-			accumulator = v
-			startIndex = 1
+			if !found {
+				return vm.Undefined, vmInstance.NewTypeError("Reduce of empty array with no initial value")
+			}
 		}
 
 		for i := startIndex; i < length; i++ {
@@ -1115,6 +1271,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.reduceRight called on null or undefined")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 
 		// 2. Let len be ? LengthOfArrayLike(O). - MUST access length BEFORE checking callback
@@ -1148,12 +1312,21 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if len(args) >= 2 {
 			accumulator = args[1]
 		} else {
-			v, _, err := arrayLikeGet(vmInstance, thisVal, length-1)
-			if err != nil {
-				return vm.Undefined, err
+			// Step 8: the last present element seeds the accumulator;
+			// none at all is a TypeError.
+			found := false
+			for ; startIndex >= 0 && !found; startIndex-- {
+				v, exists, err := arrayLikeGet(vmInstance, thisVal, startIndex)
+				if err != nil {
+					return vm.Undefined, err
+				}
+				if exists {
+					accumulator, found = v, true
+				}
 			}
-			accumulator = v
-			startIndex = length - 2
+			if !found {
+				return vm.Undefined, vmInstance.NewTypeError("Reduce of empty array with no initial value")
+			}
 		}
 
 		for i := startIndex; i >= 0; i-- {
@@ -1178,6 +1351,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.at called on null or undefined")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 
 		// Get length
@@ -1227,6 +1408,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.findLast called on null or undefined")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 
 		// 3. If IsCallable(predicate) is false, throw a TypeError exception.
 		var predicate vm.Value
@@ -1275,6 +1464,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.findLastIndex called on null or undefined")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 
 		// 3. If IsCallable(predicate) is false, throw a TypeError exception.
 		var predicate vm.Value
@@ -1322,6 +1519,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.copyWithin called on null or undefined")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 
 		length, err := arrayLikeLength(vmInstance, thisVal)
@@ -1456,6 +1661,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.fill called on null or undefined")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 
 		length, err := arrayLikeLength(vmInstance, thisVal)
 		if err != nil {
@@ -1537,6 +1750,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.toSorted called on null or undefined")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 
 		// Check comparator if provided
 		var comparator vm.Value
@@ -1582,6 +1803,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.toSpliced called on null or undefined")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 
 		// Get source length
@@ -1683,6 +1912,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.with called on null or undefined")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 
 		// Get length
 		length, err := arrayLikeLength(vmInstance, thisVal)
@@ -1750,6 +1987,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Array.prototype.toReversed called on null or undefined")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 
 		// Get length
@@ -2145,6 +2390,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 
 		// First check for array type (AsArray() panics on wrong type, so check type first)
 		if thisVal.Type() == vm.TypeArray {
@@ -2189,6 +2442,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
+		}
 		return createArrayKeysIterator(vmInstance, thisVal), nil
 	})
 	arrayProto.SetOwnNonEnumerable("keys", keysFn)
@@ -2198,6 +2459,14 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
+		}
+		if !thisVal.IsObject() && !thisVal.IsCallable() {
+			// ToObject(this value): a primitive receiver is boxed.
+			boxed, terr := vmInstance.ToObject(thisVal)
+			if terr != nil {
+				return vm.Undefined, terr
+			}
+			thisVal = boxed
 		}
 		return createArrayEntriesIterator(vmInstance, thisVal), nil
 	})
