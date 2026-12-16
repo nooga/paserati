@@ -377,7 +377,7 @@ func (a *ArrayBufferInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		// Check if argument is a TypedArray or DataView
 		arg := args[0]
-		return vm.BooleanValue(arg.Type() == vm.TypeTypedArray), nil
+		return vm.BooleanValue(arg.Type() == vm.TypeTypedArray || arg.Type() == vm.TypeDataView), nil
 	}))
 
 	// Set constructor property on prototype

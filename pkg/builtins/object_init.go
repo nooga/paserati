@@ -1572,6 +1572,7 @@ func objectDefinePropertiesImpl(vmInstance *vm.VM, obj vm.Value, propertiesDesc 
 
 	// Get keys from the properties descriptor
 	var keys []string
+	var symKeys []vm.Value // enumerable own symbol keys, after the string keys (OwnPropertyKeys order)
 	switch propertiesDesc.Type() {
 	case vm.TypeObject:
 		if propertiesDesc.Type() == vm.TypeObject {
@@ -1579,6 +1580,11 @@ func objectDefinePropertiesImpl(vmInstance *vm.VM, obj vm.Value, propertiesDesc 
 			for _, key := range po.OwnKeys() {
 				if _, _, enumerable, _, ok := po.GetOwnDescriptor(key); ok && enumerable {
 					keys = append(keys, key)
+				}
+			}
+			for _, sym := range po.OwnSymbolKeys() {
+				if _, _, enumerable, _, ok := po.GetOwnDescriptorByKey(vm.NewSymbolKey(sym)); ok && enumerable {
+					symKeys = append(symKeys, sym)
 				}
 			}
 		}
@@ -1616,6 +1622,15 @@ func objectDefinePropertiesImpl(vmInstance *vm.VM, obj vm.Value, propertiesDesc 
 		// Delegate to Object.defineProperty which handles all validation
 		_, err = objectDefinePropertyWithVM(vmInstance, []vm.Value{obj, vm.NewString(key), propDesc})
 		if err != nil {
+			return vm.Undefined, err
+		}
+	}
+	for _, sym := range symKeys {
+		propDesc, _, err := vmInstance.GetSymbolPropertyWithGetter(propertiesDesc, sym)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if _, err = objectDefinePropertyWithVM(vmInstance, []vm.Value{obj, sym, propDesc}); err != nil {
 			return vm.Undefined, err
 		}
 	}

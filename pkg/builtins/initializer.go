@@ -54,6 +54,25 @@ type RuntimeContext struct {
 	ObjectPrototype   vm.Value
 	FunctionPrototype vm.Value
 	ArrayPrototype    vm.Value
+
+	// intrinsics holds function objects one initializer creates and a later
+	// one must share by identity (e.g. Number.parseInt === parseInt). The
+	// context is built per realm, so this is per realm too.
+	intrinsics map[string]vm.Value
+}
+
+// SetIntrinsic records an intrinsic for initializers that run later.
+func (ctx *RuntimeContext) SetIntrinsic(name string, v vm.Value) {
+	if ctx.intrinsics == nil {
+		ctx.intrinsics = make(map[string]vm.Value)
+	}
+	ctx.intrinsics[name] = v
+}
+
+// Intrinsic returns an intrinsic recorded by an earlier initializer.
+func (ctx *RuntimeContext) Intrinsic(name string) (vm.Value, bool) {
+	v, ok := ctx.intrinsics[name]
+	return v, ok
 }
 
 // Priority constants for initialization order
