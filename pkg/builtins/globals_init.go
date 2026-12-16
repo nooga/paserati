@@ -131,7 +131,6 @@ func (g *GlobalsInitializer) InitTypes(ctx *TypeContext) error {
 
 func (g *GlobalsInitializer) InitRuntime(ctx *RuntimeContext) error {
 	vmInstance := ctx.VM
-
 	// Define global constants
 	if err := ctx.DefineGlobal("Infinity", vm.NumberValue(math.Inf(1))); err != nil {
 		return err
