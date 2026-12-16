@@ -2119,6 +2119,21 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 		// For nested blocks at module level, vars are already hoisted by module-level hoisting.
 		// For nested blocks in functions, vars are already hoisted by the function body.
 		varNames := collectVarDeclarations(node.Statements)
+		if !needsEnclosedScope && c.isFunctionBody && !c.isArrowFunction && !c.chunk.IsStrict && parser.AssignsArguments(node) {
+			// Sloppy `arguments = v` rebinds the function's arguments binding:
+			// give it a variable (initialized to the arguments object below,
+			// like `var arguments`) so later reads see the new value.
+			hasArgumentsVar := false
+			for _, name := range varNames {
+				if name == "arguments" {
+					hasArgumentsVar = true
+					break
+				}
+			}
+			if !hasArgumentsVar {
+				varNames = append(varNames, "arguments")
+			}
+		}
 		if !needsEnclosedScope {
 			// This is a function body - hoist vars here
 			for _, name := range varNames {

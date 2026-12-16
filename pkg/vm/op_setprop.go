@@ -220,8 +220,11 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 				}
 				return true, InterpretOK, *valueToSet
 			} else {
-				// For other types, just return the value
-				return true, InterpretOK, *valueToSet
+				// Any other target (functions, class constructors, typed
+				// arrays, ...): its own ordinary [[Set]]. The receiver is
+				// the target rather than the proxy, which differs only for
+				// a setter reached on the target's chain.
+				return vm.opSetProp(ip, &target, propName, valueToSet)
 			}
 		}
 	}
@@ -1154,8 +1157,11 @@ func (vm *VM) opSetPropSymbol(ip int, objVal *Value, symKey Value, valueToSet *V
 				po.DefineOwnPropertyByKey(key, *valueToSet, nil, nil, nil)
 				return true, InterpretOK, *valueToSet
 			} else {
-				// For other types, just return the value
-				return true, InterpretOK, *valueToSet
+				// Any other target (functions, class constructors, typed
+				// arrays, ...): its own ordinary [[Set]]. The receiver is
+				// the target rather than the proxy, which differs only for
+				// a setter reached on the target's chain.
+				return vm.opSetPropSymbol(ip, &target, symKey, valueToSet)
 			}
 		}
 	}
