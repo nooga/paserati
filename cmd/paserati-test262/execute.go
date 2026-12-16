@@ -305,7 +305,14 @@ func executeVariant(pas *driver.Paserati, sink *printSink, testFile, src string,
 
 // runStage parses, compiles and runs source, reporting where it stopped.
 func runStage(pas *driver.Paserati, source, variant string) (outcome, bool) {
-	prog, parseErrs := parser.NewParser(lexer.NewLexer(source)).ParseProgram()
+	ps := parser.NewParser(lexer.NewLexer(source))
+	// Everything but a module test body is parsed with the Script goal:
+	// import/export declarations, import.meta and top-level await are
+	// syntax errors there.
+	if variant != variantModule {
+		ps.SetDisallowModuleSyntax(true)
+	}
+	prog, parseErrs := ps.ParseProgram()
 	if len(parseErrs) > 0 {
 		return outcome{phase: "parse", errType: "SyntaxError", diag: parseErrs[0].Error()}, false
 	}
