@@ -196,6 +196,13 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	target = simplifyMappedType(target)
 	source = simplifyKeyof(source)
 	target = simplifyKeyof(target)
+	// Any `keyof X` is a property key: it relates to whatever takes
+	// string | number | symbol, its constraint (tsc's keyofConstraintType).
+	if _, ok := source.(*KeyofType); ok {
+		if _, isKeyof := target.(*KeyofType); !isKeyof && r.isAssignable(NewUnionType(String, Number, Symbol), target) {
+			return true
+		}
+	}
 	if r.ResolveTypeof != nil {
 		if q, ok := source.(*TypeofType); ok {
 			if resolved := r.ResolveTypeof(q); resolved != source {

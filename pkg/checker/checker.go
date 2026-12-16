@@ -5379,10 +5379,18 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 		return
 	}
 
-	// Check the RHS value
+	// Check the RHS value, contextually typed by the annotation.
+	var annotated types.Type
+	if node.TypeAnnotation != nil {
+		annotated = c.resolveTypeAnnotation(node.TypeAnnotation)
+	}
 	var valueType types.Type = types.Any
 	if node.Value != nil {
-		c.visit(node.Value)
+		if annotated != nil {
+			c.visitWithContext(node.Value, &ContextualType{ExpectedType: annotated, IsContextual: true})
+		} else {
+			c.visit(node.Value)
+		}
 		valueType = node.Value.GetComputedType()
 		if valueType == nil {
 			valueType = types.Any
@@ -5400,7 +5408,7 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 	// Check if we have a type annotation
 	var expectedType types.Type
 	if node.TypeAnnotation != nil {
-		expectedType = c.resolveTypeAnnotation(node.TypeAnnotation)
+		expectedType = annotated
 		// Verify that the value is assignable to the expected type
 		if node.Value != nil && expectedType != nil && valueType != nil && !c.rel.IsAssignable(valueType, expectedType) {
 			c.addErrorWithCode(node.Value, errors.TS2322, fmt.Sprintf("Type '%s' is not assignable to type '%s'.", valueType.String(), expectedType.String()))
@@ -5442,8 +5450,8 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 		// Get the property type from the object
 		var propType types.Type = types.Undefined
 		var propName string
-		if keyIdent, ok := prop.Key.(*parser.Identifier); ok {
-			propName = keyIdent.Value
+		if keyName, ok := literalPatternKey(prop.Key); ok {
+			propName = keyName
 			if objType != nil {
 				if pt, exists := c.resolveObjectMemberForDestructuring(objType, propName); exists {
 					propType = pt
@@ -7372,4 +7380,21 @@ func (c *Checker) reportImplicitAnyAmbientVars(declare bool, decls []*parser.Var
 		c.reportedImplicitAnyVars[d] = true
 		c.addErrorWithCode(d.Name, "TS7005", fmt.Sprintf("Variable '%s' implicitly has an 'any' type.", d.Name.Value))
 	}
+}
+
+// literalPatternKey is the property name a destructuring key names
+// statically: an identifier, a string literal, or a computed string
+// literal (`{ ["show"]: s }`).
+func literalPatternKey(key parser.Expression) (string, bool) {
+	switch k := key.(type) {
+	case *parser.Identifier:
+		return k.Value, true
+	case *parser.StringLiteral:
+		return k.Value, true
+	case *parser.ComputedPropertyName:
+		if lit, ok := k.Expr.(*parser.StringLiteral); ok {
+			return lit.Value, true
+		}
+	}
+	return "", false
 }

@@ -108,7 +108,10 @@ func (d *DateInitializer) InitTypes(ctx *TypeContext) error {
 		WithSimpleCallSignature([]types.Type{}, types.String).
 		WithProperty("now", types.NewSimpleFunction([]types.Type{}, types.Number)).
 		WithProperty("parse", types.NewSimpleFunction([]types.Type{types.String}, types.Number)).
-		WithVariadicProperty("UTC", []types.Type{types.Number, types.Number}, types.Number, &types.ArrayType{ElementType: types.Number}).
+		// UTC(year, monthIndex?, date?, hours?, minutes?, seconds?, ms?) (es2017.date).
+		WithProperty("UTC", types.NewOptionalFunction(
+			[]types.Type{types.Number, types.Number, types.Number, types.Number, types.Number, types.Number, types.Number},
+			types.Number, []bool{false, true, true, true, true, true, true})).
 		WithProperty("prototype", dateProtoType)
 
 	return ctx.DefineGlobal("Date", dateCtorType)

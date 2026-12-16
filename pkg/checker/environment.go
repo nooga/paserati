@@ -245,6 +245,16 @@ func (e *Environment) GetPrimitivePrototypeMethodType(primitiveName, methodName 
 				if methodType, found := prototypeType.Props()[methodName]; found {
 					return methodType
 				}
+				// Every apparent type ends in Object.prototype
+				// (`(1).hasOwnProperty("x")`), as tsc's lookup falls back
+				// to the global Object type.
+				if primitiveName != "object" {
+					if objectProto := current.primitivePrototypes["object"]; objectProto != nil {
+						if methodType, found := objectProto.Props()[methodName]; found {
+							return methodType
+						}
+					}
+				}
 			}
 			break
 		}
