@@ -843,6 +843,19 @@ type ScopeDescriptor struct {
 	// HasLexicalArguments: the function declares a let/const 'arguments'.
 	HasLexicalArguments bool
 
+	// ParameterNames are the calling function's parameter names, recorded
+	// when it has a direct eval in a parameter initializer: there the
+	// parameters live in an environment between the eval and the var
+	// environment its vars land in, so `var <parameter>` is a SyntaxError
+	// (EvalDeclarationInstantiation step 3).
+	ParameterNames []string
+
+	// ImmutableNames maps the immutable bindings visible at the eval (a named
+	// function expression's own name, a class's inner name) to whether an
+	// assignment to them throws even in sloppy code (true for class names;
+	// a sloppy assignment to a function expression's name is ignored).
+	ImmutableNames map[string]bool
+
 	// LexicalBindings contains names of let/const bindings in the caller's scope chain
 	// between the eval and the variable environment. Used to reject var declarations
 	// that would conflict with these lexical bindings (per 19.2.1.3 step 5.d).
