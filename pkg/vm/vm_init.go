@@ -2335,7 +2335,7 @@ func (vm *VM) ConstructWithNewTarget(constructor Value, args []Value, newTarget 
 		}
 
 		// Check if constructable
-		if fn.IsArrowFunction || (fn.IsAsync && !fn.IsGenerator) {
+		if !fn.hasConstruct() {
 			return Undefined, fmt.Errorf("function is not a constructor")
 		}
 

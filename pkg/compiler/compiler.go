@@ -1435,8 +1435,12 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 
 			// 1. Define the function name temporarily to allow self-recursion
 			// (strict eval code already bound it to its eval-local register)
+			// The body's references to its own name resolve to the global
+			// binding (not a captured copy of the closure register), so an
+			// assignment like `function f() { f = 2 }` updates the binding
+			// every other reader - including a module's export - sees.
 			if !c.isStrictEvalCode() {
-				c.currentSymbolTable.Define(name, nilRegister)
+				c.currentSymbolTable.DefineGlobal(name, c.GetOrAssignGlobalIndex(c.moduleGlobalKey(name)))
 			}
 
 			// 2. Compile the function literal (creates chunk & function object)
@@ -5315,6 +5319,16 @@ func (c *Compiler) compileExportDefaultDeclaration(node *parser.ExportDefaultDec
 		key := "default"
 		if c.moduleBindings != nil && c.moduleBindings.ModulePath != "" {
 			key = c.moduleBindings.ModulePath + "\x00default"
+		}
+		// A named function declaration's default export is that function's
+		// own binding (ExportEntry local name = fn), so a later `fn = x`
+		// inside the module is visible through the default export. Alias the
+		// binding's slot instead of snapshotting its value into a new one.
+		if fl, ok := node.Declaration.(*parser.FunctionLiteral); ok && fl.Name != nil && node.IsDeclaration {
+			if idx := c.lookupExportGlobalIndex(fl.Name.Value); idx >= 0 {
+				c.moduleBindings.DefineExport(fl.Name.Value, "default", vm.Undefined, nil, idx)
+				return resultReg, nil
+			}
 		}
 		globalIdx := c.GetOrAssignGlobalIndex(key)
 		c.moduleBindings.DefineExport("default", "default", vm.Undefined, nil, int(globalIdx))

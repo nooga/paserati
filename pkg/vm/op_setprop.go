@@ -232,6 +232,11 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 		po := AsPlainObject(*objVal)
 		// Module Namespace Exotic Object [[Set]] behavior (ECMAScript 10.4.6.9)
 		if po != nil && po.IsModuleNamespace() {
+			// [[Set]] always returns false; PutValue throws only in strict
+			// code (a sloppy script can reach a namespace via import()).
+			if !vm.IsInStrictMode() {
+				return true, InterpretOK, *valueToSet
+			}
 			vm.ThrowTypeError(fmt.Sprintf("Cannot assign to read only property '%s' of object '[object Module]'", propName))
 			return false, InterpretRuntimeError, Undefined
 		}
@@ -1156,8 +1161,11 @@ func (vm *VM) opSetPropSymbol(ip int, objVal *Value, symKey Value, valueToSet *V
 	if objVal.Type() == TypeObject {
 		po := objVal.AsPlainObject()
 		if po != nil && po.IsModuleNamespace() {
-			// [[Set]] always returns false for namespace objects
-			// Namespaces only exist in module context which is always strict, so throw TypeError
+			// [[Set]] always returns false for namespace objects; PutValue
+			// throws only in strict code (import() reaches sloppy scripts).
+			if !vm.IsInStrictMode() {
+				return true, InterpretOK, *valueToSet
+			}
 			vm.ThrowTypeError(fmt.Sprintf("Cannot assign to read only property '%s' of object '[object Module]'", symKey.ToString()))
 			return false, InterpretRuntimeError, Undefined
 		}

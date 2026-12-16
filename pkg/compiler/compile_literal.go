@@ -2107,6 +2107,9 @@ func (c *Compiler) compileFunctionLiteralWithOptions(node *parser.FunctionLitera
 	}
 	functionChunk.HasSimpleParameterList = hasSimpleParams
 	funcValue := vm.NewFunction(arity, length, len(freeSymbols), int(regSize), node.RestParameter != nil, funcName, functionChunk, node.IsGenerator, node.IsAsync, false, functionCompiler.hasLocalCaptures) // isArrowFunction = false for regular functions
+	// MethodDefinition functions (object/class methods, accessors) have no
+	// [[Construct]] and no own "prototype".
+	funcValue.AsFunction().IsMethod = isMethod
 	funcValue.AsFunction().SourceText = c.sourceTextOf(node)
 	funcValue.AsFunction().NumRegisterParams = registerParamCount                                                                                                                                          // paserati#467
 

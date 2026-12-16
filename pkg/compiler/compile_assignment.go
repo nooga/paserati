@@ -2678,6 +2678,12 @@ func (c *Compiler) compileObjectRestProperty(objReg Register, extractedProps []*
 				if err != nil {
 					return err
 				}
+			} else if prop.Key != nil {
+				// String/number literal key (`0: x`, `"a": y`): its value is
+				// the excluded property name (ToPropertyKey happens in the VM).
+				if _, err := c.compileNode(prop.Key, targetReg); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -2750,6 +2756,12 @@ func (c *Compiler) compileObjectRestDeclaration(objReg Register, extractedProps 
 				}
 				if debugAssignment {
 					fmt.Printf("// [ObjectRest] Compiled computed property into reg %d\n", targetReg)
+				}
+			} else if prop.Key != nil {
+				// String/number literal key (`0: x`, `"a": y`): its value is
+				// the excluded property name (ToPropertyKey happens in the VM).
+				if _, err := c.compileNode(prop.Key, targetReg); err != nil {
+					return err
 				}
 			}
 		}

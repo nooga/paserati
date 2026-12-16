@@ -410,6 +410,25 @@ func (c *ClosureObject) SetProto(v Value) {
 	c.Fn.Prototype = v
 }
 
+// hasConstruct reports whether the function has a [[Construct]] internal
+// method: class constructors and plain functions do; arrow functions,
+// methods and accessors, generators and async functions do not.
+func (f *FunctionObject) hasConstruct() bool {
+	if f.IsClassConstructor {
+		return true
+	}
+	return !f.IsArrowFunction && !f.IsMethod && !f.IsGenerator && !f.IsAsync
+}
+
+// notConstructorMessage is the TypeError text for `new f()` when f has no
+// [[Construct]].
+func (f *FunctionObject) notConstructorMessage(typeName string) string {
+	if f.IsGenerator && !f.IsAsync {
+		return "Generator functions cannot be used as constructors"
+	}
+	return typeName + " is not a constructor"
+}
+
 // hasIntrinsicPrototype reports whether the function owns a "prototype"
 // property: constructors and generators do; arrow functions, plain async
 // functions and methods do not.
