@@ -55,6 +55,7 @@ func (e *ErrorInitializer) InitTypes(ctx *TypeContext) error {
 
 func (e *ErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 	vmInstance := ctx.VM
+	installErrorStackAccessors(vmInstance)
 
 	// Create Error.prototype object
 	errorPrototype := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
@@ -180,11 +181,9 @@ func (e *ErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		// Capture stack trace at the time of Error creation, honoring
 		// Error.stackTraceLimit / Error.prepareStackTrace if set (#492).
-		stackValue, stackErr := vmInstance.CaptureStackValue(errorInstance)
-		if stackErr != nil {
-			return vm.Undefined, stackErr
+		if err := vmInstance.InstallErrorStack(errorInstance, nil); err != nil {
+			return vm.Undefined, err
 		}
-		errorInstancePtr.SetOwnNonEnumerable("stack", stackValue)
 
 		return errorInstance, nil
 	})
@@ -233,22 +232,9 @@ func (e *ErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 				}
 			}
 
-			stackValue, err := vmInstance.CaptureStackValueExcluding(target, excludeFn)
-			if err != nil {
-				return vm.Undefined, err
-			}
-
-			// Per real V8, "stack" is non-enumerable - including when
-			// captureStackTrace is the one creating it (e.g. on a plain object
-			// target that had no prior "stack" property at all). Go through
-			// SetOwnNonEnumerable for a PlainObject target so a fresh property
-			// gets the right attributes; fall back to the generic SetProperty
-			// (which preserves an existing property's own attributes, and is
-			// the best DictObject can do since it has no non-enumerable concept
-			// at all) for anything else.
-			if target.Type() == vm.TypeObject {
-				target.AsPlainObject().SetOwnNonEnumerable("stack", stackValue)
-			} else if err := vmInstance.SetProperty(target, "stack", stackValue); err != nil {
+			// Like V8: a non-enumerable, configurable "stack" accessor over
+			// the frames captured now, formatted on first read.
+			if err := vmInstance.InstallErrorStack(target, excludeFn); err != nil {
 				return vm.Undefined, err
 			}
 			return vm.Undefined, nil
@@ -256,7 +242,7 @@ func (e *ErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		// Add Error.stackTraceLimit and Error.prepareStackTrace (V8 Stack
 		// Trace API, #492): ordinary writable/configurable data properties
-		// that CaptureStackValue(Excluding) reads back on every capture, so
+		// that stack capture (InstallErrorStack) and the stack getter read back, so
 		// assigning to them from user code takes effect immediately - no
 		// special accessor machinery needed.
 		ctorPropsObj.Properties.SetOwnNonEnumerable("stackTraceLimit", vm.NumberValue(10))
@@ -376,11 +362,9 @@ func (e *AggregateErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 			}
 			inst.SetOwnNonEnumerable("message", vm.NewString(msgStr))
 		}
-		stackValue, stackErr := vmInstance.CaptureStackValue(vm.NewValueFromPlainObject(inst))
-		if stackErr != nil {
-			return vm.Undefined, stackErr
+		if err := vmInstance.InstallErrorStack(vm.NewValueFromPlainObject(inst), nil); err != nil {
+			return vm.Undefined, err
 		}
-		inst.SetOwnNonEnumerable("stack", stackValue)
 
 		// InstallErrorCause: options.cause, only when present.
 		if len(args) > 2 && args[2].IsObject() && args[2].Type() == vm.TypeObject {
@@ -482,11 +466,9 @@ func (e *SuppressedErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 		}
 		inst := vm.NewObject(instProto).AsPlainObject()
 		inst.SetInternal("[[ErrorData]]", vm.Undefined)
-		stackValue, stackErr := vmInstance.CaptureStackValue(vm.NewValueFromPlainObject(inst))
-		if stackErr != nil {
-			return vm.Undefined, stackErr
+		if err := vmInstance.InstallErrorStack(vm.NewValueFromPlainObject(inst), nil); err != nil {
+			return vm.Undefined, err
 		}
-		inst.SetOwnNonEnumerable("stack", stackValue)
 
 		// Per spec: message is installed before error/suppressed, and only
 		// when not undefined. Uses ToPrimitive("string") (via ToString) so a
@@ -569,11 +551,9 @@ func initErrorSubclass(ctx *RuntimeContext, name string) error {
 		if hasMessage {
 			inst.SetOwnNonEnumerable("message", vm.NewString(message))
 		}
-		stackValue, stackErr := vmInstance.CaptureStackValue(vm.NewValueFromPlainObject(inst))
-		if stackErr != nil {
-			return vm.Undefined, stackErr
+		if err := vmInstance.InstallErrorStack(vm.NewValueFromPlainObject(inst), nil); err != nil {
+			return vm.Undefined, err
 		}
-		inst.SetOwnNonEnumerable("stack", stackValue)
 
 		// Per ECMAScript 20.5.8.1 InstallErrorCause:
 		// If options is an Object and HasProperty(options, "cause") is true,
@@ -639,4 +619,90 @@ func isErrorValue(vmInstance *vm.VM, val vm.Value) bool {
 	}
 	// A DictObject (module namespace, enum) never has [[ErrorData]].
 	return false
+}
+
+// installErrorStackAccessors creates the getter/setter pair shared by every
+// error's "stack" accessor (see pkg/vm/error_stack.go). Like V8's, both are
+// anonymous; the getter takes no arguments and the setter one.
+func installErrorStackAccessors(vmInstance *vm.VM) {
+	getter := vm.NewNativeFunction(0, false, "", func(args []vm.Value) (vm.Value, error) {
+		holder, st := vmInstance.ErrorStackHolder(vmInstance.GetThis())
+		if st == nil {
+			return vm.Undefined, nil
+		}
+		if v, ok := st.Value(); ok {
+			return v, nil
+		}
+		frames := st.Frames()
+		var stack vm.Value
+		if prepare, ok := vmInstance.ErrorCtorProp("prepareStackTrace"); ok && prepare.IsCallable() {
+			v, err := vmInstance.Call(prepare, vm.Undefined, []vm.Value{holder, vmInstance.BuildCallSites(frames)})
+			if err != nil {
+				return vm.Undefined, err
+			}
+			stack = v
+		} else {
+			header, err := errorStackHeader(vmInstance, holder)
+			if err != nil {
+				if err == ErrVMUnwinding {
+					return vm.Undefined, nil
+				}
+				return vm.Undefined, err
+			}
+			if lines := vmInstance.FormatStackFrames(frames); lines != "" {
+				header += "\n" + lines
+			}
+			stack = vm.NewString(header)
+		}
+		// A read that threw above cached nothing; this one sticks.
+		st.SetValue(stack)
+		return stack, nil
+	})
+	setter := vm.NewNativeFunction(1, false, "", func(args []vm.Value) (vm.Value, error) {
+		if _, st := vmInstance.ErrorStackHolder(vmInstance.GetThis()); st != nil {
+			v := vm.Undefined
+			if len(args) > 0 {
+				v = args[0]
+			}
+			st.SetValue(v)
+		}
+		return vm.Undefined, nil
+	})
+	vmInstance.ErrorStackGetter = getter
+	vmInstance.ErrorStackSetter = setter
+}
+
+// errorStackHeader is the first line of a stack, as V8 builds it on first
+// read: ToString of the error's name ("Error" when undefined) and message
+// ("" when undefined), joined by ": " unless either is empty. Getters and
+// toString run, and a throw propagates.
+func errorStackHeader(vmInstance *vm.VM, errObj vm.Value) (string, error) {
+	part := func(key, dflt string) (string, error) {
+		v, err := vmInstance.GetProperty(errObj, key)
+		if err != nil {
+			return "", err
+		}
+		if vmInstance.IsUnwinding() {
+			return "", ErrVMUnwinding
+		}
+		if v.Type() == vm.TypeUndefined {
+			return dflt, nil
+		}
+		return getStringValueWithVM(vmInstance, v)
+	}
+	name, err := part("name", "Error")
+	if err != nil {
+		return "", err
+	}
+	msg, err := part("message", "")
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case name == "":
+		return msg, nil
+	case msg == "":
+		return name, nil
+	}
+	return name + ": " + msg, nil
 }

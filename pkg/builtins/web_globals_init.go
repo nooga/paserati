@@ -318,8 +318,14 @@ func (c *cloner) cloneError(v vm.Value, key vm.Value) (vm.Value, error) {
 	}
 	c.memo[key] = out
 	dst := out.AsPlainObject()
-	if stack, ok := v.AsPlainObject().GetOwn("stack"); ok && stack.IsString() {
-		dst.SetOwnNonEnumerable("stack", stack)
+	// The source's stack, formatted now if it was never read (its getter
+	// runs), replaces the clone's own through the clone's stack setter.
+	if stack, err := c.vm.GetProperty(v, "stack"); err != nil {
+		return vm.Undefined, err
+	} else if stack.IsString() {
+		if err := c.vm.SetProperty(out, "stack", stack); err != nil {
+			return vm.Undefined, err
+		}
 	}
 	if cause, ok := v.AsPlainObject().GetOwn("cause"); ok {
 		cc, err := c.clone(cause)

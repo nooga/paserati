@@ -52,39 +52,11 @@ func (vm *VM) stackTraceLimit() int {
 	return int(f)
 }
 
-// CaptureStackValue is CaptureStackValueExcluding with no excluded target.
-func (vm *VM) CaptureStackValue(errorObject Value) (Value, error) {
-	return vm.CaptureStackValueExcluding(errorObject, nil)
-}
-
-// CaptureStackValueExcluding computes the value to assign to an Error
-// object's "stack" property, mirroring V8's Stack Trace API:
-//
-//   - The number of frames considered is capped by Error.stackTraceLimit
-//     (default 10).
-//   - If Error.prepareStackTrace has been set to a callable, it is invoked
-//     as prepareStackTrace(errorObject, structuredStackTrace) - where
-//     structuredStackTrace is an array of CallSite objects - and whatever it
-//     returns becomes the stack value verbatim; V8 doesn't require the
-//     result to be a string, and callers routinely return the raw array.
-//   - Otherwise, the frames are formatted into the usual multi-line string.
-//
-// `target`, if non-nil, excludes its own frame and everything more recent
-// than it - see getStackFramesExcluding, which this delegates to.
-func (vm *VM) CaptureStackValueExcluding(errorObject Value, target *FunctionObject) (Value, error) {
-	frames := vm.getStackFramesExcludingLimited(target, vm.stackTraceLimit())
-
-	if prepare, ok := vm.errorCtorProp("prepareStackTrace"); ok && prepare.IsCallable() {
-		return vm.Call(prepare, Undefined, []Value{errorObject, vm.buildCallSites(frames)})
-	}
-
-	return NewString(vm.stackWithHeader(errorObject, vm.formatStackFrames(frames))), nil
-}
-
 // stackWithHeader prefixes formatted frames with the line V8 puts first in
-// error.stack: the error's "Name: message", read with [[Get]] when the stack
-// is captured ("Error" when name is undefined, just the name when the message
-// is empty).
+// error.stack: the error's "Name: message" ("Error" when name is undefined,
+// just the name when the message is empty). Only InstallErrorStack's eager
+// fallback uses it; the usual lazy accessor builds the header on first read
+// (pkg/builtins errorStackHeader).
 func (vm *VM) stackWithHeader(errorObject Value, frames string) string {
 	header := vm.errorStackHeader(errorObject)
 	if frames == "" {

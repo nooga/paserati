@@ -82,10 +82,8 @@ func (vm *VM) ProcessUnhandledRejections() bool {
 func (vm *VM) FormatUnhandledRejection(reason Value) string {
 	msg := "Uncaught (in promise): " + vm.formatExceptionDisplay(reason)
 	if reason.Type() == TypeObject {
-		if stackVal, ok := reason.AsPlainObject().GetOwn("stack"); ok {
-			if stack := StackFramesOnly(stackVal.ToString()); stack != "" {
-				msg += "\n" + stack
-			}
+		if stack := vm.errorStackFramesForDisplay(reason.AsPlainObject()); stack != "" {
+			msg += "\n" + stack
 		}
 	}
 	return msg
