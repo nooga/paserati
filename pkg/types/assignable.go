@@ -638,6 +638,9 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 						return true
 					}
 				}
+				if combined := intersectionConstraint(si); combined != nil {
+					return r.isAssignable(combined, target)
+				}
 			}
 			return false
 		}
@@ -698,6 +701,13 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 			}
 		}
 		r.weakExempt = exempt
+		// T & U relates through the intersection of its members'
+		// constraints (tsc's getConstraintOfType for an intersection):
+		// T extends string | number, U extends string | undefined make a
+		// string.
+		if combined := intersectionConstraint(sourceIntersection); combined != nil && r.isAssignable(combined, target) {
+			return true
+		}
 		// Otherwise the members' combined structure may satisfy an object
 		// target ({a} & {b} is assignable to {a; b}).
 		if tgtObj, ok := target.(*ObjectType); ok {
@@ -2460,4 +2470,52 @@ func (r *Relation) relateAliasRefs(source, target *GenericTypeAliasForwardRefere
 		return false
 	}
 	return r.isAssignable(rs, rt)
+}
+
+// intersectionConstraint is the intersection of an intersection's members
+// with each type parameter replaced by its constraint and each `keyof X` by
+// string | number | symbol, or nil when no member is generic that way.
+func intersectionConstraint(it *IntersectionType) Type {
+	parts := make([]Type, 0, len(it.Types))
+	generic := false
+	for _, m := range it.Types {
+		switch mt := m.(type) {
+		case *TypeParameterType:
+			if mt.Parameter == nil || mt.Parameter.Constraint == nil || mt.Parameter == PolymorphicThis {
+				return nil
+			}
+			c := mt.Parameter.Constraint
+			// Follow a chain of type parameters (U extends T extends X).
+			for depth := 0; depth < 8; depth++ {
+				ctp, ok := c.(*TypeParameterType)
+				if !ok || ctp.Parameter == nil || ctp.Parameter.Constraint == nil {
+					break
+				}
+				c = ctp.Parameter.Constraint
+			}
+			if _, isKeyof := c.(*KeyofType); isKeyof {
+				c = NewUnionType(String, Number, Symbol)
+			}
+			if _, isTP := c.(*TypeParameterType); isTP || c == Unknown || c == Any {
+				return nil
+			}
+			parts = append(parts, c)
+			generic = true
+		case *KeyofType:
+			parts = append(parts, NewUnionType(String, Number, Symbol))
+			generic = true
+		default:
+			parts = append(parts, m)
+		}
+	}
+	if !generic {
+		return nil
+	}
+	combined := NewIntersectionType(parts...)
+	if _, still := combined.(*IntersectionType); still {
+		// Only a reduced constraint (a union or primitive) says more than
+		// its members did.
+		return nil
+	}
+	return combined
 }

@@ -2884,8 +2884,8 @@ func (c *Checker) computeKeyofType(operandType types.Type) types.Type {
 	default:
 		// Handle special cases
 		if operandType == types.Any {
-			// keyof any should be string | number | symbol (simplified to string for now)
-			return types.String
+			// keyof any is every property key.
+			return types.NewUnionType(types.String, types.Number, types.Symbol)
 		}
 		switch operandType.(type) {
 		case *types.TypeParameterType, *types.ForwardReferenceType,
@@ -3604,6 +3604,7 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 
 	// Handle keyof constraint: [P in keyof SomeType]
 	var iterationKeys []types.Type
+	var primitiveKeys []types.Type
 	var sourceObjectType *types.ObjectType // Track source object for inheriting optionality
 	if keyofType, ok := constraintType.(*types.KeyofType); ok {
 		// Get the keys from the keyof operand
@@ -3627,8 +3628,14 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 			return types.Any
 		}
 	} else if unionType, ok := constraintType.(*types.UnionType); ok {
-		// Handle direct union constraint: [P in "name" | "age"]
+		// Handle direct union constraint: [P in "name" | "age"]; string,
+		// number and symbol members (`keyof any`) give index signatures.
 		iterationKeys = unionType.Types
+		for _, m := range unionType.Types {
+			if m == types.String || m == types.Number || m == types.Symbol {
+				primitiveKeys = append(primitiveKeys, m)
+			}
+		}
 	} else if literalType, ok := constraintType.(*types.LiteralType); ok {
 		// Handle single literal constraint: [P in "name"]
 		iterationKeys = []types.Type{literalType}
@@ -3820,8 +3827,28 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 		OptionalProperties: optionalProperties,
 		ReadOnlyProperties: readOnlyProperties,
 		CallSignatures:     []*types.Signature{}, // Mapped types don't create call signatures
-		IndexSignatures:    c.mappedIndexSignatures(mappedType, sourceObjectType),
+		IndexSignatures:    append(c.mappedIndexSignatures(mappedType, sourceObjectType), c.primitiveKeyIndexSignatures(mappedType, primitiveKeys)...),
 	}
+}
+
+// primitiveKeyIndexSignatures are the index signatures a mapped type over
+// string, number or symbol keys produces: `{ [P in keyof any]: T }` is
+// `{ [x: string]: T; [x: number]: T; [x: symbol]: T }`, as in tsc.
+func (c *Checker) primitiveKeyIndexSignatures(mappedType *types.MappedType, keys []types.Type) []*types.IndexSignature {
+	var sigs []*types.IndexSignature
+	for _, k := range keys {
+		var valueType types.Type = types.Any
+		if mappedType.ValueType != nil {
+			if v := c.substituteTypeParameterInType(mappedType.ValueType, mappedType.TypeParameter, k); v != nil {
+				valueType = v
+				if iat, ok := v.(*types.IndexedAccessType); ok && iat.ObjectType == types.Any {
+					valueType = types.Any
+				}
+			}
+		}
+		sigs = append(sigs, &types.IndexSignature{KeyType: k, ValueType: valueType})
+	}
+	return sigs
 }
 
 // unionModifiersObject is the modifiers of a union's properties, for a

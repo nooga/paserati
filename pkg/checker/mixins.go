@@ -206,3 +206,48 @@ func intersectionInstanceParts(ctor *types.ObjectType) []types.Type {
 	}
 	return parts
 }
+
+// discriminatedInferenceTarget narrows a union of object types to the
+// members whose discriminant (a property every member has with a literal
+// type) matches the object argument's literal value for it. It returns nil
+// when the argument discriminates nothing or matches every member.
+func discriminatedInferenceTarget(target *types.UnionType, arg types.Type) types.Type {
+	argObj, ok := arg.(*types.ObjectType)
+	if !ok || len(target.Types) < 2 {
+		return nil
+	}
+	members := make([]*types.ObjectType, len(target.Types))
+	for i, m := range target.Types {
+		obj, ok := types.GetEffectiveType(m).(*types.ObjectType)
+		if !ok {
+			return nil
+		}
+		members[i] = obj
+	}
+	for _, name := range argObj.PropertyNames() {
+		argLit, ok := argObj.Props()[name].(*types.LiteralType)
+		if !ok {
+			continue
+		}
+		var kept []types.Type
+		discriminant := true
+		for i, m := range members {
+			lit, ok := m.Props()[name].(*types.LiteralType)
+			if !ok {
+				discriminant = false
+				break
+			}
+			if lit.Equals(argLit) {
+				kept = append(kept, target.Types[i])
+			}
+		}
+		if !discriminant || len(kept) == 0 || len(kept) == len(target.Types) {
+			continue
+		}
+		if len(kept) == 1 {
+			return kept[0]
+		}
+		return types.NewUnionType(kept...)
+	}
+	return nil
+}
