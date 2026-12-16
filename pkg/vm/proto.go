@@ -412,3 +412,45 @@ func (vm *VM) PlainObjectHasProperty(po *PlainObject, name string) bool {
 		return ok
 	}
 }
+
+// plainChainProxy follows po's [[Prototype]] links through plain objects and
+// returns the first Proxy it meets, or Undefined when the chain ends (or
+// leaves plain objects) without one.
+func plainChainProxy(po *PlainObject) Value {
+	cur := po.GetPrototype()
+	for i := 0; i < 10000; i++ {
+		switch cur.Type() {
+		case TypeObject:
+			cur = cur.AsPlainObject().GetPrototype()
+		case TypeProxy:
+			return cur
+		default:
+			return Undefined
+		}
+	}
+	return Undefined
+}
+
+// plainChainProxyFor is plainChainProxy for one key: it returns the Proxy only
+// when no plain object before it (po included) has key as an own property.
+func plainChainProxyFor(po *PlainObject, key PropertyKey) Value {
+	cur := po
+	for i := 0; i < 10000; i++ {
+		if cur.HasOwnByKey(key) {
+			return Undefined
+		}
+		pv := cur.GetPrototype()
+		switch pv.Type() {
+		case TypeObject:
+			cur = pv.AsPlainObject()
+		case TypeProxy:
+			return pv
+		default:
+			return Undefined
+		}
+	}
+	return Undefined
+}
+
+// PlainChainProxyFor exports plainChainProxyFor for the builtins.
+func PlainChainProxyFor(po *PlainObject, key PropertyKey) Value { return plainChainProxyFor(po, key) }

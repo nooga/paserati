@@ -2001,3 +2001,14 @@ func NewDictObject(proto Value) Value {
 	dictObj := &DictObject{prototype: prototype, properties: make(map[string]Value), extensible: true}
 	return Value{typ: TypeDictObject, obj: unsafe.Pointer(dictObj)}
 }
+
+// HasAccessorProperty reports whether o has any own accessor property, so
+// a caller can tell when enumerating o's properties can run user code.
+func (o *PlainObject) HasAccessorProperty() bool {
+	for _, f := range o.shape.fields {
+		if f.isAccessor {
+			return true
+		}
+	}
+	return false
+}

@@ -3526,6 +3526,22 @@ startExecution:
 				continue
 			}
 
+			// HasProperty on an ordinary object delegates to its parent's
+			// [[HasProperty]]; once the plain chain reaches a Proxy without
+			// finding the key, the proxy (and its has trap) decides.
+			if objType == TypeObject {
+				var inKey PropertyKey
+				if propVal.Type() == TypeSymbol {
+					inKey = NewSymbolKey(propVal)
+				} else {
+					inKey = keyFromString(propVal.ToString())
+				}
+				if pv := plainChainProxyFor(objVal.AsPlainObject(), inKey); pv.Type() == TypeProxy {
+					objVal = pv
+					objType = TypeProxy
+				}
+			}
+
 			// Check if property exists in object or its prototype chain
 			var hasProperty bool
 			if objType == TypeArguments {
