@@ -335,6 +335,12 @@ func (p *Parser) jsdocNamesResolvable(s string, locals map[string]bool) bool {
 		if strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "?:") {
 			continue
 		}
+		// a method signature's name: `{ m(n: number): void }`
+		if strings.HasPrefix(rest, "(") || strings.HasPrefix(rest, "?(") || strings.HasPrefix(rest, "<") {
+			if before := strings.TrimRight(s[:loc[0]], " \t\n"); strings.HasSuffix(before, "{") || strings.HasSuffix(before, ";") || strings.HasSuffix(before, ",") {
+				continue
+			}
+		}
 		return false
 	}
 	return true
@@ -516,6 +522,10 @@ func leadingTypeParams(s string) map[string]bool {
 // tags win, handled before. A tag naming a type alias is not resolved here.
 // FIXME: `@type {Alias}` on a function declaration needs the checker.
 func (p *Parser) applyJSDocTypeSignature(rng [2]int, fl *FunctionLiteral) {
+	p.applyJSDocTypeSignatureTo(rng, &fl.TypeParameters, &fl.Parameters, &fl.RestParameter, &fl.ReturnTypeAnnotation)
+}
+
+func (p *Parser) applyJSDocTypeSignatureTo(rng [2]int, tps *[]*TypeParameter, params *[]*Parameter, restp **RestParameter, ret *Expression) {
 	for _, t := range p.docTags(rng) {
 		if t.name != "type" || t.typOff < 0 {
 			continue
@@ -529,16 +539,16 @@ func (p *Parser) applyJSDocTypeSignature(rng [2]int, fl *FunctionLiteral) {
 		if !ok || ft == nil {
 			return
 		}
-		if len(fl.TypeParameters) == 0 {
-			fl.TypeParameters = ft.TypeParameters
+		if len((*tps)) == 0 {
+			*tps = ft.TypeParameters
 		}
-		hasThis := len(fl.Parameters) > 0 && fl.Parameters[0].IsThis
+		hasThis := len((*params)) > 0 && (*params)[0].IsThis
 		if ft.ThisType != nil && !hasThis {
 			thisTok := &lexer.Token{Type: lexer.THIS, Literal: "this"}
-			fl.Parameters = append([]*Parameter{{Token: thisTok, IsThis: true, TypeAnnotation: ft.ThisType}}, fl.Parameters...)
+			*params = append([]*Parameter{{Token: thisTok, IsThis: true, TypeAnnotation: ft.ThisType}}, (*params)...)
 		}
 		i := 0
-		for _, prm := range fl.Parameters {
+		for _, prm := range *params {
 			if prm.IsThis {
 				continue
 			}
@@ -550,11 +560,11 @@ func (p *Parser) applyJSDocTypeSignature(rng [2]int, fl *FunctionLiteral) {
 			}
 			i++
 		}
-		if fl.RestParameter != nil && fl.RestParameter.TypeAnnotation == nil && ft.RestParameter != nil && i >= len(ft.Parameters) {
-			fl.RestParameter.TypeAnnotation = ft.RestParameter
+		if (*restp) != nil && (*restp).TypeAnnotation == nil && ft.RestParameter != nil && i >= len(ft.Parameters) {
+			(*restp).TypeAnnotation = ft.RestParameter
 		}
-		if fl.ReturnTypeAnnotation == nil {
-			fl.ReturnTypeAnnotation = ft.ReturnType
+		if (*ret) == nil {
+			*ret = ft.ReturnType
 		}
 		return
 	}
@@ -609,6 +619,23 @@ func (p *Parser) applyJSDocToStatement(stmt Statement, rng [2]int) {
 						p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &fn.TypeParameters)
 						p.checkJSDocParamTags(rng, fn)
 					}
+				}
+			}
+		}
+	case *ReturnStatement:
+		// `/** @param {number} a */ return (a) => a`: the tags describe the
+		// returned function
+		if n != nil {
+			switch fn := n.ReturnValue.(type) {
+			case *FunctionLiteral:
+				if fn != nil {
+					p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &fn.TypeParameters)
+					p.applyJSDocTypeSignature(rng, fn)
+				}
+			case *ArrowFunctionLiteral:
+				if fn != nil {
+					p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &fn.TypeParameters)
+					p.applyJSDocTypeSignatureTo(rng, &fn.TypeParameters, &fn.Parameters, &fn.RestParameter, &fn.ReturnTypeAnnotation)
 				}
 			}
 		}
@@ -765,4 +792,46 @@ func jsdocNestedObjectType(tags []jsdocRawTag, name, typ string) string {
 		return ""
 	}
 	return "{ " + strings.Join(props, "; ") + " }" + suffix
+}
+
+// applyJSDocToParams types the parameters of a JS function written with an
+// inline doc comment, `function f(/** @type {string} */ s) {}`.
+func (p *Parser) applyJSDocToParams(params []*Parameter, rest *RestParameter) {
+	apply := func(tok *lexer.Token, set func(Expression)) {
+		if tok == nil || tok.Line == 0 {
+			return
+		}
+		ds, de, ok := p.l.DocRangeBefore(tok.StartPos)
+		if !ok {
+			return
+		}
+		for _, t := range p.docTags([2]int{ds, de}) {
+			if t.name != "type" || t.typOff < 0 {
+				continue
+			}
+			src, _, _ := jsdocTypeToTS(t.typ)
+			ty := p.parseJSDocTypeIn(src, docPad(p.l.Input(), t.typOff), nil)
+			if ty == nil && strings.TrimSpace(src) != "" {
+				ty = anyTypeExpr()
+			}
+			if ty != nil {
+				set(ty)
+			}
+			return
+		}
+	}
+	for _, prm := range params {
+		if prm == nil || prm.TypeAnnotation != nil || prm.IsThis || prm.Name == nil {
+			continue
+		}
+		prm := prm
+		apply(prm.Name.Token, func(t Expression) { prm.TypeAnnotation = t })
+	}
+	if rest != nil && rest.TypeAnnotation == nil && rest.Token != nil {
+		apply(rest.Token, func(t Expression) {
+			if _, isArr := t.(*ArrayTypeExpression); isArr {
+				rest.TypeAnnotation = t
+			}
+		})
+	}
 }
