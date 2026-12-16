@@ -2090,6 +2090,13 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 	}
 
 	switch typ := t.(type) {
+	case *types.TypePredicateType:
+		// `x is S` instantiates its tested type, as tsc's
+		// instantiateTypePredicate does.
+		if inner := c.substituteTypesWithVisited(typ.Type, substitution, visited); inner != typ.Type {
+			return &types.TypePredicateType{ParameterName: typ.ParameterName, Type: inner, Asserts: typ.Asserts}
+		}
+		return typ
 	case *types.InferType:
 		if replacement, exists := substitution[inferKey(typ.TypeParameter)]; exists {
 			return replacement
@@ -5981,6 +5988,8 @@ func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visit
 			}
 		}
 		return false
+	case *types.TypePredicateType:
+		return mayMentionTypeParamNamesAt(tt.Type, names, visited, shadowed, depth+1)
 	}
 	// substituteTypesWithVisited returns every other kind as it is (a
 	// generic's declaration, typeof, an enum, a plain forward reference).
