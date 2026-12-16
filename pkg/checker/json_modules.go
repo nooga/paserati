@@ -3,6 +3,10 @@ package checker
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+
+	"github.com/nooga/paserati/pkg/nodemodules"
+	"github.com/nooga/paserati/pkg/parser"
 
 	"github.com/nooga/paserati/pkg/types"
 )
@@ -81,6 +85,13 @@ func jsonValueType(dec *json.Decoder) (types.Type, bool) {
 // a default import, the document's property for a named one, and for a
 // namespace import the document's properties with the document as default.
 func jsonImportType(content, sourceName string, namespace bool) types.Type {
+	return jsonImportTypeFor(content, sourceName, namespace, false)
+}
+
+// jsonImportTypeFor is jsonImportType; esm marks an importing file of
+// ECMAScript format under node16 rules, whose namespace import of a JSON
+// module has the document as its default only.
+func jsonImportTypeFor(content, sourceName string, namespace, esm bool) types.Type {
 	doc := jsonModuleType(content)
 	if doc == nil {
 		return nil
@@ -89,7 +100,7 @@ func jsonImportType(content, sourceName string, namespace bool) types.Type {
 	switch {
 	case namespace:
 		ns := types.NewObjectType()
-		if obj != nil {
+		if obj != nil && !esm {
 			for _, name := range obj.PropertyNames() {
 				ns.SetProperty(name, obj.Props()[name])
 			}
@@ -102,4 +113,45 @@ func jsonImportType(content, sourceName string, namespace bool) types.Type {
 		return obj.Props()[sourceName]
 	}
 	return nil
+}
+
+// checkJSONImport applies node16's rules for an ECMAScript-format file
+// importing a JSON module: the import needs a type: "json" attribute
+// (TS1543, from node18 on) and may not be a named import (TS1544).
+func (c *Checker) checkJSONImport(node *parser.ImportDeclaration, spec string) {
+	if !c.nodeModuleResolution || c.moduleLoader == nil || node.Source == nil {
+		return
+	}
+	from := c.currentFilePath()
+	if from == "" || !nodemodules.IsESMFile(from) {
+		return
+	}
+	rec := c.moduleLoader.GetModule(spec, from)
+	if rec == nil || !rec.IsJSON {
+		return
+	}
+	kind := c.effectiveModuleKind()
+	if !node.IsTypeOnly && kind != "node16" && node.Attributes["type"] != "json" {
+		c.addErrorWithCode(node.Source, "TS1543", fmt.Sprintf("Importing a JSON file into an ECMAScript module requires a 'type: \"json\"' import attribute when 'module' is set to '%s'.", tscModuleName(kind)))
+	}
+	for _, s := range node.Specifiers {
+		if named, ok := s.(*parser.ImportNamedSpecifier); ok && named.Imported != nil && named.Imported.Value != "default" {
+			c.addErrorWithCode(named.Imported, "TS1544", fmt.Sprintf("Named imports from a JSON file into an ECMAScript module are not allowed when 'module' is set to '%s'.", tscModuleName(kind)))
+		}
+	}
+}
+
+// tscModuleName is how tsc spells a --module value in messages.
+func tscModuleName(kind string) string {
+	switch kind {
+	case "node16":
+		return "Node16"
+	case "node18":
+		return "Node18"
+	case "node20":
+		return "Node20"
+	case "nodenext":
+		return "NodeNext"
+	}
+	return kind
 }

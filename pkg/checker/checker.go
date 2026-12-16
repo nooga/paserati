@@ -12,7 +12,8 @@ import (
 	"github.com/nooga/paserati/pkg/builtins"
 	"github.com/nooga/paserati/pkg/errors"  // Added import
 	"github.com/nooga/paserati/pkg/modules" // Added for real ModuleLoader integration
-	"github.com/nooga/paserati/pkg/source"  // Added import for source context
+	"github.com/nooga/paserati/pkg/nodemodules"
+	"github.com/nooga/paserati/pkg/source" // Added import for source context
 
 	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
@@ -6439,6 +6440,10 @@ func (c *Checker) checkImportDeclaration(node *parser.ImportDeclaration) {
 		return
 	}
 	c.reportUnresolvedModule(node.Source)
+	c.checkJSONImport(node, sourceModulePath)
+	if c.moduleEnv != nil {
+		c.moduleEnv.ESMFormat = c.nodeModuleResolution && nodemodules.IsESMFile(c.currentFilePath())
+	}
 	// A type-only import may pick its resolution mode (`import type { T }
 	// from "pkg" with { "resolution-mode": "require" }`).
 	sourceModulePath = withResolutionMode(sourceModulePath, node.IsTypeOnly, node.Attributes)
