@@ -2709,6 +2709,9 @@ type ImportTypeExpression struct {
 	Token     *lexer.Token // The 'import' token
 	Specifier string
 	Source    *StringLiteral // The specifier literal, for diagnostics
+	// ResolutionMode is the "resolution-mode" import attribute ("import" or
+	// "require"), or "".
+	ResolutionMode string
 }
 
 func (ite *ImportTypeExpression) expressionNode()      {}
