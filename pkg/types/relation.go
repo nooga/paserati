@@ -60,6 +60,13 @@ type Relation struct {
 	// checker supplies it.
 	ResolveTypeof func(*TypeofType) Type
 
+	// ResolveAliasRef instantiates a reference to a generic type alias
+	// (Foo<T> in its own body), or returns nil. The checker supplies it.
+	ResolveAliasRef func(*GenericTypeAliasForwardReference) Type
+	// expandingAliases counts, per alias name, the references being
+	// expanded to relate two different recursive aliases.
+	expandingAliases map[string]int
+
 	// maybe holds, like tsc's maybeKeys, the (source, target) pairs
 	// isAssignable is relating or has related within the current top-level
 	// query, with their index in maybeStack. A pair in it relates by

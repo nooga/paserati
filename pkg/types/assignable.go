@@ -251,7 +251,23 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	// This is a simple approach for now - in a full implementation, we'd resolve them properly
 	if sourceRef, ok := source.(*TypeAliasForwardReference); ok {
 		if targetRef, ok := target.(*TypeAliasForwardReference); ok {
-			return sourceRef.AliasName == targetRef.AliasName
+			if sourceRef.AliasName == targetRef.AliasName {
+				return true
+			}
+			// Two recursive aliases (`type A = [string, A]`, `type B =
+			// [string, B]`) relate structurally; the pair is assumed
+			// related while their bodies are compared.
+			if sourceRef.Resolve != nil && targetRef.Resolve != nil {
+				rs, rt := sourceRef.Resolve(), targetRef.Resolve()
+				if rs != nil && rt != nil && rs != source && rt != target {
+					if _, isRef := rs.(*TypeAliasForwardReference); !isRef {
+						if _, isRef := rt.(*TypeAliasForwardReference); !isRef {
+							return r.isAssignable(rs, rt)
+						}
+					}
+				}
+			}
+			return false
 		}
 		// For now, we'll be permissive with forward references in one direction
 		// In a full implementation, we'd resolve the forward reference first
@@ -273,7 +289,10 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	// Handle generic forward references
 	if sourceGenRef, ok := source.(*GenericTypeAliasForwardReference); ok {
 		if targetGenRef, ok := target.(*GenericTypeAliasForwardReference); ok {
-			return sourceGenRef.AliasName == targetGenRef.AliasName
+			if sourceGenRef.AliasName == targetGenRef.AliasName {
+				return true
+			}
+			return r.relateAliasRefs(sourceGenRef, targetGenRef)
 		}
 		// For now, be permissive with generic forward references
 		return true
@@ -2399,4 +2418,39 @@ func allWeakMembers(t *IntersectionType) bool {
 		}
 	}
 	return true
+}
+
+// relateAliasRefs relates references to two different generic aliases
+// (`Foo<T> = T | { x: Foo<T> }`, `Bar<U> = U | { x: Bar<U> }`) through their
+// instantiations. Each expansion makes fresh copies, so past a few nested
+// expansions of one alias the rest is assumed related, as tsc's
+// isDeeplyNestedType does.
+func (r *Relation) relateAliasRefs(source, target *GenericTypeAliasForwardReference) bool {
+	if r.ResolveAliasRef == nil {
+		return false
+	}
+	if r.expandingAliases[source.AliasName] >= maxRelatedNesting || r.expandingAliases[target.AliasName] >= maxRelatedNesting {
+		r.cutOff = true
+		return true
+	}
+	if r.expandingAliases == nil {
+		r.expandingAliases = make(map[string]int)
+	}
+	r.expandingAliases[source.AliasName]++
+	r.expandingAliases[target.AliasName]++
+	defer func() {
+		r.expandingAliases[source.AliasName]--
+		r.expandingAliases[target.AliasName]--
+	}()
+	rs, rt := r.ResolveAliasRef(source), r.ResolveAliasRef(target)
+	if rs == nil || rt == nil {
+		return false
+	}
+	if _, isRef := rs.(*GenericTypeAliasForwardReference); isRef {
+		return false
+	}
+	if _, isRef := rt.(*GenericTypeAliasForwardReference); isRef {
+		return false
+	}
+	return r.isAssignable(rs, rt)
 }

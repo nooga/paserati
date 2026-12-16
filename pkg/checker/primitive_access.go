@@ -36,6 +36,13 @@ func (c *Checker) primitivePropertyType(t types.Type, propertyName string, node 
 			return methodType
 		}
 	}
+	// Every object type has Object.prototype's members (tsc's
+	// globalObjectType fallback), the non-primitive `object` too.
+	if t == types.NonPrimitive {
+		if methodType := c.env.GetPrimitivePrototypeMethodType("object", propertyName); methodType != nil {
+			return methodType
+		}
+	}
 	switch t.(type) {
 	case *types.Primitive, *types.LiteralType:
 		c.addErrorWithCode(node.Property, errors.TS2339, "Property '"+propertyName+"' does not exist on type '"+t.String()+"'.")
