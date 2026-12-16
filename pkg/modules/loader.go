@@ -218,8 +218,16 @@ func (ml *moduleLoader) loadModuleSequential(specifier string, fromPath string) 
 
 	// Check if this is a JSON module based on file extension
 	if strings.HasSuffix(specifier, ".json") {
-		debugPrintf("// [ModuleLoader] Detected .json extension, routing to loadJSONModule: %s\n", specifier)
-		return ml.loadJSONModule(specifier, fromPath)
+		// A declaration file for the JSON file ("data.d.json.ts", which a
+		// type resolver prefers) is loaded as a module instead.
+		res, err := ml.resolveModule(specifier, fromPath)
+		if res != nil && res.Source != nil {
+			_ = res.Source.Close()
+		}
+		if err != nil || strings.HasSuffix(res.ResolvedPath, ".json") {
+			debugPrintf("// [ModuleLoader] Detected .json extension, routing to loadJSONModule: %s\n", specifier)
+			return ml.loadJSONModule(specifier, fromPath)
+		}
 	}
 
 	if rec := ml.ambientRecord(specifier); rec != nil {

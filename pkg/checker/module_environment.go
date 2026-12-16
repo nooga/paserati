@@ -205,6 +205,12 @@ func (me *ModuleEnvironment) ResolveImportedType(localName string) types.Type {
 			if t, ok := me.earlyImport(sourceModule, binding); ok {
 				binding.ResolvedType = t
 			}
+		} else if sourceModule != nil && sourceModule.IsJSON && sourceModule.Exports == nil {
+			if sourceModule.Source != nil {
+				if t := jsonImportType(sourceModule.Source.Content, binding.SourceName, binding.ImportType == ImportNamespace); t != nil {
+					binding.ResolvedType = t
+				}
+			}
 		} else if sourceModule != nil {
 			// Look up the exported type from the source module
 			if binding.ImportType == ImportNamespace {
