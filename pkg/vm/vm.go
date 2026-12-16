@@ -12249,6 +12249,41 @@ startExecution:
 					continue // Continue with next instruction
 				}
 
+				// No construct trap and the target is itself a proxy: its
+				// [[Construct]] (with newTarget = this proxy) does the rest.
+				if proxy.Target().Type() == TypeProxy {
+					args := make([]Value, argCount)
+					for i := 0; i < argCount; i++ {
+						if int(constructorReg+1)+i < len(callerRegisters) {
+							args[i] = callerRegisters[constructorReg+1+byte(i)]
+						} else {
+							args[i] = Undefined
+						}
+					}
+					result, err := vm.ConstructWithNewTarget(proxy.Target(), args, constructorVal)
+					if err != nil {
+						frame.ip = callerIP
+						if ee, ok := err.(ExceptionError); ok {
+							vm.throwException(ee.GetExceptionValue())
+						} else {
+							vm.ThrowTypeError(err.Error())
+						}
+						if !vm.unwinding {
+							frame = &vm.frames[vm.frameCount-1]
+							closure = frame.closure
+							function = closure.Fn
+							code = function.Chunk.Code
+							constants = function.Chunk.Constants
+							registers = frame.registers
+							ip = frame.ip
+							continue
+						}
+						return InterpretRuntimeError, Undefined
+					}
+					callerRegisters[destReg] = result
+					continue
+				}
+
 				// No construct trap, delegate to target
 				// Save original constructor (the proxy) for new.target before replacing
 				// This ensures prototype lookup goes through the proxy's get trap

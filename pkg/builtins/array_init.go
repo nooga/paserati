@@ -258,7 +258,12 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	arrayProto := vm.NewObject(objectProto).AsPlainObject()
 
 	// Set Array.prototype.length = 0 per ECMAScript spec
-	arrayProto.SetOwnNonEnumerable("length", vm.NumberValue(0))
+	// Array.prototype is an Array exotic object: its length is
+	// { writable: true, enumerable: false, configurable: false }.
+	{
+		w, e, c := true, false, false
+		arrayProto.DefineOwnProperty("length", vm.NumberValue(0), &w, &e, &c)
+	}
 
 	// Add Array prototype methods
 	arrayProto.SetOwnNonEnumerable("push", vm.NewNativeFunction(1, true, "push", func(args []vm.Value) (vm.Value, error) {
@@ -563,43 +568,32 @@ func (a *ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}))
 
 	arrayProto.SetOwnNonEnumerable("toString", vm.NewNativeFunction(0, false, "toString", func(args []vm.Value) (vm.Value, error) {
-		// Per ECMAScript spec, Array.prototype.toString is equivalent to calling join() with no arguments
+		// Array.prototype.toString (23.1.3.36): this.join() when callable,
+		// otherwise %Object.prototype.toString%.
 		thisVal := vmInstance.GetThis()
 		if thisVal.Type() == vm.TypeUndefined || thisVal.Type() == vm.TypeNull {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 		}
-		if !thisVal.IsObject() && !thisVal.IsCallable() {
-			// ToObject(this value): a primitive receiver is boxed.
-			boxed, terr := vmInstance.ToObject(thisVal)
-			if terr != nil {
-				return vm.Undefined, terr
-			}
-			thisVal = boxed
-		}
-		length, err := arrayLikeLength(vmInstance, thisVal)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		if length == 0 {
-			return vm.NewString(""), nil
-		}
-		first, _, err := arrayLikeGet(vmInstance, thisVal, 0)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		// Builder, not `+=`: repeated concatenation copied the accumulated
-		// string on every element, making join quadratic (#595).
-		var sb strings.Builder
-		sb.WriteString(joinElementToString(vmInstance, first))
-		for i := 1; i < length; i++ {
-			v, _, err := arrayLikeGet(vmInstance, thisVal, i)
+		array := thisVal
+		if !array.IsObject() && !array.IsCallable() {
+			boxed, err := vmInstance.ToObject(array)
 			if err != nil {
 				return vm.Undefined, err
 			}
-			sb.WriteString(",")
-			sb.WriteString(joinElementToString(vmInstance, v))
+			array = boxed
 		}
-		return vm.NewString(wtf8.JoinSurrogatePairs(sb.String())), nil
+		join, err := vmInstance.GetProperty(array, "join")
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if join.IsCallable() {
+			return vmInstance.Call(join, array, nil)
+		}
+		objToString, err := vmInstance.GetProperty(vmInstance.ObjectPrototype, "toString")
+		if err != nil {
+			return vm.Undefined, err
+		}
+		return vmInstance.Call(objToString, array, nil)
 	}))
 
 	arrayProto.SetOwnNonEnumerable("reverse", vm.NewNativeFunction(0, false, "reverse", func(args []vm.Value) (vm.Value, error) {

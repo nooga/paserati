@@ -2260,6 +2260,9 @@ func (vm *VM) IsConstructor(val Value) bool {
 	case TypeBoundFunction:
 		// Bound functions inherit constructability from the original
 		return vm.IsConstructor(val.AsBoundFunction().OriginalFunction)
+	case TypeProxy:
+		// A proxy has [[Construct]] iff its target does (ProxyCreate).
+		return vm.IsConstructor(val.AsProxy().target)
 	default:
 		return false
 	}
@@ -2437,6 +2440,38 @@ func (vm *VM) ConstructWithNewTarget(constructor Value, args []Value, newTarget 
 			newTarget = bf.OriginalFunction
 		}
 		return vm.ConstructWithNewTarget(bf.OriginalFunction, finalArgs, newTarget)
+
+	case TypeProxy:
+		// Proxy [[Construct]] (ECMA-262 10.5.13).
+		p := constructor.AsProxy()
+		if p.Revoked {
+			return Undefined, vm.NewTypeError("Cannot perform 'construct' on a proxy that has been revoked")
+		}
+		if !vm.IsConstructor(p.target) {
+			return Undefined, vm.NewTypeError("proxy is not a constructor")
+		}
+		trap, err := vm.GetProperty(p.handler, "construct")
+		if err != nil {
+			return Undefined, err
+		}
+		if trap.Type() == TypeUndefined || trap.Type() == TypeNull {
+			return vm.ConstructWithNewTarget(p.target, args, newTarget)
+		}
+		if !trap.IsCallable() {
+			return Undefined, vm.NewTypeError("'construct' on proxy: trap is not a function")
+		}
+		argArray := NewArray()
+		for _, a := range args {
+			argArray.AsArray().Append(a)
+		}
+		newObj, err := vm.Call(trap, p.handler, []Value{p.target, argArray, newTarget})
+		if err != nil {
+			return Undefined, err
+		}
+		if !newObj.IsObject() && !newObj.IsCallable() {
+			return Undefined, vm.NewTypeError("'construct' on proxy: trap returned non-object")
+		}
+		return newObj, nil
 
 	default:
 		return Undefined, fmt.Errorf("%s is not a constructor", constructor.TypeName())
