@@ -2377,6 +2377,10 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 				if checkerDebug {
 					debugPrintf("// [Checker MemberExpr] Found enum member '%s.%s': %s\n", obj.Name, propertyName, memberType.String())
 				}
+			} else if ns := c.env.ResolveMergedNamespace(obj.Name); ns != nil && ns.ValueShape.Props()[propertyName] != nil {
+				// A namespace merged with the enum adds its exports to the
+				// enum object.
+				resultType = ns.ValueShape.Props()[propertyName]
 			} else {
 				c.addErrorWithCode(node.Property, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type 'typeof %s'.", propertyName, obj.Name))
 				resultType = types.Never

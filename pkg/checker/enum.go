@@ -31,6 +31,16 @@ func (c *Checker) checkEnumDeclaration(node *parser.EnumDeclaration) {
 	var enumType *types.EnumType
 	merged := false
 	if info, exists := c.env.symbols[enumName]; exists {
+		if ns, isNS := c.env.typeAliases[enumName].(*types.NamespaceType); isNS && info.Type == types.Type(ns.ValueShape) && !node.IsConst {
+			// A namespace declared above merges into the enum: the enum
+			// takes the name, the namespace's exports are found through
+			// mergedNamespaces (as for one declared below it).
+			delete(c.env.symbols, enumName)
+			delete(c.env.typeAliases, enumName)
+			c.env.recordMergedNamespace(enumName, ns)
+		}
+	}
+	if info, exists := c.env.symbols[enumName]; exists {
 		existing, ok := info.Type.(*types.EnumType)
 		if !ok || existing.IsConst != node.IsConst {
 			c.redeclarationReportedByBinder()
