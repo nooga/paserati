@@ -115,11 +115,12 @@ func (c *Checker) validateOverloadImplementations(body *parser.ClassBody) {
 			if !isKnownName {
 				continue
 			}
-			implNames[name] = true
 			staticPrefix := "i:"
 			if method.IsStatic {
 				staticPrefix = "s:"
 			}
+			implNames[name] = true
+			implNames[staticPrefix+name] = true
 			kindKey := staticPrefix + method.Kind + ":" + name
 			if seenNames[kindKey] && !method.IsAbstract {
 				c.redeclarationReportedByBinder()
@@ -136,11 +137,44 @@ func (c *Checker) validateOverloadImplementations(body *parser.ClassBody) {
 		if !isKnownName {
 			continue
 		}
-		if !implNames[name] {
+		hasImpl := implNames[name]
+		if c.tscCompat {
+			// Static and instance members are different symbols.
+			staticPrefix := "i:"
+			if sig.IsStatic {
+				staticPrefix = "s:"
+			}
+			hasImpl = implNames[staticPrefix+name]
+		}
+		if !hasImpl {
 			// Only the last signature of a run of overloads is reported.
 			if next, ok := nextClassMemberAfter(body, sig).(*parser.MethodSignature); ok && next.IsStatic == sig.IsStatic {
 				if nextName, ok := getMethodKeyString(next.Key); ok && nextName == name {
 					continue
+				}
+			}
+			if c.tscCompat {
+				// reportImplementationExpectedError: the next member is the
+				// same method on the other side (static/instance).
+				var nextKey parser.Expression
+				nextStatic := false
+				switch next := nextClassMemberAfter(body, sig).(type) {
+				case *parser.MethodSignature:
+					nextKey, nextStatic = next.Key, next.IsStatic
+				case *parser.MethodDefinition:
+					if next.Kind == "method" {
+						nextKey, nextStatic = next.Key, next.IsStatic
+					}
+				}
+				if nextKey != nil && nextStatic != sig.IsStatic {
+					if nextName, ok := getMethodKeyString(nextKey); ok && nextName == name {
+						if sig.IsStatic {
+							c.addErrorWithCode(nextKey, "TS2387", "Function overload must be static.")
+						} else {
+							c.addErrorWithCode(nextKey, "TS2388", "Function overload must not be static.")
+						}
+						continue
+					}
 				}
 			}
 			if next := nextClassMethodAfter(body, sig); next != nil && next.Kind == "method" && next.Value != nil && next.Value.Body != nil {
@@ -490,6 +524,7 @@ func (c *Checker) validateClassMemberConstraints(body *parser.ClassBody) {
 
 	// Validate that overload signatures have matching implementations
 	c.validateOverloadImplementations(body)
+	c.checkClassOverloadAgreement(body)
 }
 
 // checkClassDeclaration handles type checking for class declarations
@@ -514,6 +549,7 @@ func (c *Checker) checkClassDeclaration(node *parser.ClassDeclaration) {
 	if !ambient && !c.skipValidation() {
 		c.validateClassMemberConstraints(node.Body)
 		c.checkSuperBeforeThis(node.SuperClass, node.Body)
+		c.checkDerivedConstructorSuperCall(node.SuperClass, node.Body)
 		c.checkThisInDecoratedStaticInitializers(node)
 	}
 	if ambient {
@@ -1397,14 +1433,18 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 			debugPrintf("// [Checker Class] Checking method body for '%s'\n", methodName)
 
 			// Set appropriate context based on method kind
+			savedCtorDepth := c.ctorFunctionDepth
 			if method.Kind == "constructor" {
 				c.setClassContext(className, types.AccessContextConstructor)
+				// The constructor's own body is one function deeper.
+				c.ctorFunctionDepth = c.functionNestingDepth + 1
 			} else {
 				c.setClassContext(className, types.AccessContextInstanceMethod)
 			}
 
 			// Check the method body - but preserve the context established here
 			c.checkMethodBodyWithContext(method.Value)
+			c.ctorFunctionDepth = savedCtorDepth
 			c.refineMethodReturnType(instanceType, body, method)
 		}
 	}
