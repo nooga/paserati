@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"github.com/nooga/paserati/pkg/nodemodules"
 
 	"github.com/nooga/paserati/pkg/errors"
 	"github.com/nooga/paserati/pkg/modules"
@@ -21,6 +22,7 @@ func (c *Checker) checkImportEqualsDeclaration(node *parser.ImportEqualsDeclarat
 	}
 	name := node.Name.Value
 	if node.Require != nil {
+		c.checkImportEqualsModule(node)
 		return c.bindRequireImport(node, name)
 	}
 
@@ -196,6 +198,7 @@ func (c *Checker) checkExportAssignment(node *parser.ExportAssignment) {
 	if node == nil || node.Expression == nil {
 		return
 	}
+	c.checkExportAssignmentModule(node)
 	var entity types.Type
 	var ns *types.NamespaceType
 	if id, ok := node.Expression.(*parser.Identifier); ok {
@@ -280,4 +283,64 @@ func (c *Checker) reportTypeUsedAsNamespace(id *parser.Identifier, typeSide, val
 		return
 	}
 	c.addErrorWithCode(id, "TS2702", fmt.Sprintf("'%s' only refers to a type, but is being used as a namespace here.", id.Value))
+}
+
+// effectiveModuleKind is --module, or when unset (and the target is known)
+// tsc's default for the target: esnext, es2022, es2020, es2015 or commonjs.
+func (c *Checker) effectiveModuleKind() string {
+	if c.moduleKind != "" || c.targetYear == 0 {
+		return c.moduleKind
+	}
+	switch y := c.targetYear; {
+	case y >= 9999:
+		return "esnext"
+	case y >= 2022:
+		return "es2022"
+	case y >= 2020:
+		return "es2020"
+	case y >= 2015:
+		return "es2015"
+	}
+	return "commonjs"
+}
+
+// esModuleKind reports whether kind is one of ES2015 to ESNext.
+func esModuleKind(kind string) bool {
+	switch kind {
+	case "es6", "es2015", "es2020", "es2022", "esnext":
+		return true
+	}
+	return false
+}
+
+// checkExportAssignmentModule reports TS1203 for `export =` that will be
+// emitted as an ECMAScript module (tsc's checkExportAssignment): under an
+// ECMAScript --module, or a node one in a file of ECMAScript format; an
+// ambient one only in an ECMAScript-format file.
+func (c *Checker) checkExportAssignmentModule(node *parser.ExportAssignment) {
+	kind := c.effectiveModuleKind()
+	node16 := kind == "node16" || kind == "node18" || kind == "node20" || kind == "nodenext"
+	if !esModuleKind(kind) && !node16 || c.grammarErrorsSuppressed() {
+		return
+	}
+	path := c.currentFilePath()
+	esmFormat := c.nodeModuleResolution && path != "" && nodemodules.IsESMFile(path)
+	cjsFormat := c.inCommonJSFormat()
+	if c.inDeclarationFile() || c.inAmbientNamespace {
+		if !esmFormat {
+			return
+		}
+	} else if cjsFormat {
+		return
+	}
+	c.addErrorWithCode(node, "TS1203", "Export assignment cannot be used when targeting ECMAScript modules. Consider using 'export default' or another module format instead.")
+}
+
+// checkImportEqualsModule reports TS1202 for `import x = require("m")` under
+// an ECMAScript --module (ES2015 to ESNext), which cannot emit it.
+func (c *Checker) checkImportEqualsModule(node *parser.ImportEqualsDeclaration) {
+	if node.Require == nil || node.IsTypeOnly || !esModuleKind(c.effectiveModuleKind()) || c.inDeclarationFile() || c.inAmbientNamespace || c.grammarErrorsSuppressed() {
+		return
+	}
+	c.addErrorWithCode(node, "TS1202", "Import assignment cannot be used when targeting ECMAScript modules. Consider using 'import * as ns from \"mod\"', 'import {a} from \"mod\"', 'import d from \"mod\"', or another module format instead.")
 }
