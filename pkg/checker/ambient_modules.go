@@ -27,6 +27,22 @@ type ambientModule struct {
 	// namespace and a value (`namespace path {...} const path:
 	// path.PlatformPath; export = path`).
 	exportEqualsValue types.Type
+	// shorthand is set while every declaration of the module is shorthand
+	// (`declare module "m";`): its imports are all any.
+	shorthand bool
+	declared  bool
+}
+
+// isShorthandAmbient reports whether the ambient module specifier resolves
+// to (by name or by pattern) is declared only in shorthand.
+func (g *GlobalDeclarations) isShorthandAmbient(specifier string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	m := g.ambient[specifier]
+	if m == nil {
+		m = g.patternAmbientModule(specifier)
+	}
+	return m != nil && m.shorthand
 }
 
 // ambientModuleFor returns the module name declares, creating it on first

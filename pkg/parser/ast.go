@@ -4172,6 +4172,9 @@ type NamespaceDeclaration struct {
 	// AmbientModule is set for `declare module "m" { ... }` and
 	// `declare global { ... }`: Name holds "m" (or "global") but binds nothing.
 	AmbientModule bool
+	// Shorthand marks `declare module "m";`, an ambient module without a
+	// body: everything imported from it is any.
+	Shorthand bool
 }
 
 func (n *NamespaceDeclaration) statementNode()       {}
