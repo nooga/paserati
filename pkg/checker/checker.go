@@ -627,6 +627,10 @@ type Checker struct {
 	isModule           bool            // Source is a module, so strict mode comes from the module (TS1214)
 	// topLevelAwaitDisallowed: see SetTopLevelAwaitDisallowed.
 	topLevelAwaitDisallowed bool
+	// ctorFunctionDepth is functionNestingDepth inside the body of the
+	// constructor being checked (0 outside one): a super call deeper than
+	// that is in a nested function (TS2337).
+	ctorFunctionDepth int
 	// Identifiers already reported as strict-mode reserved words, so narrowing
 	// re-visits do not report them twice.
 	reportedStrictReserved map[*parser.Identifier]bool
