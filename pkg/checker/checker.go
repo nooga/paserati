@@ -2253,7 +2253,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 			// it checks the initializer and registers the export.
 			// `export declare function f(...)` is ambient and exists from the
 			// start, like the unexported form handled above.
-			if sig := exportedAmbientSignature(node); sig != nil {
+			if sig := exportedAmbientSignature(node, c.inDeclarationFile()); sig != nil {
 				c.processFunctionSignature(sig)
 				if c.hoistedSignatures == nil {
 					c.hoistedSignatures = map[*parser.FunctionSignature]bool{}
@@ -6950,6 +6950,12 @@ func (c *Checker) processExportDeclaration(decl parser.Statement) {
 				}
 			}
 
+		case *parser.FunctionSignature:
+			// `export function f(): T;` in a declaration file is ambient.
+			if expr.Declare || c.inDeclarationFile() {
+				c.processExportDeclaration(expr)
+			}
+
 		default:
 			debugPrintf("// [Checker] Exported expression: %T\n", expr)
 		}
@@ -7168,12 +7174,12 @@ func (c *Checker) valueScope() func(name string) (types.Type, bool) {
 }
 
 // exportedAmbientSignature returns the signature of `export declare function`.
-func exportedAmbientSignature(node *parser.ExportNamedDeclaration) *parser.FunctionSignature {
+func exportedAmbientSignature(node *parser.ExportNamedDeclaration, inDeclarationFile bool) *parser.FunctionSignature {
 	var decl parser.Node = node.Declaration
 	if es, ok := decl.(*parser.ExpressionStatement); ok {
 		decl = es.Expression
 	}
-	if sig, ok := decl.(*parser.FunctionSignature); ok && sig.Declare && sig.Name != nil {
+	if sig, ok := decl.(*parser.FunctionSignature); ok && (sig.Declare || inDeclarationFile) && sig.Name != nil {
 		return sig
 	}
 	return nil

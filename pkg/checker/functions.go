@@ -36,8 +36,10 @@ func (c *Checker) processFunctionSignature(node *parser.FunctionSignature) {
 		c.addError(node, "invalid function signature")
 		return
 	}
+	// Every function in a declaration file is ambient, `declare` or not.
+	ambient := node.Declare || c.inDeclarationFile()
 	if sig.ReturnType == nil {
-		if node.Declare {
+		if ambient {
 			sig.ReturnType = types.Any
 		} else {
 			sig.ReturnType = types.Void
@@ -57,7 +59,7 @@ func (c *Checker) processFunctionSignature(node *parser.FunctionSignature) {
 	// Set the computed type on the signature node
 	// For now, continue using FunctionType for overloads until we update the entire overload system
 	node.SetComputedType(funcType)
-	if node.Declare {
+	if ambient {
 		if !c.env.Define(functionName, funcType, false) {
 			c.mergeAmbientOverload(functionName, sig)
 		}
