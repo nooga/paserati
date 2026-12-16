@@ -319,6 +319,7 @@ func (p *Parser) parseClassBody() *ClassBody {
 				fl := methods[nMethods].Value
 				if ds, de, ok := p.l.DocRangeBefore(docPos); ok {
 					p.applyJSDocToFunction([2]int{ds, de}, &fl.Parameters, &fl.ReturnTypeAnnotation, &fl.TypeParameters)
+					p.checkJSDocParamTags([2]int{ds, de}, fl)
 				}
 			}
 		case len(properties) > nProps:

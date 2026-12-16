@@ -1781,6 +1781,9 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	c.pass2VarSeen = nil
 	// Duplicate-declaration diagnostics come from the parser's declaration binder.
 	c.errors = append(c.errors, program.BindErrors...)
+	if c.jsSource {
+		c.reportJSDocDiagnostics(program)
+	}
 	// DON'T reset the environment - keep it persistent for REPL sessions
 	// c.env = NewGlobalEnvironment()      // Start with a fresh global environment for this check
 	globalEnv := c.env

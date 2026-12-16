@@ -164,3 +164,14 @@ func (c *Checker) jsCtorFor(callee parser.Expression) *jsCtor {
 	}
 	return nil
 }
+
+// reportJSDocDiagnostics reports the errors the parser found in the JSDoc
+// tags of a JavaScript program (TS8024, TS8029, TS8032).
+func (c *Checker) reportJSDocDiagnostics(program *parser.Program) {
+	for _, d := range program.JSDocDiagnostics {
+		if d.ImplicitAny && !c.noImplicitAny {
+			continue
+		}
+		c.addErrorWithCode(&parser.Identifier{Token: d.Token, Value: ""}, d.Code, d.Msg)
+	}
+}

@@ -79,6 +79,10 @@ type Program struct {
 	// reference is inside a class body. Only set by parsers in
 	// tscDiagnostics mode, which leave these to the checker.
 	UnresolvedPrivateNames map[*lexer.Token]bool
+	// JSDocDiagnostics are the checker errors about a JS file's JSDoc tags
+	// found while applying them (TS8024, ...): reported only when the file
+	// is type-checked.
+	JSDocDiagnostics []JSDocDiagnostic
 	// UsesImportMeta is set when the program reads import.meta, which makes
 	// a file a module for tsc's module detection.
 	UsesImportMeta bool
