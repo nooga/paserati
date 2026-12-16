@@ -35,6 +35,7 @@ type AsyncRuntime interface {
 	HasPendingExternalOps() bool
 
 	// WaitForExternalOp blocks until at least one external operation completes
+// or other work becomes runnable.
 	// Returns immediately if there are no pending external operations
 	WaitForExternalOp()
 
@@ -194,12 +195,21 @@ func (rt *DefaultAsyncRuntime) HasPendingExternalOps() bool {
 }
 
 // WaitForExternalOp blocks until at least one external operation completes
+// or other work becomes runnable.
+//
+// It returns at once when work is already queued: a host goroutine may have
+// scheduled it, and signalled, between the caller's last run of the queues
+// and this call, and waiting for the next signal would then sleep with work
+// queued until some unrelated external operation ends (#746). A timer that
+// falls due also ends the wait.
 func (rt *DefaultAsyncRuntime) WaitForExternalOp() {
 	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if rt.pendingExternal > 0 {
-		rt.idleCond.Wait()
+	if rt.pendingExternal == 0 || rt.hasRunnableWorkLocked() {
+		rt.mu.Unlock()
+		return
 	}
+	rt.mu.Unlock()
+	rt.WaitForIdleProgress()
 }
 
 // ScheduleNextTick queues a nextTick callback.

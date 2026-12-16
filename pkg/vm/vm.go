@@ -18504,6 +18504,20 @@ func (vm *VM) captureUpvalue(location *Value) *Upvalue {
 	return newUpvalue
 }
 
+// closeCompletedGeneratorUpvalues closes the open upvalues of genObj's live
+// frame when it is on top of the frame stack and the generator has just
+// completed, before a caller pops that frame by hand rather than through
+// OpReturn. A suspended generator keeps its list: the suspend re-homed it
+// into the save buffer.
+func (vm *VM) closeCompletedGeneratorUpvalues(genObj *GeneratorObject) {
+	if vm.frameCount == 0 {
+		return
+	}
+	if f := &vm.frames[vm.frameCount-1]; f.generatorObj == genObj && f.openUpvalues != nil {
+		vm.closeFrameUpvalues(f)
+	}
+}
+
 // closeFrameUpvalues closes every open upvalue owned by the given frame - its
 // registers AND spill slots - and clears the frame's list. O(this frame's captures);
 // callers gate on frame.openUpvalues != nil.
@@ -20953,6 +20967,7 @@ func (vm *VM) resumeGeneratorWithException(genObj *GeneratorObject, exception Va
 		vm.unwinding = false
 		vm.unwindingCrossedNative = false
 		vm.clearException()
+		vm.closeCompletedGeneratorUpvalues(genObj)
 		// Pop frames we pushed
 		if vm.frameCount > 0 {
 			vm.frameCount-- // Pop generator frame
@@ -20972,6 +20987,7 @@ func (vm *VM) resumeGeneratorWithException(genObj *GeneratorObject, exception Va
 		genObj.State = GeneratorCompleted
 		genObj.Done = true
 		genObj.Frame = nil
+		vm.closeCompletedGeneratorUpvalues(genObj)
 		// Unlike this function's other early returns above, this path
 		// previously left vm.frameCount/vm.nextRegSlot untouched - a real
 		// leak, distinct from #276's register-undercount panic, flagged in
@@ -21189,6 +21205,7 @@ func (vm *VM) resumeGeneratorWithReturn(genObj *GeneratorObject, returnValue Val
 			genObj.State = GeneratorCompleted
 			genObj.Done = true
 			genObj.Frame = nil
+			vm.closeCompletedGeneratorUpvalues(genObj)
 			if vm.frameCount > 0 {
 				vm.frameCount--
 				if vm.frameCount > 0 {
@@ -21229,7 +21246,10 @@ func (vm *VM) resumeGeneratorWithReturn(genObj *GeneratorObject, returnValue Val
 		genObj.ReturnValue = returnValue
 		genObj.Frame = nil
 
-		// Pop the generator frame
+		// Pop the generator frame. Its open upvalues were just re-homed into
+		// this live window, which is about to be reused: close them first, or
+		// a closure the body created reads whatever lands there next (#755).
+		vm.closeCompletedGeneratorUpvalues(genObj)
 		vm.frameCount--
 		vm.regDir.popTo(pushMark)
 

@@ -265,3 +265,29 @@ func TestCancelDueTimerFromEarlierCallback(t *testing.T) {
 		t.Fatal("timer cancelled by an earlier callback in the same batch ran")
 	}
 }
+
+// #746: work queued (and signalled) before WaitForExternalOp is called must
+// not be slept through while a long-lived external operation stays open.
+func TestWaitForExternalOpReturnsWhenWorkQueued(t *testing.T) {
+	for name, queue := range map[string]func(rt *DefaultAsyncRuntime){
+		"nextTick":  func(rt *DefaultAsyncRuntime) { rt.ScheduleNextTick(func() {}) },
+		"macrotask": func(rt *DefaultAsyncRuntime) { rt.ScheduleMacrotask(func() {}) },
+		"timer":     func(rt *DefaultAsyncRuntime) { rt.ScheduleTimer(5*time.Millisecond, func() {}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := NewDefaultAsyncRuntime()
+			rt.BeginExternalOp() // a keep-alive that never ends during the test
+			queue(rt)
+			done := make(chan struct{})
+			go func() {
+				rt.WaitForExternalOp()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("WaitForExternalOp slept with work queued")
+			}
+		})
+	}
+}

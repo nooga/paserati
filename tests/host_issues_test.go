@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nooga/paserati/pkg/driver"
+	"github.com/nooga/paserati/pkg/vm"
 )
 
 // #736: a JSDoc @import in Script-goal JS is a type-only import with no
@@ -39,5 +40,34 @@ func TestJSClassThisAssignmentKeepsInheritedField(t *testing.T) {
 	}
 	if v.ToString() != "object" {
 		t.Fatalf("got %q, want \"object\"", v.ToString())
+	}
+}
+
+// #747: importing a native module must not copy its exports into the global
+// scope; only the import bindings see them.
+func TestNativeModuleImportDoesNotLeakGlobals(t *testing.T) {
+	p := driver.NewPaserati()
+	p.SetSkipTypeCheck(true)
+	p.DeclareModule("leaky", func(m *driver.ModuleBuilder) {
+		m.Function("zzLeak", func(args []vm.Value) (vm.Value, error) { return vm.NumberValue(7), nil })
+		m.Const("zzConst", 1)
+		m.Default(2)
+	})
+	probe := `const r = [typeof zzLeak, typeof zzConst]; for (const k in globalThis) if (/^zz|^default$/.test(k)) r.push(k); r.join(" ")`
+	run := func(src string) string {
+		v, errs := p.RunCode(src, driver.RunOptions{})
+		if len(errs) > 0 {
+			t.Fatalf("unexpected error: %v", errs[0])
+		}
+		return v.ToString()
+	}
+	if got := run(probe); got != "undefined undefined" {
+		t.Fatalf("before import: %q", got)
+	}
+	if got := run(`import d, { zzLeak, zzConst } from "leaky"; const used = [zzLeak(), zzConst, d].join(","); ` + probe + ` + " " + used`); got != "function number 7,1,2" {
+		t.Fatalf("with import: %q", got)
+	}
+	if got := run(probe); got != "undefined undefined" {
+		t.Fatalf("after import: %q", got)
 	}
 }

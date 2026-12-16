@@ -1976,6 +1976,19 @@ func (c *Compiler) compileFunctionLiteralWithOptions(node *parser.FunctionLitera
 				}
 			}
 
+			// Function declarations are instantiated before the generator
+			// starts, with every sibling bound first, as the BlockStatement
+			// path does for an ordinary body. Compiling them one statement at a
+			// time instead left a forward reference to a later sibling
+			// resolving as a global (#755).
+			if len(blockBody.HoistedDeclarations) > 0 {
+				spillTemp := functionCompiler.regAlloc.Alloc()
+				if _, err := functionCompiler.emitHoistedFunctionDeclarations(blockBody.HoistedDeclarations, spillTemp); err != nil {
+					functionCompiler.errors = append(functionCompiler.errors, err)
+				}
+				functionCompiler.regAlloc.Free(spillTemp)
+			}
+
 			// NOW emit OpInitYield after desugared parameters and var hoisting
 			functionCompiler.emitOpCode(vm.OpInitYield, node.Body.Token.Line)
 			debugPrintf("// [Generator] Emitted OpInitYield after %d desugared parameter declarations\n", desugarCount)
