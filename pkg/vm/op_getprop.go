@@ -39,16 +39,9 @@ func (vm *VM) opGetProp(frame *CallFrame, ip int, objVal *Value, propName string
 			} else if debugVM {
 				fmt.Printf("[DEBUG opGetProp globalThis] Property '%s' NOT found in heap\n", propName)
 			}
-			// If not in heap, check Object.prototype for standard methods
-			// GlobalObject has Null prototype to avoid issues, but should inherit Object.prototype methods
-			if vm.ObjectPrototype.Type() == TypeObject {
-				objProto := vm.ObjectPrototype.AsPlainObject()
-				if value, exists := objProto.GetOwn(propName); exists {
-					*dest = value
-					return true, InterpretOK, *dest
-				}
-			}
-			// If not in Object.prototype either, fall through to normal property access
+			// Otherwise ordinary [[Get]]: the global object's own properties,
+			// then its [[Prototype]] chain (Object.prototype unless changed),
+			// running accessors such as Object.prototype.__proto__.
 		}
 	}
 

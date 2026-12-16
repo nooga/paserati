@@ -17176,9 +17176,15 @@ startExecution:
 				// Handle deleting intrinsic properties (name, length) - they are configurable:true
 				if propName == "name" {
 					nfp.DeletedName = true
+					if nfp.Properties != nil {
+						nfp.Properties.DeleteOwn("name")
+					}
 					success = true
 				} else if propName == "length" {
 					nfp.DeletedLength = true
+					if nfp.Properties != nil {
+						nfp.Properties.DeleteOwn("length")
+					}
 					success = true
 				} else if nfp.Properties != nil {
 					// In strict mode, check for non-configurable
@@ -17634,9 +17640,15 @@ startExecution:
 				propName := key.ToString()
 				if propName == "name" {
 					nfp.DeletedName = true
+					if nfp.Properties != nil {
+						nfp.Properties.DeleteOwn("name")
+					}
 					success = true
 				} else if propName == "length" {
 					nfp.DeletedLength = true
+					if nfp.Properties != nil {
+						nfp.Properties.DeleteOwn("length")
+					}
 					success = true
 				} else if nfp.Properties != nil && nfp.Properties.HasOwn(propName) {
 					success = nfp.Properties.DeleteOwn(propName)
