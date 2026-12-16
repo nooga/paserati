@@ -3318,6 +3318,13 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 	if constructorType == nil {
 		constructorType = types.Any
 	}
+	// An intersection of constructors (a mixin application) constructs
+	// through its members' signatures, mixin returns intersected in.
+	if it, ok := types.GetEffectiveType(constructorType).(*types.IntersectionType); ok {
+		if ctor := c.intersectionConstructor(it); ctor != nil {
+			constructorType = ctor
+		}
+	}
 	if checkerDebug {
 		debugPrintf("// [Checker NewExpression] Constructor type: %T = %s\n", constructorType, constructorType.String())
 	}

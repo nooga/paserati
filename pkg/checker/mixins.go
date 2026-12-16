@@ -1,0 +1,208 @@
+package checker
+
+import "github.com/nooga/paserati/pkg/types"
+
+// constructSigsOf returns the construct signatures of t's apparent type: a
+// type parameter's are its constraint's.
+func (c *Checker) constructSigsOf(t types.Type) []*types.Signature {
+	if tp, ok := t.(*types.TypeParameterType); ok {
+		t = c.baseConstraint(tp, 0)
+	}
+	if obj, ok := types.GetEffectiveType(t).(*types.ObjectType); ok {
+		return obj.ConstructSigs()
+	}
+	return nil
+}
+
+// isMixinConstructorSigs reports whether sigs are those of a mixin
+// constructor: one non-generic `new (...args: any[]) => X` (tsc's
+// isMixinConstructorType).
+func isMixinConstructorSigs(sigs []*types.Signature) bool {
+	if len(sigs) != 1 {
+		return false
+	}
+	s := sigs[0]
+	if len(s.TypeParameters) > 0 || len(s.ParameterTypes) != 0 || s.RestParameterType == nil {
+		return false
+	}
+	rest := s.RestParameterType
+	if rest == types.Any {
+		return true
+	}
+	if arr, ok := rest.(*types.ArrayType); ok && arr.ElementType == types.Any {
+		return true
+	}
+	return false
+}
+
+// intersectionConstructor is the constructor an intersection of constructor
+// types stands for, as tsc's resolveIntersectionTypeMembers builds it: the
+// construct signatures of its members, where a mixin constructor's
+// (`new (...args: any[]) => A`) are dropped and A is mixed into the return
+// type of every other one. It returns nil when no member has a construct
+// signature.
+func (c *Checker) intersectionConstructor(it *types.IntersectionType) *types.ObjectType {
+	sigsOf := make([][]*types.Signature, len(it.Types))
+	mixin := make([]bool, len(it.Types))
+	ctorCount, mixinCount := 0, 0
+	for i, m := range it.Types {
+		sigsOf[i] = c.constructSigsOf(m)
+		if len(sigsOf[i]) > 0 {
+			ctorCount++
+		}
+		if isMixinConstructorSigs(sigsOf[i]) {
+			mixin[i] = true
+			mixinCount++
+		}
+	}
+	if ctorCount == 0 {
+		return nil
+	}
+	if mixinCount == ctorCount {
+		for i := range mixin {
+			if mixin[i] {
+				mixin[i] = false
+				mixinCount--
+				break
+			}
+		}
+	}
+	var result *types.ObjectType
+	for i, sigs := range sigsOf {
+		if mixin[i] {
+			continue
+		}
+		for _, s := range sigs {
+			if mixinCount > 0 {
+				parts := make([]types.Type, 0, mixinCount+1)
+				for j := range it.Types {
+					if j == i {
+						parts = append(parts, s.ReturnType)
+					} else if mixin[j] {
+						parts = append(parts, sigsOf[j][0].ReturnType)
+					}
+				}
+				cp := *s
+				cp.ReturnType = types.NewIntersectionType(parts...)
+				s = &cp
+			}
+			if result == nil {
+				result = types.NewConstructorType(s)
+			} else {
+				result.WithConstructSignature(s)
+			}
+		}
+	}
+	return result
+}
+
+// wireDeferredClassBases gives a class whose base names a top-level binding
+// declared after it (`const Mixed = Tagged(Base); class C extends Mixed`) its
+// base, once Pass 2 has declared the binding: its initializer is inferred on
+// demand, before the class's method bodies are checked.
+func (c *Checker) wireDeferredClassBases() {
+	saved := c.env
+	for i := range c.deferredHeritageChecks {
+		check := &c.deferredHeritageChecks[i]
+		if check.instance == nil {
+			continue
+		}
+		if check.base != nil {
+			c.env = check.env
+			var t types.Type
+			c.speculate(func() {
+				c.visit(check.base)
+				t = check.base.GetComputedType()
+			})
+			if t == nil || t == types.Any {
+				if c.awaitingBase == nil {
+					c.awaitingBase = map[*types.ObjectType]bool{}
+				}
+				c.awaitingBase[check.instance] = true
+				continue
+			}
+			c.handleClassInheritance(check.instance, check.base)
+			delete(c.awaitingBase, check.instance)
+			check.instance = nil
+			continue
+		}
+		name := check.expr.Value
+		t, _, found := check.env.Resolve(name)
+		if !found {
+			continue
+		}
+		if t == types.Any {
+			c.env = check.env
+			// Bindings its initializer reads are inferred on demand too.
+			c.eagerPendingInits = true
+			c.inferPendingForTypeof(name)
+			c.eagerPendingInits = false
+			t, _, _ = check.env.Resolve(name)
+		}
+		if t == nil || t == types.Any {
+			if c.awaitingBase == nil {
+				c.awaitingBase = map[*types.ObjectType]bool{}
+			}
+			c.awaitingBase[check.instance] = true
+			continue
+		}
+		c.env = check.env
+		c.handleClassInheritance(check.instance, check.expr)
+		delete(c.awaitingBase, check.instance)
+		check.instance = nil
+	}
+	c.env = saved
+}
+
+// runDeferredMethodBody checks the method bodies of a class deferred from
+// Pass 1, in the environment the class was processed in.
+func (c *Checker) runDeferredMethodBody(deferred deferredMethodBodyCheck) {
+	// Restore the environment that was active during class processing
+	// (includes type parameters for generic classes)
+	c.env = deferred.env
+	if deferred.run != nil {
+		deferred.run()
+		return
+	}
+	c.strictDeferredMethodBodies = deferred.strict
+	c.currentClassContext = deferred.classContext
+	c.checkMethodBodiesInInstance(deferred.className, deferred.body, deferred.instanceType)
+	c.currentClassContext = nil
+	c.strictDeferredMethodBodies = false
+}
+
+// runPostponedMethodBodies wires the bases that waited for Pass 3 (a const
+// initialized by a call of a function whose return type its body gives)
+// and checks the method bodies of their classes.
+func (c *Checker) runPostponedMethodBodies(globalEnv *Environment) {
+	if len(c.awaitingBase) == 0 && len(c.postponedMethodBodies) == 0 {
+		return
+	}
+	c.wireDeferredClassBases()
+	c.awaitingBase = nil
+	for _, deferred := range c.postponedMethodBodies {
+		c.runDeferredMethodBody(deferred)
+	}
+	c.postponedMethodBodies = nil
+	c.env = globalEnv
+}
+
+// intersectionInstanceParts lists the object members of the intersection a
+// constructor's first construct signature returns, or nil when it returns
+// anything else.
+func intersectionInstanceParts(ctor *types.ObjectType) []types.Type {
+	if ctor == nil || len(ctor.ConstructSigs()) == 0 {
+		return nil
+	}
+	it, ok := ctor.ConstructSigs()[0].ReturnType.(*types.IntersectionType)
+	if !ok {
+		return nil
+	}
+	var parts []types.Type
+	for _, m := range it.Types {
+		if obj, ok := types.GetEffectiveType(m).(*types.ObjectType); ok {
+			parts = append(parts, obj)
+		}
+	}
+	return parts
+}

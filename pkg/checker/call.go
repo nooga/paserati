@@ -2267,6 +2267,15 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		return c.collectConstraintsFromTypeSeen(paramType, stripReadonlyArrays(argType), seen)
 	}
 
+	// A type predicate infers from the tested type of a matching predicate
+	// (tsc's inferFromSignature: `x is S` against `x is number`).
+	if pPred, ok := paramType.(*types.TypePredicateType); ok {
+		if aPred, ok := argType.(*types.TypePredicateType); ok {
+			return c.collectConstraintsFromTypeSeen(pPred.Type, aPred.Type, seen)
+		}
+		return constraints
+	}
+
 	switch pType := paramType.(type) {
 	case *types.TypeParameterType:
 		// Direct constraint: T should be inferred as argType
@@ -2844,6 +2853,11 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 	}
 	substituteUncached = func(t types.Type) types.Type {
 		switch typ := t.(type) {
+		case *types.TypePredicateType:
+			if inner := substitute(typ.Type); inner != typ.Type {
+				return &types.TypePredicateType{ParameterName: typ.ParameterName, Type: inner, Asserts: typ.Asserts}
+			}
+			return typ
 		case *types.TypeParameterType:
 			if inferredType, found := solution[typ.Parameter]; found {
 				return inferredType

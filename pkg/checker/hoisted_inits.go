@@ -54,7 +54,7 @@ func (c *Checker) settlePendingInit(name string) {
 // is still pending and the read isn't shadowed.
 func (c *Checker) inferPendingInit(name string) {
 	p := c.pendingInits[name]
-	if p == nil || p.blocked || p.inProgress || (c.functionNestingDepth == 0 && c.namespaceBodyDepth == 0) {
+	if p == nil || p.blocked || p.inProgress || (c.functionNestingDepth == 0 && c.namespaceBodyDepth == 0 && !c.eagerPendingInits) {
 		return
 	}
 	if c.definingEnv(name) != p.env {

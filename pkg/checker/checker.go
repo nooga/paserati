@@ -314,6 +314,9 @@ type Checker struct {
 	// Nesting per generic and depth of collectConstraintsFromTypeSeen.
 	inferNesting   map[*types.GenericType]int
 	inferWalkDepth int
+	// mixinBases maps a class instance type to the type parameter its
+	// base constructor expression has (`class extends superClass`, superClass: T).
+	mixinBases map[*types.ObjectType]types.Type
 
 	program *parser.Program    // Root AST node
 	source  *source.SourceFile // Source context for error reporting (cached from program)
@@ -752,6 +755,11 @@ type Checker struct {
 	// This ensures type predicate functions and other hoisted functions are available
 	deferMethodBodies    bool
 	deferredMethodBodies []deferredMethodBodyCheck
+	// awaitingBase marks classes whose base names a let/const that only a
+	// later pass gives a type; postponedMethodBodies holds their bodies.
+	awaitingBase          map[*types.ObjectType]bool
+	postponedMethodBodies []deferredMethodBodyCheck
+	eagerPendingInits     bool
 	// Receiver type of the method call being checked (for `this` parameters).
 	callReceiver types.Type
 	// Generic methods whose first check only produced a signature.
@@ -2310,6 +2318,8 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		c.refreshEarlyImports()
 	}
 
+	c.wireDeferredClassBases()
+
 	// --- Pass 2.5: Process deferred class method bodies ---
 	// Now that function signatures are hoisted (Pass 2), check class method bodies
 	// that were deferred during Pass 1. This ensures type predicate functions and
@@ -2319,18 +2329,12 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		debugPrintf("\n// --- Checker - Pass 2.5: Deferred Class Method Body Checking ---\n")
 		for _, deferred := range c.deferredMethodBodies {
 			debugPrintf("// [Checker Pass 2.5] Checking method bodies for class '%s'\n", deferred.className)
-			// Restore the environment that was active during class processing
-			// (includes type parameters for generic classes)
-			c.env = deferred.env
-			if deferred.run != nil {
-				deferred.run()
+			if deferred.run == nil && c.awaitingBase[deferred.instanceType] {
+				// Its base is wired after Pass 3 (wireDeferredClassBases).
+				c.postponedMethodBodies = append(c.postponedMethodBodies, deferred)
 				continue
 			}
-			c.strictDeferredMethodBodies = deferred.strict
-			c.currentClassContext = deferred.classContext
-			c.checkMethodBodiesInInstance(deferred.className, deferred.body, deferred.instanceType)
-			c.currentClassContext = nil
-			c.strictDeferredMethodBodies = false
+			c.runDeferredMethodBody(deferred)
 		}
 		c.env = globalEnv
 		c.deferredMethodBodies = nil
@@ -2703,6 +2707,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	}
 	debugPrintf("// --- Checker - Pass 3: Complete ---\n")
 	c.resolveDeferredTypeofMembers(true)
+	c.runPostponedMethodBodies(globalEnv)
 
 	// --- Pass 3.5: Check deferred computed key expressions ---
 	// These are computed property keys from class/interface bodies that were deferred

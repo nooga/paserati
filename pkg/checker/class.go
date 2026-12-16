@@ -679,9 +679,16 @@ func (c *Checker) checkClassDeclaration(node *parser.ClassDeclaration) {
 	instanceType.DisplayName, constructorType.DisplayName = classDisplayName(node.Name.Value), "typeof "+classDisplayName(node.Name.Value)
 	c.inheritStaticMembers(constructorType, instanceType)
 
+	// A class extending a type parameter T is a `typeof C & T`: its value is
+	// also the constructor it was mixed into (tsc's mixin classes).
+	var classValue types.Type = constructorType
+	if mixin, ok := c.mixinBases[instanceType]; ok {
+		classValue = types.NewIntersectionType(constructorType, mixin)
+	}
+
 	// 6. Update the constructor function in the environment (replacing forward reference)
 	// When we reference "Animal", we get the constructor function, not a separate class type
-	if !c.env.Update(node.Name.Value, constructorType) {
+	if !c.env.Update(node.Name.Value, classValue) {
 		c.addError(node.Name, fmt.Sprintf("failed to update class '%s'", node.Name.Value))
 		return
 	}
@@ -2456,7 +2463,7 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 					// Classes are checked before top-level variables and
 					// functions are defined, so the name may still appear;
 					// decide once every declaration is in place.
-					c.deferredHeritageChecks = append(c.deferredHeritageChecks, deferredHeritageCheck{expr: ident, env: c.env})
+					c.deferredHeritageChecks = append(c.deferredHeritageChecks, deferredHeritageCheck{expr: ident, env: c.env, instance: instanceType})
 					return
 				}
 				// tsc: a class's own type parameters are not in scope in its
@@ -2471,6 +2478,12 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 					}
 					return
 				}
+			}
+			if info := c.blockScopedInfoFor(ident.Value); info != nil && info.kind != bsClass && c.deferMethodBodies &&
+				ident.Token != nil && ident.Token.StartPos >= info.pos {
+				// A let/const above the class, defined by a later pass:
+				// its base is wired once it is (wireDeferredClassBases).
+				c.deferredHeritageChecks = append(c.deferredHeritageChecks, deferredHeritageCheck{expr: ident, env: c.env, instance: instanceType, wireOnly: true})
 			}
 			c.reportMissingSuperclass(ident)
 			// Carry on with an any-typed base so later uses of the class resolve.
@@ -2567,6 +2580,11 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 			// If visiting didn't produce a type, it's likely an error already reported
 			constructorType = types.Any
 		}
+		if _, isCall := superClassExpr.(*parser.CallExpression); isCall && constructorType == types.Any && c.deferMethodBodies {
+			// A mixin application of a function Pass 2 declares: wired
+			// once it is (wireDeferredClassBases).
+			c.deferredHeritageChecks = append(c.deferredHeritageChecks, deferredHeritageCheck{env: c.env, instance: instanceType, wireOnly: true, base: superClassExpr})
+		}
 		superType = constructorType
 		exists = true
 	}
@@ -2578,6 +2596,26 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 		return
 	}
 	debugPrintf("// [Checker Class] Constructor resolution successful, exists = true\n")
+
+	// An intersection of constructors (a mixin application's result) is
+	// extended through the constructor it stands for.
+	if it, isIt := types.GetEffectiveType(constructorType).(*types.IntersectionType); isIt {
+		if ctor := c.intersectionConstructor(it); ctor != nil {
+			constructorType, superType = ctor, ctor
+		}
+	}
+	// A base whose type is a type parameter (a mixin's `superClass: T`, T
+	// extends Constructor<Base>) is constructed through its constraint, as
+	// tsc's getBaseConstructorTypeOfClass resolves the apparent type.
+	if tp, isTP := constructorType.(*types.TypeParameterType); isTP {
+		if base, isObj := types.GetEffectiveType(c.baseConstraint(tp, 0)).(*types.ObjectType); isObj && len(base.ConstructSigs()) > 0 {
+			constructorType, superType = base, base
+			if c.mixinBases == nil {
+				c.mixinBases = map[*types.ObjectType]types.Type{}
+			}
+			c.mixinBases[instanceType] = tp
+		}
+	}
 
 	// Verify constructorType is a constructor (class or function)
 	var superObjType *types.ObjectType
@@ -2730,6 +2768,12 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 
 	// Add superclass to BaseTypes for structural inheritance
 	instanceType.Materialize()
+	// A mixin constructor builds an intersection (`C & Base`): each of its
+	// object members is a base.
+	if parts := intersectionInstanceParts(superObjType); parts != nil {
+		instanceType.BaseTypes = append(instanceType.Bases(), parts...)
+		return
+	}
 	instanceType.BaseTypes = append(instanceType.Bases(), superInstanceType)
 
 	if checkerDebug {
@@ -3242,6 +3286,15 @@ func containsReturnWithValue(node parser.Node) bool {
 type deferredHeritageCheck struct {
 	expr *parser.Identifier
 	env  *Environment
+	// instance is the class whose base expr names; wired once the
+	// top-level binding has a type (see wireDeferredClassBases).
+	instance *types.ObjectType
+	// wireOnly marks a let/const declared above the class: it is only
+	// wired, its existence was settled.
+	wireOnly bool
+	// base is a call base (`extends Mixin(Base)`) that read functions
+	// Pass 2 had not declared yet; wired with it instead of expr.
+	base parser.Expression
 }
 
 // reportNonConstructorBase reports TS2507 when the value of an extends clause
@@ -3278,6 +3331,9 @@ func (c *Checker) reportNonConstructorBase(expr parser.Expression, t types.Type)
 // while the class was processed, now that all declarations are bound.
 func (c *Checker) runDeferredHeritageChecks() {
 	for _, check := range c.deferredHeritageChecks {
+		if check.wireOnly {
+			continue
+		}
 		name := check.expr.Value
 		if _, _, found := check.env.Resolve(name); found {
 			resolved, _, _ := check.env.Resolve(name)
