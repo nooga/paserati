@@ -1,5 +1,7 @@
 package vm
 
+import "strings"
+
 // V8 gives every error (and every Error.captureStackTrace target) an own,
 // non-enumerable, configurable "stack" accessor. The frames are captured when
 // the error is created, but the string - the "Name: message" header, or
@@ -113,4 +115,75 @@ func (vm *VM) errorStackFramesForDisplay(obj *PlainObject) string {
 		return StackFramesOnly(v.ToString())
 	}
 	return ""
+}
+
+// inspectError renders an error (an object with an [[ErrorStack]] slot) for
+// Value.Inspect the way Node's util.inspect does: its stack, then any own
+// enumerable properties in braces. Inspect has no VM and must not run user
+// code, so an unread stack is built from data properties and the captured
+// frames, as the "stack" getter would build it without Error.prepareStackTrace.
+func inspectError(obj *PlainObject, depth, maxDepth int) string {
+	text := errorHeaderNoCall(obj)
+	if v, ok := obj.errorStack.Value(); ok {
+		if v.Type() == TypeString {
+			text = v.ToString()
+		} else {
+			text = "[" + text + "]"
+		}
+	} else if frames := formatFrames(obj.errorStack.frames); frames != "" {
+		text += "\n" + frames
+	}
+	var extra []string
+	for i, field := range obj.shape.fields {
+		if !field.enumerable || field.keyKind != KeyKindString || field.name == "stack" {
+			continue
+		}
+		if field.isAccessor {
+			extra = append(extra, field.name+": "+inspectAccessor(obj, field))
+			continue
+		}
+		extra = append(extra, field.name+": "+obj.properties[i].inspectWithDepth(true, depth+1, maxDepth))
+	}
+	if len(extra) > 0 {
+		text += " {" + strings.Join(extra, ", ") + "}"
+	}
+	return text
+}
+
+// errorHeaderNoCall is the stack header ("Name: message") built from data
+// properties only: an accessor or missing name counts as "Error", a missing
+// message as "".
+func errorHeaderNoCall(obj *PlainObject) string {
+	name, message := "Error", ""
+	if v, ok := obj.Get("name"); ok && v.Type() != TypeUndefined {
+		name = v.ToString()
+	}
+	if v, ok := obj.Get("message"); ok && v.Type() != TypeUndefined {
+		message = v.ToString()
+	}
+	switch {
+	case name == "":
+		return message
+	case message == "":
+		return name
+	}
+	return name + ": " + message
+}
+
+// inspectAccessor renders an accessor property as Node does.
+func inspectAccessor(obj *PlainObject, field Field) string {
+	key := keyFromString(field.name)
+	if field.keyKind == KeyKindSymbol {
+		key = keyFromSymbol(field.symbolVal)
+	}
+	g, s, _, _, _ := obj.GetOwnAccessorByKey(key)
+	switch {
+	case g.IsCallable() && s.IsCallable():
+		return "[Getter/Setter]"
+	case g.IsCallable():
+		return "[Getter]"
+	case s.IsCallable():
+		return "[Setter]"
+	}
+	return "undefined"
 }
