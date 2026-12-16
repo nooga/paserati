@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -771,6 +772,11 @@ func (vm *VM) callIntrinsicErrorCtor(ctor Value, message string) (error, bool) {
 }
 
 // NewTypeError constructs a TypeError exception error for builtin helpers to return
+// ErrUnwinding is returned by a native function that detected an exception
+// already being thrown by the VM (from user code it called into). The call
+// boundary drops it in favour of that in-flight exception.
+var ErrUnwinding = errors.New("VM unwinding")
+
 func (vm *VM) NewTypeError(message string) error {
 	return vm.newErrorHelper("TypeError", message)
 }

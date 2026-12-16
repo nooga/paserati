@@ -153,7 +153,19 @@ func (j *JSONInitializer) InitRuntime(ctx *RuntimeContext) error {
 					if !isItem {
 						continue
 					}
-					item, err := getStringValueWithVM(vmInstance, elem)
+					// ToString(v): a String/Number wrapper goes through
+					// ToPrimitive, so its own toString/valueOf are observed.
+					var item string
+					if elem.IsObject() {
+						vmInstance.EnterHelperCall()
+						prim := vmInstance.ToPrimitive(elem, "string")
+						vmInstance.ExitHelperCall()
+						if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
+							return vm.Undefined, nil
+						}
+						elem = prim
+					}
+					item, err = getStringValueWithVM(vmInstance, elem)
 					if err != nil {
 						if err == ErrVMUnwinding {
 							return vm.Undefined, nil

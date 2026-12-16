@@ -146,6 +146,11 @@ func compileRegexEngines(pattern, flags string) *cachedCompiledRegex {
 		if err != nil {
 			compileError = err.Error()
 		}
+	} else if strings.Contains(pattern, "^") || strings.Contains(pattern, `\b`) || strings.Contains(pattern, `\B`) {
+		// RE2 can only search from a non-zero lastIndex by slicing the input,
+		// which makes ^, \b and \B see a false start of input. Keep a regexp2
+		// compilation for those searches (see FindStringSubmatchIndexAt).
+		compiledRegex2, _ = regexp2.Compile(expandUnicodePropertyEscapes(pattern, flags), regexp2ECMAScriptOptions(flags))
 	}
 
 	return &cachedCompiledRegex{
@@ -360,7 +365,7 @@ func (r *RegExpObject) FindStringSubmatchIndex(s string) []int {
 // FindStringSubmatchIndexAt returns the index pairs for the first match starting at or after byteStartAt.
 // Unlike searching a substring, this preserves lookbehind context.
 func (r *RegExpObject) FindStringSubmatchIndexAt(s string, byteStartAt int) []int {
-	if r.compiledRegex != nil {
+	if r.compiledRegex != nil && (byteStartAt == 0 || r.compiledRegex2 == nil) {
 		// stdlib regexp doesn't support lookbehinds, so substring is fine
 		sub := s[byteStartAt:]
 		loc := r.compiledRegex.FindStringSubmatchIndex(sub)
