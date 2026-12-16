@@ -76,6 +76,13 @@ func suggestedExtension(from, spec string) (string, bool) {
 // checkNodeImportFormat reports TS1479 when a CommonJS file imports an
 // ECMAScript module, which would be a require call.
 func (c *Checker) checkNodeImportFormat(source *parser.StringLiteral, loaded interface{}) {
+	c.checkNodeRequireFormat(source, loaded, false)
+}
+
+// checkNodeRequireFormat is checkNodeImportFormat; importEquals marks
+// `import x = require("m")`, a require call in any file, which is TS1471
+// for an ECMAScript module.
+func (c *Checker) checkNodeRequireFormat(source *parser.StringLiteral, loaded interface{}, importEquals bool) {
 	if !c.nodeModuleResolution || !c.nodeRequireESMError {
 		return
 	}
@@ -84,7 +91,14 @@ func (c *Checker) checkNodeImportFormat(source *parser.StringLiteral, loaded int
 	if rec == nil || from == "" || strings.HasPrefix(rec.ResolvedPath, "ambient:") || strings.EqualFold(filepath.Ext(rec.ResolvedPath), ".json") {
 		return
 	}
-	if nodemodules.IsESMFile(from) || !nodemodules.IsESMFile(rec.ResolvedPath) {
+	if !nodemodules.IsESMFile(rec.ResolvedPath) {
+		return
+	}
+	if importEquals {
+		c.addErrorWithCode(source, "TS1471", fmt.Sprintf("Module '%s' cannot be imported using this construct. The specifier only resolves to an ES module, which cannot be imported with 'require'. Use an ECMAScript import instead.", source.Value))
+		return
+	}
+	if nodemodules.IsESMFile(from) {
 		return
 	}
 	c.addErrorWithCode(source, "TS1479", fmt.Sprintf("The current file is a CommonJS module whose imports will produce 'require' calls; however, the referenced file is an ECMAScript module and cannot be imported with 'require'. Consider writing a dynamic 'import(\"%s\")' call instead.", source.Value))
