@@ -12978,6 +12978,14 @@ func (p *Parser) parseImportTypeExpression() Expression {
 		depth := 0
 		for !p.peekTokenIs(lexer.EOF) && !(depth == 0 && p.peekTokenIs(lexer.RPAREN)) {
 			p.nextToken()
+			if p.curToken.Type == lexer.STRING && p.curToken.Literal == "resolution-mode" && p.peekTokenIs(lexer.COLON) {
+				p.nextToken() // ':'
+				if p.peekTokenIs(lexer.STRING) {
+					p.nextToken()
+					ite.ResolutionMode = p.curToken.Literal
+				}
+				continue
+			}
 			switch p.curToken.Type {
 			case lexer.LBRACE, lexer.LPAREN, lexer.LBRACKET:
 				depth++

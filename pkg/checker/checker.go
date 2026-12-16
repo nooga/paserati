@@ -6418,6 +6418,9 @@ func (c *Checker) checkImportDeclaration(node *parser.ImportDeclaration) {
 		return
 	}
 	c.reportUnresolvedModule(node.Source)
+	// A type-only import may pick its resolution mode (`import type { T }
+	// from "pkg" with { "resolution-mode": "require" }`).
+	sourceModulePath = withResolutionMode(sourceModulePath, node.IsTypeOnly, node.Attributes)
 
 	// Validate and process import specifiers
 	for _, spec := range node.Specifiers {
@@ -6444,7 +6447,7 @@ func (c *Checker) checkImportDeclaration(node *parser.ImportDeclaration) {
 			// Use per-specifier type-only flag if available, otherwise fall back to declaration-level flag
 			isTypeOnly := importSpec.IsTypeOnly || node.IsTypeOnly
 			c.processImportBinding(localName, sourceModulePath, importedName, ImportNamed, isTypeOnly)
-			c.reportMissingNamedImport(node, importSpec)
+			c.reportMissingNamedImport(node, importSpec, sourceModulePath)
 
 		case *parser.ImportNamespaceSpecifier:
 			// Namespace import: import * as name from "module"
@@ -6609,7 +6612,8 @@ func moduleNamespace(name string, exports map[string]types.Type) *types.Namespac
 // type, loading the module on first use. It is nil (after TS2307) when the
 // module cannot be loaded.
 func (c *Checker) importTypeNamespace(node *parser.ImportTypeExpression) *types.NamespaceType {
-	if ns, ok := c.importTypeCache[node.Specifier]; ok {
+	spec := withResolutionMode(node.Specifier, true, map[string]string{"resolution-mode": node.ResolutionMode})
+	if ns, ok := c.importTypeCache[spec]; ok {
 		return ns
 	}
 	var ns *types.NamespaceType
@@ -6620,7 +6624,7 @@ func (c *Checker) importTypeNamespace(node *parser.ImportTypeExpression) *types.
 		} else if c.source != nil {
 			from = c.source.Path
 		}
-		if loaded, err := c.moduleLoader.LoadModule(node.Specifier, from); err == nil {
+		if loaded, err := c.moduleLoader.LoadModule(spec, from); err == nil {
 			if rec, ok := loaded.(*modules.ModuleRecord); ok {
 				ns = moduleNamespace(fmt.Sprintf("import(%q)", node.Specifier), rec.Exports)
 			}
@@ -6632,7 +6636,7 @@ func (c *Checker) importTypeNamespace(node *parser.ImportTypeExpression) *types.
 	if c.importTypeCache == nil {
 		c.importTypeCache = map[string]*types.NamespaceType{}
 	}
-	c.importTypeCache[node.Specifier] = ns
+	c.importTypeCache[spec] = ns
 	return ns
 }
 
