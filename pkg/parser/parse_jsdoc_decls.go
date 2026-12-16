@@ -21,6 +21,9 @@ type jsdocRawTag struct {
 	typOff int
 	rest   string
 	tagOff int // offset of the '@'
+	// restOff is the offset of rest's first character (the name of a
+	// @param tag)
+	restOff int
 }
 
 var jsdocTagName = regexp.MustCompile(`^@([A-Za-z]+)`)
@@ -113,10 +116,11 @@ func scanDocTags(src string, start, end int) []jsdocRawTag {
 					restEnd = len(text) - i
 				}
 				tag.rest = strings.TrimSpace(text[i : i+restEnd])
+				tag.restOff = start + i + len(text[i:i+restEnd]) - len(strings.TrimLeft(text[i:i+restEnd], " \t\r"))
 				if tag.typOff < 0 && (tag.name == "property" || tag.name == "prop" || tag.name == "param") {
 					// `@property name {type}`: the type follows the name.
 					line := text[i : i+restEnd]
-					if open := strings.IndexByte(line, '{'); open > 0 && strings.HasSuffix(strings.TrimSpace(line), "}") && jsdocWord.MatchString(strings.TrimSpace(line)) {
+					if open := strings.IndexByte(line, '{'); open > 0 && strings.HasSuffix(strings.TrimSpace(line), "}") && jsdocWord.MatchString(strings.TrimPrefix(strings.TrimSpace(line), "`")) {
 						name := strings.TrimSpace(line[:open])
 						tag.typ = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(line[open+1:]), "}"))
 						tag.typOff = start + i + open + 1

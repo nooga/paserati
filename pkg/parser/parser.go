@@ -65,6 +65,10 @@ type Parser struct {
 	// jsFile marks a JavaScript source, where JSDoc tags type declarations;
 	// jsdocSub marks the throwaway parser of a JSDoc tag type.
 	jsFile, jsdocSub bool
+	// jsdocDiags collects the JSDoc tag errors of a JS file (see
+	// Program.JSDocDiagnostics); jsdocDiagAt dedupes them by position.
+	jsdocDiags  []JSDocDiagnostic
+	jsdocDiagAt map[int]bool
 	// jsdocTemplates caches the names declared by the file's @template tags.
 	jsdocTemplates map[string]bool
 	jsdocDeclared  map[string]bool
@@ -1030,10 +1034,12 @@ func (p *Parser) ParseProgram() (*Program, []errors.PaseratiError) {
 	if p.jsFile && !p.jsdocSub {
 		if p.tscDiagnostics {
 			p.reportJSOnlySyntax(program)
+			p.checkJSDocFunctionTypes()
 		}
 		p.prependJSDocDeclarations(program)
 	}
 	program.UnresolvedPrivateNames = p.unresolvedPrivateNames
+	program.JSDocDiagnostics = p.jsdocDiags
 	program.UsesImportMeta = p.usesImportMeta
 
 	errs := p.dropSuppressedGrammarErrors()

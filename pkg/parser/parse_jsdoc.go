@@ -566,6 +566,7 @@ func (p *Parser) applyJSDocToStatement(stmt Statement, rng [2]int) {
 			if fl, ok := n.Expression.(*FunctionLiteral); ok && fl != nil {
 				p.applyJSDocToFunction(rng, &fl.Parameters, &fl.ReturnTypeAnnotation, &fl.TypeParameters)
 				p.applyJSDocTypeSignature(rng, fl)
+				p.checkJSDocParamTags(rng, fl)
 			}
 			// `/** @param {T} n */ C.prototype.m = function (n) {}`: the tags
 			// of an assignment declaration describe the function assigned,
@@ -583,10 +584,12 @@ func (p *Parser) applyJSDocToStatement(stmt Statement, rng [2]int) {
 				case *FunctionLiteral:
 					if fn != nil {
 						p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &fn.TypeParameters)
+						p.checkJSDocParamTags(rng, fn)
 					}
 				case *ArrowFunctionLiteral:
 					if fn != nil {
 						p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &fn.TypeParameters)
+						p.checkJSDocParamTags(rng, fn)
 					}
 				}
 			}
@@ -616,10 +619,12 @@ func (p *Parser) applyJSDocToVarDeclarator(rng [2]int, d *VarDeclarator) {
 	case *FunctionLiteral:
 		if v != nil {
 			p.applyJSDocToFunction(rng, &v.Parameters, &v.ReturnTypeAnnotation, &v.TypeParameters)
+			p.checkJSDocParamTags(rng, v)
 		}
 	case *ArrowFunctionLiteral:
 		if v != nil {
 			p.applyJSDocToFunction(rng, &v.Parameters, &v.ReturnTypeAnnotation, &v.TypeParameters)
+			p.checkJSDocParamTags(rng, v)
 		}
 	}
 	if d.TypeAnnotation != nil {
@@ -657,6 +662,7 @@ func (p *Parser) applyJSDocToObjectMember(start int, prop *ObjectProperty) {
 		if fn != nil && fn.Value != nil {
 			fl := fn.Value
 			p.applyJSDocToFunction(rng, &fl.Parameters, &fl.ReturnTypeAnnotation, &fl.TypeParameters)
+			p.checkJSDocParamTags(rng, fl)
 		}
 	case *ShorthandMethod:
 		if fn != nil {
