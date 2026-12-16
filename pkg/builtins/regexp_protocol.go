@@ -33,6 +33,8 @@ type regexpRT struct {
 	// original getters of the accessors the algorithms read
 	getters map[string]vm.Value
 	species vm.Value
+	// Annex B legacy static properties (RegExp.$1, RegExp.input, ...)
+	legacy regexpLegacyStatics
 }
 
 // pristineAccessors are the RegExp.prototype accessors whose replacement
@@ -194,6 +196,7 @@ func (r *regexpRT) builtinExecLoc(rx vm.Value, re *vm.RegExpObject, s string) ([
 			return nil, err
 		}
 	}
+	r.legacy.update(re, s, loc)
 	return loc, nil
 }
 
