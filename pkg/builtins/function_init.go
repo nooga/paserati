@@ -186,6 +186,8 @@ func (f *FunctionInitializer) InitRuntime(ctx *RuntimeContext) error {
 		ctorWithProps := vm.NewConstructorWithProps(ctorObj.Arity, ctorObj.Variadic, ctorObj.Name, ctorObj.Fn)
 		ctorPropsObj := ctorWithProps.AsNativeFunctionWithProps()
 		ctorPropsObj.Properties.DefineFixedProperty("prototype", asyncFunctionProto)
+		// %AsyncFunction%'s [[Prototype]] is %Function%.
+		ctorPropsObj.Properties.SetPrototype(functionCtor)
 		asyncFunctionCtor = ctorWithProps
 
 		// Set constructor property on AsyncFunction.prototype
@@ -210,12 +212,24 @@ func (f *FunctionInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// Create %ThrowTypeError% intrinsic - singleton function that throws TypeError
 	// Per ECMAScript spec, this is NOT extensible (unlike normal functions)
 	// Used for strict mode arguments.callee and arguments.caller accessors
+	throwTypeErrorRealm := vmInstance.CurrentRealm()
 	throwTypeErrorFunc := vm.NewNativeFunction(0, false, "ThrowTypeError", func(args []vm.Value) (vm.Value, error) {
 		// Returned, not thrown in-band: an in-band throw followed by a nil
 		// error was lost by vm.Call (a getter invocation) and by a plain
 		// call inside try, so strict arguments.callee read as undefined.
-		return vm.Undefined, vmInstance.NewTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them")
+		return vm.Undefined, vmInstance.NewTypeErrorInRealm(throwTypeErrorRealm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them")
 	})
+	// %ThrowTypeError% is anonymous ("name" is ""), and it is frozen: its
+	// "length" and "name" are non-configurable and it is not extensible.
+	throwTypeErrorFunc.AsNativeFunction().Name = ""
+	if props := vm.EnsureOwnPropertiesTable(throwTypeErrorFunc); props != nil {
+		f := false
+		props.DefineOwnProperty("length", vm.IntegerValue(0), &f, &f, &f)
+		props.DefineOwnProperty("name", vm.NewString(""), &f, &f, &f)
+	}
+	if _, err := objectFreezeWithVM(vmInstance, []vm.Value{throwTypeErrorFunc}); err != nil {
+		return err
+	}
 	vmInstance.ThrowTypeErrorFunc = throwTypeErrorFunc
 	// Function.prototype.caller/arguments use this same %ThrowTypeError%
 	// (10.2.4 AddRestrictedFunctionProperties): one intrinsic, one identity.
@@ -700,11 +714,19 @@ func finishDynamicFunction(vmInstance *vm.VM, template vm.Value, kind, sourceTex
 	// GetPrototypeFromConstructor(newTarget, ...): `class X extends Function`
 	// and Reflect.construct pick the prototype from newTarget.
 	if !newTarget.IsUndefined() {
-		p, err := vmInstance.GetProperty(newTarget, "prototype")
+		intrinsic := map[string]string{
+			"function*":       "%GeneratorFunction.prototype%",
+			"async function*": "%AsyncGeneratorFunction.prototype%",
+			"async function":  "%AsyncFunction.prototype%",
+		}[kind]
+		if intrinsic == "" {
+			intrinsic = "%FunctionPrototype%"
+		}
+		p, err := vmInstance.GetPrototypeFromConstructor(newTarget, intrinsic)
 		if err != nil {
 			return vm.Undefined, err
 		}
-		if p.IsObject() {
+		if p.IsObject() || p.IsCallable() {
 			proto = p
 		}
 	}
@@ -724,6 +746,12 @@ func installDynamicFunctionConstructor(ctx *RuntimeContext, proto *vm.PlainObjec
 		return createDynamicFunction(vmInstance, ctx.Driver, args, realm, kind, name)
 	})
 	ctor.AsNativeFunctionWithProps().Properties.DefineFixedProperty("prototype", vm.NewValueFromPlainObject(proto))
+	// Its [[Prototype]] is %Function%.
+	if fp := vmInstance.FunctionPrototype; fp.Type() == vm.TypeNativeFunctionWithProps {
+		if functionCtor, ok := fp.AsNativeFunctionWithProps().Properties.GetOwn("constructor"); ok && functionCtor.IsCallable() {
+			ctor.AsNativeFunctionWithProps().Properties.SetPrototype(functionCtor)
+		}
+	}
 	f, t := false, true
 	proto.DefineOwnProperty("constructor", ctor, &f, &f, &t)
 }

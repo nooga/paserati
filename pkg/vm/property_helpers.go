@@ -108,7 +108,9 @@ func (vm *VM) handleCallableProperty(objVal Value, propName string) (Value, bool
 	}
 
 	// Special handling for "prototype" property (not available on bound functions)
-	if fn != nil && propName == "prototype" {
+	if fn != nil && propName == "prototype" && (fn.hasIntrinsicPrototype() ||
+		(closure != nil && closure.Properties != nil && closure.Properties.HasOwn("prototype")) ||
+		(fn.Properties != nil && fn.Properties.HasOwn("prototype"))) {
 		if closure != nil {
 			// For closures, use GetPrototypeWithVM which checks closure.Properties first
 			result := closure.GetPrototypeWithVM(vm)

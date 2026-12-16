@@ -673,6 +673,8 @@ func (n *NumberInitializer) InitRuntime(ctx *RuntimeContext) error {
 			case vm.TypeBigInt:
 				// BigInt to Number conversion
 				primitiveValue = arg.ToFloat()
+			case vm.TypeSymbol:
+				return vm.Undefined, vmInstance.NewTypeError("Cannot convert a Symbol value to a number")
 			case vm.TypeNull:
 				primitiveValue = 0
 			case vm.TypeUndefined:
@@ -684,7 +686,7 @@ func (n *NumberInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		// If called with 'new', return a Number wrapper object
 		if vmInstance.IsConstructorCall() {
-			return vmInstance.NewNumberObject(primitiveValue), nil
+			return withNewTargetPrototype(vmInstance, vmInstance.NewNumberObject(primitiveValue), "%NumberPrototype%")
 		}
 		// Otherwise, return primitive number (type coercion)
 		return vm.NumberValue(primitiveValue), nil

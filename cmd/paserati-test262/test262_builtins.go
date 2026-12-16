@@ -106,6 +106,8 @@ func (t *Test262Initializer) InitRuntime(ctx *builtins.RuntimeContext) error {
 		return vm.Undefined, nil
 	}))
 
+	harness262.SetOwn("AbstractModuleSource", builtins.NewAbstractModuleSource(ctx.VM))
+
 	harness262.SetOwn("createRealm", vm.NewNativeFunctionWithProps(0, false, "createRealm", func(args []vm.Value) (vm.Value, error) {
 		// Create a new realm with its own prototypes and symbols
 		newRealm := ctx.VM.CreateRealm()

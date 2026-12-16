@@ -214,10 +214,17 @@ func (p *PromiseInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.Undefined, vmInstance.NewTypeError("Promise resolver " + executor.TypeName() + " is not a function")
 		}
 		// OrdinaryCreateFromConstructor(NewTarget, "%Promise.prototype%")
-		if _, err := vmInstance.GetPrototypeFromConstructor(newTarget, "%PromisePrototype%"); err != nil {
+		proto, err := vmInstance.GetPrototypeFromConstructor(newTarget, "%PromisePrototype%")
+		if err != nil {
 			return vm.Undefined, err
 		}
-		return vmInstance.NewPromiseFromExecutor(executor)
+		promise, err := vmInstance.NewPromiseFromExecutor(executor)
+		if err == nil && proto.IsObject() && proto != vmInstance.PromisePrototype {
+			if p := promise.AsPromise(); p != nil {
+				p.SetPrototype(proto)
+			}
+		}
+		return promise, err
 	})
 	intrinsicPromise = promiseCtor
 	vmInstance.PromiseConstructor = promiseCtor

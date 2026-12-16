@@ -49,6 +49,7 @@ func (vm *VM) NewPromiseInCurrentRealm() (Value, *PromiseObject) {
 		Result:           Undefined,
 		FulfillReactions: []PromiseReaction{},
 		RejectReactions:  []PromiseReaction{},
+		prototype:        vm.PromisePrototype,
 	}
 	return Value{typ: TypePromise, obj: unsafe.Pointer(promiseObj)}, promiseObj
 }

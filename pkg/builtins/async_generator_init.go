@@ -88,7 +88,7 @@ func (g *AsyncGeneratorInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Set the .prototype property to AsyncGeneratorPrototype
 	// Per ECMAScript: AsyncGeneratorFunction.prototype.prototype === AsyncGenerator.prototype
-	w, e, c := false, false, false // writable=false, enumerable=false, configurable=false
+	w, e, c := false, false, true // writable=false, enumerable=false, configurable=true
 	asyncGeneratorFunctionProto.DefineOwnProperty("prototype", vmInstance.AsyncGeneratorPrototype, &w, &e, &c)
 	// AsyncGenerator.prototype.constructor is %AsyncGeneratorFunction.prototype%
 	// (27.6.1.1): { writable: false, enumerable: false, configurable: true }.

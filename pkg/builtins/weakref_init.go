@@ -89,13 +89,13 @@ func (w *WeakRefInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Add [Symbol.toStringTag] property
 	if vmInstance.SymbolToStringTag.Type() == vm.TypeSymbol {
-		falseVal := false
+		falseVal, trueVal := false, true
 		weakRefProto.DefineOwnPropertyByKey(
 			vm.NewSymbolKey(vmInstance.SymbolToStringTag),
 			vm.NewString("WeakRef"),
 			&falseVal, // writable: false
 			&falseVal, // enumerable: false
-			&falseVal, // configurable: false
+			&trueVal,  // configurable: true
 		)
 	}
 
@@ -120,7 +120,7 @@ func (w *WeakRefInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// Target must be an object. Per ECMAScript, functions are objects (Type
 		// of a function value is "object"), so callables are valid WeakRef
 		// targets — IsObject alone excludes them.
-		if !target.IsObject() && !target.IsCallable() {
+		if !target.CanBeHeldWeakly() {
 			return vm.Undefined, vmInstance.NewTypeError("WeakRef constructor argument must be an object")
 		}
 

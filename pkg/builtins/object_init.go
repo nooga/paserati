@@ -6025,7 +6025,9 @@ func objectGetOwnPropertyDescriptorWithVM(vmInstance *vm.VM, args []vm.Value) (v
 			}
 			return vm.Undefined, nil
 		}
-		if propName == "name" && !nf.DeletedName {
+		// A table entry (Object.freeze, defineProperty) is authoritative.
+		tableHasIntrinsic := nf.Properties != nil && (propName == "name" || propName == "length") && nf.Properties.HasOwn(propName)
+		if propName == "name" && !nf.DeletedName && !tableHasIntrinsic {
 			descriptor := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
 			descriptor.SetOwn("value", vm.NewString(nf.Name))
 			descriptor.SetOwn("writable", vm.BooleanValue(false))
@@ -6033,7 +6035,7 @@ func objectGetOwnPropertyDescriptorWithVM(vmInstance *vm.VM, args []vm.Value) (v
 			descriptor.SetOwn("configurable", vm.BooleanValue(true))
 			return vm.NewValueFromPlainObject(descriptor), nil
 		}
-		if propName == "length" && !nf.DeletedLength {
+		if propName == "length" && !nf.DeletedLength && !tableHasIntrinsic {
 			descriptor := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
 			descriptor.SetOwn("value", vm.NumberValue(float64(nf.Arity)))
 			descriptor.SetOwn("writable", vm.BooleanValue(false))
