@@ -1939,6 +1939,9 @@ func (v Value) inspectWithDepth(nested bool, depth int, maxDepth int) string {
 				return dateString
 			}
 		}
+		if obj.errorStack != nil {
+			return inspectError(obj, depth, maxDepth)
+		}
 		var b strings.Builder
 		b.WriteString("{")
 		for i, field := range obj.shape.fields {
@@ -1947,6 +1950,10 @@ func (v Value) inspectWithDepth(nested bool, depth int, maxDepth int) string {
 			}
 			b.WriteString(field.name)
 			b.WriteString(": ")
+			if field.isAccessor {
+				b.WriteString(inspectAccessor(obj, field))
+				continue
+			}
 			b.WriteString(obj.properties[i].inspectWithDepth(true, depth+1, maxDepth))
 		}
 		b.WriteString("}")

@@ -652,7 +652,10 @@ func (vm *VM) CaptureStackTraceExcluding(target *FunctionObject) string {
 	return vm.formatStackFrames(vm.getStackFramesExcluding(target))
 }
 
-func (vm *VM) formatStackFrames(frames []StackFrame) string {
+func (vm *VM) formatStackFrames(frames []StackFrame) string { return formatFrames(frames) }
+
+// formatFrames is formatStackFrames without a VM, for Value.Inspect.
+func formatFrames(frames []StackFrame) string {
 	if len(frames) == 0 {
 		return ""
 	}

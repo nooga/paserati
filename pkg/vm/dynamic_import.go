@@ -169,8 +169,8 @@ func (vm *VM) dynamicImport(specifierValue, options Value, flags byte, modulePat
 			return rejectWith(vm.NewSyntaxError(errorMsg))
 		}
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("Error"))
-		errObj.SetOwn("message", NewString(errorMsg))
+		errObj.SetOwnNonEnumerable("name", NewString("Error"))
+		errObj.SetOwnNonEnumerable("message", NewString(errorMsg))
 		return reject(NewValueFromPlainObject(errObj))
 	}
 	if phase == ImportPhaseSource {
@@ -179,8 +179,8 @@ func (vm *VM) dynamicImport(specifierValue, options Value, flags byte, modulePat
 	}
 	if !ctxExists {
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("Error"))
-		errObj.SetOwn("message", NewString(fmt.Sprintf("Module '%s' was loaded but context is missing", specifier)))
+		errObj.SetOwnNonEnumerable("name", NewString("Error"))
+		errObj.SetOwnNonEnumerable("message", NewString(fmt.Sprintf("Module '%s' was loaded but context is missing", specifier)))
 		return reject(NewValueFromPlainObject(errObj))
 	}
 	vm.resolvePromise(promiseObj, namespaceObj)

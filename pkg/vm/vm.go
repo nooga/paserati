@@ -4702,14 +4702,14 @@ startExecution:
 								excVal = res
 							} else {
 								errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-								errObj.SetOwn("name", NewString("Error"))
-								errObj.SetOwn("message", NewString(err.Error()))
+								errObj.SetOwnNonEnumerable("name", NewString("Error"))
+								errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 								excVal = NewValueFromPlainObject(errObj)
 							}
 						} else {
 							errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-							errObj.SetOwn("name", NewString("Error"))
-							errObj.SetOwn("message", NewString(err.Error()))
+							errObj.SetOwnNonEnumerable("name", NewString("Error"))
+							errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 							excVal = NewValueFromPlainObject(errObj)
 						}
 					}
@@ -4952,14 +4952,14 @@ startExecution:
 								excVal = res
 							} else {
 								errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-								errObj.SetOwn("name", NewString("Error"))
-								errObj.SetOwn("message", NewString(err.Error()))
+								errObj.SetOwnNonEnumerable("name", NewString("Error"))
+								errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 								excVal = NewValueFromPlainObject(errObj)
 							}
 						} else {
 							errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-							errObj.SetOwn("name", NewString("Error"))
-							errObj.SetOwn("message", NewString(err.Error()))
+							errObj.SetOwnNonEnumerable("name", NewString("Error"))
+							errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 							excVal = NewValueFromPlainObject(errObj)
 						}
 					}
@@ -6702,14 +6702,14 @@ startExecution:
 							excVal = res
 						} else {
 							errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-							errObj.SetOwn("name", NewString("Error"))
-							errObj.SetOwn("message", NewString(err.Error()))
+							errObj.SetOwnNonEnumerable("name", NewString("Error"))
+							errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 							excVal = NewValueFromPlainObject(errObj)
 						}
 					} else {
 						errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-						errObj.SetOwn("name", NewString("Error"))
-						errObj.SetOwn("message", NewString(err.Error()))
+						errObj.SetOwnNonEnumerable("name", NewString("Error"))
+						errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 						excVal = NewValueFromPlainObject(errObj)
 					}
 				}
@@ -11795,15 +11795,15 @@ startExecution:
 						} else {
 							// Fallback plain object if calling Error failed
 							errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-							errObj.SetOwn("name", NewString("Error"))
-							errObj.SetOwn("message", NewString(err.Error()))
+							errObj.SetOwnNonEnumerable("name", NewString("Error"))
+							errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 							excVal = NewValueFromPlainObject(errObj)
 						}
 					} else {
 						// Fallback if Error is unavailable
 						errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-						errObj.SetOwn("name", NewString("Error"))
-						errObj.SetOwn("message", NewString(err.Error()))
+						errObj.SetOwnNonEnumerable("name", NewString("Error"))
+						errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 						excVal = NewValueFromPlainObject(errObj)
 					}
 				}
@@ -14552,14 +14552,14 @@ startExecution:
 							excVal = res
 						} else {
 							errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-							errObj.SetOwn("name", NewString("Error"))
-							errObj.SetOwn("message", NewString(err.Error()))
+							errObj.SetOwnNonEnumerable("name", NewString("Error"))
+							errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 							excVal = NewValueFromPlainObject(errObj)
 						}
 					} else {
 						errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-						errObj.SetOwn("name", NewString("Error"))
-						errObj.SetOwn("message", NewString(err.Error()))
+						errObj.SetOwnNonEnumerable("name", NewString("Error"))
+						errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 						excVal = NewValueFromPlainObject(errObj)
 					}
 				}
@@ -14654,14 +14654,14 @@ startExecution:
 							excVal = res
 						} else {
 							errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-							errObj.SetOwn("name", NewString("Error"))
-							errObj.SetOwn("message", NewString(err.Error()))
+							errObj.SetOwnNonEnumerable("name", NewString("Error"))
+							errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 							excVal = NewValueFromPlainObject(errObj)
 						}
 					} else {
 						errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-						errObj.SetOwn("name", NewString("Error"))
-						errObj.SetOwn("message", NewString(err.Error()))
+						errObj.SetOwnNonEnumerable("name", NewString("Error"))
+						errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
 						excVal = NewValueFromPlainObject(errObj)
 					}
 				}
@@ -22481,8 +22481,8 @@ func (vm *VM) createTypeError(message string) Value {
 	if !exists || typeErrorCtor.Type() == TypeUndefined {
 		// Fallback: create a basic error object
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("TypeError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("TypeError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.installErrorStackQuiet(errObj)
 		return NewValueFromPlainObject(errObj)
 	}
@@ -22492,8 +22492,8 @@ func (vm *VM) createTypeError(message string) Value {
 	if err != nil {
 		// Fallback if constructor call fails
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("TypeError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("TypeError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.installErrorStackQuiet(errObj)
 		return NewValueFromPlainObject(errObj)
 	}
@@ -23028,8 +23028,8 @@ func (vm *VM) ThrowTypeError(message string) {
 	if !exists || typeErrorCtor.Type() == TypeUndefined || vm.constructingIntrinsicError {
 		// Fallback: create a basic error object
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("TypeError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("TypeError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
@@ -23043,8 +23043,8 @@ func (vm *VM) ThrowTypeError(message string) {
 	if err != nil {
 		// Fallback if constructor call fails
 		errObj := NewObject(vm.TypeErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("TypeError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("TypeError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
@@ -23082,8 +23082,8 @@ func (vm *VM) ThrowReferenceError(message string) {
 		// avoid recursion. Use Undefined as prototype to avoid any potential
 		// issues with prototype access.
 		errObj := NewObject(Undefined).AsPlainObject()
-		errObj.SetOwn("name", NewString("ReferenceError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("ReferenceError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
 	}
@@ -23095,8 +23095,8 @@ func (vm *VM) ThrowReferenceError(message string) {
 	if !exists || refErrorCtor.Type() == TypeUndefined {
 		// Fallback: create a basic error object
 		errObj := NewObject(vm.ReferenceErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("ReferenceError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("ReferenceError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
@@ -23107,8 +23107,8 @@ func (vm *VM) ThrowReferenceError(message string) {
 	if err != nil {
 		// Fallback if constructor call fails
 		errObj := NewObject(vm.ReferenceErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("ReferenceError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("ReferenceError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
@@ -23125,8 +23125,8 @@ func (vm *VM) ThrowSyntaxError(message string) {
 	if !exists || syntaxErrorCtor.Type() == TypeUndefined || vm.constructingIntrinsicError {
 		// Fallback: create a basic error object
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("SyntaxError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("SyntaxError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
@@ -23140,8 +23140,8 @@ func (vm *VM) ThrowSyntaxError(message string) {
 	if err != nil {
 		// Fallback if constructor call fails
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("SyntaxError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("SyntaxError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
@@ -23166,8 +23166,8 @@ func (vm *VM) ThrowSyntaxError(message string) {
 // over.
 func (vm *VM) newStackOverflowError() Value {
 	errObj := NewObject(vm.currentRealm.RangeErrorPrototype).AsPlainObject()
-	errObj.SetOwn("name", NewString("RangeError"))
-	errObj.SetOwn("message", NewString("Maximum call stack size exceeded"))
+	errObj.SetOwnNonEnumerable("name", NewString("RangeError"))
+	errObj.SetOwnNonEnumerable("message", NewString("Maximum call stack size exceeded"))
 	vm.installErrorStackQuiet(errObj)
 	return NewValueFromPlainObject(errObj)
 }
@@ -23180,8 +23180,8 @@ func (vm *VM) ThrowRangeError(message string) {
 	if !exists || rangeErrorCtor.Type() == TypeUndefined || vm.constructingIntrinsicError {
 		// Fallback: create a basic error object
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("RangeError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("RangeError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
@@ -23195,8 +23195,8 @@ func (vm *VM) ThrowRangeError(message string) {
 	if err != nil {
 		// Fallback if constructor call fails
 		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-		errObj.SetOwn("name", NewString("RangeError"))
-		errObj.SetOwn("message", NewString(message))
+		errObj.SetOwnNonEnumerable("name", NewString("RangeError"))
+		errObj.SetOwnNonEnumerable("message", NewString(message))
 		vm.installErrorStackQuiet(errObj)
 		vm.throwException(NewValueFromPlainObject(errObj))
 		return
