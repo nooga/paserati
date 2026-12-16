@@ -15,14 +15,14 @@ func isConstructor(v vm.Value) bool {
 	switch v.Type() {
 	case vm.TypeFunction:
 		fn := vm.AsFunction(v)
-		// Arrow functions, generators, and async functions are not constructors
-		if fn.IsArrowFunction || fn.IsGenerator || fn.IsAsync {
+		// Arrow functions, methods, generators, and async functions are not constructors
+		if fn.IsArrowFunction || fn.IsGenerator || fn.IsAsync || (fn.IsMethod && !fn.IsClassConstructor) {
 			return false
 		}
 		return true
 	case vm.TypeClosure:
 		cl := vm.AsClosure(v)
-		if cl.Fn.IsArrowFunction || cl.Fn.IsGenerator || cl.Fn.IsAsync {
+		if cl.Fn.IsArrowFunction || cl.Fn.IsGenerator || cl.Fn.IsAsync || (cl.Fn.IsMethod && !cl.Fn.IsClassConstructor) {
 			return false
 		}
 		return true

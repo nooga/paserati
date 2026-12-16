@@ -2247,6 +2247,22 @@ func (vm *VM) Call(fn Value, thisValue Value, args []Value) (Value, error) {
 	}
 }
 
+// isConstructorFunctionObject is IsConstructor's rule for a compiled function.
+// Arrow functions, plain async functions and non-generator methods and
+// accessors are not constructors. Generator functions still answer true:
+// Object.getOwnPropertyNames relies on that to decide whether a function has
+// an own "prototype" (see tests/scripts/getownpropertynames_prototype_guard.ts),
+// and `new` rejects them separately through hasConstruct.
+func isConstructorFunctionObject(f *FunctionObject) bool {
+	if f.IsClassConstructor {
+		return true
+	}
+	if f.IsArrowFunction || (f.IsAsync && !f.IsGenerator) {
+		return false
+	}
+	return !f.IsMethod || f.IsGenerator
+}
+
 // IsConstructor checks if a value can be used as a constructor
 func (vm *VM) IsConstructor(val Value) bool {
 	switch val.Type() {
@@ -2255,12 +2271,9 @@ func (vm *VM) IsConstructor(val Value) bool {
 	case TypeNativeFunctionWithProps:
 		return val.AsNativeFunctionWithProps().IsConstructor
 	case TypeClosure:
-		cl := val.AsClosure()
-		// Arrow functions and async (non-generator) functions cannot be constructors
-		return !cl.Fn.IsArrowFunction && !(cl.Fn.IsAsync && !cl.Fn.IsGenerator)
+		return isConstructorFunctionObject(val.AsClosure().Fn)
 	case TypeFunction:
-		fn := val.AsFunction()
-		return !fn.IsArrowFunction && !(fn.IsAsync && !fn.IsGenerator)
+		return isConstructorFunctionObject(val.AsFunction())
 	case TypeBoundFunction:
 		// Bound functions inherit constructability from the original
 		return vm.IsConstructor(val.AsBoundFunction().OriginalFunction)
