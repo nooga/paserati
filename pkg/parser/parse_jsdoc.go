@@ -562,6 +562,7 @@ func (p *Parser) applyJSDocTypeSignature(rng [2]int, fl *FunctionLiteral) {
 
 // applyJSDocToStatement is the JS-file hook run on every documented statement.
 func (p *Parser) applyJSDocToStatement(stmt Statement, rng [2]int) {
+	p.checkJSDocAugments(stmt, rng)
 	switch n := stmt.(type) {
 	case *ExportNamedDeclaration:
 		if n != nil && n.Declaration != nil {
@@ -578,6 +579,17 @@ func (p *Parser) applyJSDocToStatement(stmt Statement, rng [2]int) {
 			// of an assignment declaration describe the function assigned,
 			// through a chain `a = b = function () {}` too.
 			if ae, ok := n.Expression.(*AssignmentExpression); ok && ae != nil && ae.Operator == "=" {
+				if m, ok := ae.Left.(*MemberExpression); ok && m != nil {
+					if _, isThis := m.Object.(*ThisExpression); isThis {
+						for _, t := range p.docTags(rng) {
+							if t.name == "type" && t.typOff >= 0 {
+								src, _, _ := jsdocTypeToTS(t.typ)
+								ae.JSDocType = p.parseJSDocTypeIn(src, docPad(p.l.Input(), t.typOff), p.fileTemplateNames())
+								break
+							}
+						}
+					}
+				}
 				v := ae.Value
 				for {
 					inner, ok := v.(*AssignmentExpression)

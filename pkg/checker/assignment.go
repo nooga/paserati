@@ -11,6 +11,9 @@ import (
 )
 
 func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
+	if c.jsCtorActive != nil && c.jsCtorThisAssignment(node) {
+		return
+	}
 	expando, expandoName := c.expandoAssignmentTarget(node)
 	if expando != nil {
 		// The property exists from its first assignment on; its type is

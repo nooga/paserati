@@ -287,6 +287,10 @@ type Checker struct {
 	// jsLiteralThis is the instance type `this` has in the methods of a
 	// `F.prototype = { ... }` object literal.
 	jsLiteralThis map[*parser.ObjectLiteral]types.Type
+	// jsCtorBodies maps a JS constructor function's body to it; jsCtorActive
+	// is the constructor whose body is being checked.
+	jsCtorBodies map[*parser.BlockStatement]*jsCtor
+	jsCtorActive *jsCtor
 	expandoProps  map[expandoKey]bool
 
 	// inferTopParam and inferSig describe the parameter and the
@@ -2546,7 +2550,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		c.validateParamListBasic(funcLit.Parameters)
 		c.noteImplicitAnyParameters(&FunctionCheckContext{Parameters: funcLit.Parameters, RestParameter: funcLit.RestParameter})
 		c.hoistFunctionBodyVars(funcLit.Body)
-		c.visit(funcLit.Body) // Use funcEnv implicitly
+		c.visitFunctionBody(funcLit.Body) // Use funcEnv implicitly
 		c.checkMissingReturn(funcLit.ReturnTypeAnnotation, funcSignature.ReturnType, funcLit.Body, funcLit.IsAsync, funcLit.IsGenerator)
 
 		// Determine Final ACTUAL Return Type

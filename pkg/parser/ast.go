@@ -796,6 +796,9 @@ type AssignmentExpression struct {
 	Left               Expression   // The target of the assignment (must be Identifier for now)
 	Value              Expression   // The value being assigned
 	IsFieldInitializer bool         // True for class field initializer assignments (eval forbids 'arguments')
+	// JSDocType is the `@type {T}` tag of a JS assignment declaration
+	// (`/** @type {T} */ this.x = v`): the declared type of the property.
+	JSDocType Expression
 }
 
 func (ae *AssignmentExpression) expressionNode()      {}
