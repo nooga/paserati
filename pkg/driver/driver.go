@@ -806,8 +806,9 @@ func (p *Paserati) AddResolver(resolver modules.ModuleResolver) {
 	p.moduleLoader.AddResolver(resolver)
 }
 
-// PreloadAllNativeModules loads every declared native module and registers
-// its exports on the shared heap so nested ESM files can import them.
+// PreloadAllNativeModules loads every declared native module up front. Its
+// exports are reached through import bindings (OpGetModuleExport) only; they
+// are never copied into the global scope (#747).
 func (p *Paserati) PreloadAllNativeModules() error {
 	if p.nativeResolver == nil {
 		return nil
@@ -818,12 +819,8 @@ func (p *Paserati) PreloadAllNativeModules() error {
 			continue
 		}
 		seen[mod] = true
-		rec, err := p.LoadModule(name, ".")
-		if err != nil {
+		if _, err := p.LoadModule(name, "."); err != nil {
 			return err
-		}
-		if concrete, ok := rec.(*modules.ModuleRecord); ok {
-			p.registerNativeModuleExports(concrete)
 		}
 	}
 	return nil
@@ -858,11 +855,6 @@ func (p *Paserati) CompileModule(filename string) (*vm.Chunk, []errors.PaseratiE
 			Msg:      fmt.Sprintf("Module error: %s", moduleRecord.Error.Error()),
 		}
 		return nil, []errors.PaseratiError{compileErr}
-	}
-
-	// Register native module exports with HeapAlloc before compilation
-	if moduleRecord.IsNativeModule() {
-		p.registerNativeModuleExports(moduleRecord)
 	}
 
 	// Enable module mode in the checker and compiler for this specific module
@@ -1234,11 +1226,6 @@ func (p *Paserati) RunModuleWithValue(filename string) (vm.Value, []errors.Paser
 			Msg:      fmt.Sprintf("Module '%s' has no AST (possibly not parsed)", filename),
 		}
 		return vm.Undefined, []errors.PaseratiError{moduleErr}, nil
-	}
-
-	// Register native module exports with HeapAlloc before any processing
-	if moduleRecord.IsNativeModule() {
-		p.registerNativeModuleExports(moduleRecord)
 	}
 
 	// Check if module already has a compiled chunk from the loader
@@ -2001,39 +1988,6 @@ func (p *Paserati) collectExportedValuesForModule(moduleRecord *modules.ModuleRe
 	return exports
 }
 
-// registerNativeModuleExports registers native module exports with the HeapAlloc system
-// This ensures that when other modules import from native modules, the compiler can
-// find the correct global indices for the imported names
-func (p *Paserati) registerNativeModuleExports(moduleRecord *modules.ModuleRecord) {
-	if !moduleRecord.IsNativeModule() {
-		return
-	}
-
-	exportValues := moduleRecord.RealmExportValues(p.vmInstance)
-	if debugDriver {
-		debugPrintf("// [Driver] Registering %d native module exports with HeapAlloc\n", len(exportValues))
-	}
-
-	// Get the HeapAlloc instance from the compiler
-	heapAlloc := p.compiler.GetHeapAlloc()
-	if heapAlloc == nil {
-		debugPrintf("// [Driver] Warning: No HeapAlloc available, cannot register native module exports\n")
-		return
-	}
-
-	// Register each export with the HeapAlloc and set the value in the VM heap
-	for exportName, exportValue := range exportValues {
-		// Get or assign a global index for this export name
-		globalIndex := heapAlloc.GetOrAssignIndex(exportName)
-		debugPrintf("// [Driver] Registered native export '%s' at global index %d\n", exportName, globalIndex)
-
-		// Set the value directly in the VM's heap
-		if err := p.vmInstance.GetHeap().Set(globalIndex, exportValue); err != nil {
-			debugPrintf("// [Driver] Warning: Failed to set native export '%s' in VM heap: %v\n", exportName, err)
-		}
-	}
-}
-
 // tryGetExportValue attempts to get the runtime value of an exported variable
 // This looks up the variable in the VM's global space or symbol table
 func (p *Paserati) tryGetExportValue(exportName string) (vm.Value, bool) {
@@ -2089,18 +2043,14 @@ func (p *Paserati) preloadNativeModules(program *parser.Program) errors.Paserati
 					if p.nativeResolver.CanResolve(modulePath) {
 						debugPrintf("// [Driver] Preloading native module: %s\n", modulePath)
 
-						// Load the native module through the module loader
-						moduleRecord, err := p.moduleLoader.LoadModule(modulePath, ".")
-						if err != nil {
+						// Load the native module through the module loader.
+						// Importers read its exports with OpGetModuleExport;
+						// they are not copied into the global scope (#747).
+						if _, err := p.moduleLoader.LoadModule(modulePath, "."); err != nil {
 							return &errors.CompileError{
 								Position: errors.Position{Line: 0, Column: 0},
 								Msg:      fmt.Sprintf("Failed to preload native module '%s': %v", modulePath, err),
 							}
-						}
-
-						// Register its exports with HeapAlloc
-						if concreteRecord, ok := moduleRecord.(*modules.ModuleRecord); ok {
-							p.registerNativeModuleExports(concreteRecord)
 						}
 					}
 				}

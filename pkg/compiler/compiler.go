@@ -2237,75 +2237,11 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 
 		// 1) Hoist function declarations within this block (function-scoped hoisting)
 		if len(node.HoistedDeclarations) > 0 {
-			debugPrintf("// [BlockStatement] Processing %d hoisted declarations\n", len(node.HoistedDeclarations))
-			// Sort hoisted function names for deterministic compilation order
-			// Go maps have non-deterministic iteration order, which can cause
-			// different register/spill slot assignments between runs
-			hoistedNames := make([]string, 0, len(node.HoistedDeclarations))
-			for name := range node.HoistedDeclarations {
-				hoistedNames = append(hoistedNames, name)
+			usedSpill, err := c.emitHoistedFunctionDeclarations(node.HoistedDeclarations, spillTempReg)
+			if err != nil {
+				return BadRegister, err
 			}
-			sort.Strings(hoistedNames)
-			// Pre-allocate registers (or spill slots) for all hoisted function names to enable mutual recursion with stable locations
-			//
-			// Must check only THIS scope chain (stopping at c.scopeBoundary), not the
-			// full Resolve() walk: Resolve() crosses straight into the enclosing
-			// compiler's symbol table (a function scope's Outer chain links directly to
-			// its enclosing compiler's currentSymbolTable - see newFunctionCompiler), so
-			// it can find a same-named binding from an OUTER function (e.g. an outer
-			// `var Foo`) and conclude this hoisted `function Foo` is "already defined"
-			// purely because of that unrelated outer binding, skipping the local
-			// register allocation below entirely. Per ECMAScript, a function
-			// declaration must always get its own binding in its own scope, shadowing
-			// any outer variable of the same name for every reference within that
-			// scope - it must never be conflated with, or skip allocation because of,
-			// an outer scope's same-named symbol. When that happened, the later emit
-			// loop's `c.currentSymbolTable.Resolve(name)` would also cross into the
-			// outer scope and reuse the OUTER function's register number as if it were
-			// local, emitting an OpClosure into a register index that could be beyond
-			// this (inner) function's own RegisterSize, causing a VM index-out-of-range
-			// panic - while every *reference* to the name elsewhere in this same scope
-			// (correctly, via isDefinedInEnclosingCompiler) resolved to an upvalue
-			// capture of the outer binding, so the two disagreed on which binding
-			// "Foo" was (#406).
-			for _, name := range hoistedNames {
-				if sym, _, found := c.currentSymbolTable.ResolveUpTo(name, c.scopeBoundary); !found || sym.Register == nilRegister {
-					reg, ok := c.regAlloc.TryAllocForVariable()
-					if ok {
-						c.currentSymbolTable.Define(name, reg)
-						c.regAlloc.Pin(reg)
-						debugPrintf("// [HoistedFunc] Pre-defined function '%s' in register R%d\n", name, reg)
-					} else {
-						// Variable register threshold reached, use spilling for hoisted function
-						spillIdx := c.AllocSpillSlot()
-						c.currentSymbolTable.DefineSpilled(name, spillIdx)
-						debugPrintf("// [HoistedFunc] Pre-defined function '%s' in SPILL SLOT %d\n", name, spillIdx)
-					}
-				}
-			}
-			// Compile each hoisted function and emit its closure into the preallocated register or spill slot
-			for _, name := range hoistedNames {
-				decl := node.HoistedDeclarations[name]
-				if funcLit, ok := decl.(*parser.FunctionLiteral); ok {
-					funcConstIndex, freeSymbols, err := c.compileFunctionLiteral(funcLit, name)
-					if err != nil {
-						return BadRegister, err
-					}
-					// Get the preallocated location for this name
-					sym, _, _ := c.currentSymbolTable.Resolve(name)
-					if sym.IsSpilled {
-						// Emit closure into temp register, then store to spill slot
-						spillTempUsed = true
-						c.emitClosure(spillTempReg, funcConstIndex, funcLit, freeSymbols)
-						c.emitStoreSpill(sym.SpillIndex, spillTempReg, funcLit.Token.Line)
-						debugPrintf("// [HoistedFunc] Emitted closure for '%s' to spill slot %d via temp R%d\n", name, sym.SpillIndex, spillTempReg)
-					} else {
-						bindingReg := sym.Register
-						c.emitClosure(bindingReg, funcConstIndex, funcLit, freeSymbols)
-						debugPrintf("// [HoistedFunc] Emitted closure for '%s' to register R%d\n", name, bindingReg)
-					}
-				}
-			}
+			spillTempUsed = spillTempUsed || usedSpill
 		}
 
 		// Free spillTempReg (the remaining temp pool register)
@@ -6283,4 +6219,85 @@ func (c *Compiler) widenedType(t types.Type) types.Type {
 		return c.typeChecker.Relation().GetWidenedType(t)
 	}
 	return (&types.Relation{StrictNullChecks: true}).GetWidenedType(t)
+}
+
+// emitHoistedFunctionDeclarations binds every function declaration hoisted to
+// the current scope before any of them is compiled, so each body can refer to
+// any sibling (mutual recursion, forward references), then emits the closures.
+// spillTempReg is a scratch register for a binding that had to be spilled.
+func (c *Compiler) emitHoistedFunctionDeclarations(hoisted map[string]parser.Expression, spillTempReg Register) (bool, errors.PaseratiError) {
+	spillTempUsed := false
+	if len(hoisted) > 0 {
+		debugPrintf("// [BlockStatement] Processing %d hoisted declarations\n", len(hoisted))
+		// Sort hoisted function names for deterministic compilation order
+		// Go maps have non-deterministic iteration order, which can cause
+		// different register/spill slot assignments between runs
+		hoistedNames := make([]string, 0, len(hoisted))
+		for name := range hoisted {
+			hoistedNames = append(hoistedNames, name)
+		}
+		sort.Strings(hoistedNames)
+		// Pre-allocate registers (or spill slots) for all hoisted function names to enable mutual recursion with stable locations
+		//
+		// Must check only THIS scope chain (stopping at c.scopeBoundary), not the
+		// full Resolve() walk: Resolve() crosses straight into the enclosing
+		// compiler's symbol table (a function scope's Outer chain links directly to
+		// its enclosing compiler's currentSymbolTable - see newFunctionCompiler), so
+		// it can find a same-named binding from an OUTER function (e.g. an outer
+		// `var Foo`) and conclude this hoisted `function Foo` is "already defined"
+		// purely because of that unrelated outer binding, skipping the local
+		// register allocation below entirely. Per ECMAScript, a function
+		// declaration must always get its own binding in its own scope, shadowing
+		// any outer variable of the same name for every reference within that
+		// scope - it must never be conflated with, or skip allocation because of,
+		// an outer scope's same-named symbol. When that happened, the later emit
+		// loop's `c.currentSymbolTable.Resolve(name)` would also cross into the
+		// outer scope and reuse the OUTER function's register number as if it were
+		// local, emitting an OpClosure into a register index that could be beyond
+		// this (inner) function's own RegisterSize, causing a VM index-out-of-range
+		// panic - while every *reference* to the name elsewhere in this same scope
+		// (correctly, via isDefinedInEnclosingCompiler) resolved to an upvalue
+		// capture of the outer binding, so the two disagreed on which binding
+		// "Foo" was (#406).
+		for _, name := range hoistedNames {
+			if sym, _, found := c.currentSymbolTable.ResolveUpTo(name, c.scopeBoundary); !found || sym.Register == nilRegister {
+				reg, ok := c.regAlloc.TryAllocForVariable()
+				if ok {
+					c.currentSymbolTable.Define(name, reg)
+					c.regAlloc.Pin(reg)
+					debugPrintf("// [HoistedFunc] Pre-defined function '%s' in register R%d\n", name, reg)
+				} else {
+					// Variable register threshold reached, use spilling for hoisted function
+					spillIdx := c.AllocSpillSlot()
+					c.currentSymbolTable.DefineSpilled(name, spillIdx)
+					debugPrintf("// [HoistedFunc] Pre-defined function '%s' in SPILL SLOT %d\n", name, spillIdx)
+				}
+			}
+		}
+		// Compile each hoisted function and emit its closure into the preallocated register or spill slot
+		for _, name := range hoistedNames {
+			decl := hoisted[name]
+			if funcLit, ok := decl.(*parser.FunctionLiteral); ok {
+				funcConstIndex, freeSymbols, err := c.compileFunctionLiteral(funcLit, name)
+				if err != nil {
+					return spillTempUsed, err
+				}
+				// Get the preallocated location for this name
+				sym, _, _ := c.currentSymbolTable.Resolve(name)
+				if sym.IsSpilled {
+					// Emit closure into temp register, then store to spill slot
+					spillTempUsed = true
+					c.emitClosure(spillTempReg, funcConstIndex, funcLit, freeSymbols)
+					c.emitStoreSpill(sym.SpillIndex, spillTempReg, funcLit.Token.Line)
+					debugPrintf("// [HoistedFunc] Emitted closure for '%s' to spill slot %d via temp R%d\n", name, sym.SpillIndex, spillTempReg)
+				} else {
+					bindingReg := sym.Register
+					c.emitClosure(bindingReg, funcConstIndex, funcLit, freeSymbols)
+					debugPrintf("// [HoistedFunc] Emitted closure for '%s' to register R%d\n", name, bindingReg)
+				}
+			}
+		}
+	}
+
+	return spillTempUsed, nil
 }

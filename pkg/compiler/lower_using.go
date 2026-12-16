@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"reflect"
+	"strings"
 
 	"github.com/nooga/paserati/pkg/lexer"
 	"github.com/nooga/paserati/pkg/parser"
@@ -32,117 +33,103 @@ func lowerUsingDeclarations(program *parser.Program) {
 	if program == nil {
 		return
 	}
-	lowerUsingInNode(program)
+	// A `using` declaration cannot be spelled without the word, so source
+	// text that lacks it has nothing to lower and skips the walk.
+	if program.Source != nil && !strings.Contains(program.Source.Content, "using") {
+		return
+	}
+	w := &usingLowerer{seen: map[uintptr]bool{}}
+	w.node(program)
 }
 
-// lowerUsingInNode rewrites node's own statement list (if it has one) after
-// recursing into its children, so inner blocks are lowered first.
-func lowerUsingInNode(node parser.Node) {
+// usingLowerer walks the whole AST, so a `using` in any function body is
+// lowered wherever that function sits: in a call argument, an object literal,
+// a template, a default parameter (#754). seen guards against a node reached
+// twice through shared references.
+type usingLowerer struct {
+	seen map[uintptr]bool
+}
+
+var astNodeType = reflect.TypeOf((*parser.Node)(nil)).Elem()
+
+// node rewrites node's own statement list (if it has one) after recursing
+// into its children, so inner blocks are lowered first.
+func (w *usingLowerer) node(node parser.Node) {
 	// Guard against typed-nil interface values: optional AST fields declared as
 	// Statement/Expression carry a (*T)(nil), which is non-nil at the interface
 	// level but panics on field access.
 	if node == nil {
 		return
 	}
-	if v := reflect.ValueOf(node); v.Kind() == reflect.Ptr && v.IsNil() {
-		return
+	v := reflect.ValueOf(node)
+	if v.Kind() == reflect.Ptr {
+		if v.IsNil() || w.seen[v.Pointer()] {
+			return
+		}
+		w.seen[v.Pointer()] = true
 	}
+	w.children(v)
 	switch n := node.(type) {
 	case *parser.Program:
-		for _, s := range n.Statements {
-			lowerUsingInNode(s)
-		}
 		n.Statements = lowerUsingInStatements(hoistTopLevelBindings(n.Statements))
 	case *parser.BlockStatement:
-		for _, s := range n.Statements {
-			lowerUsingInNode(s)
-		}
 		n.Statements = lowerUsingInStatements(n.Statements)
-	case *parser.ExpressionStatement:
-		lowerUsingInNode(n.Expression)
-	case *parser.LetStatement:
-		lowerUsingInDeclarators(n.Declarations)
-	case *parser.ConstStatement:
-		lowerUsingInDeclarators(n.Declarations)
-	case *parser.VarStatement:
-		lowerUsingInDeclarators(n.Declarations)
-	case *parser.ReturnStatement:
-		lowerUsingInNode(n.ReturnValue)
-	case *parser.IfStatement:
-		lowerUsingInNode(n.Condition)
-		lowerUsingInNode(n.Consequence)
-		lowerUsingInNode(n.Alternative)
-	case *parser.WhileStatement:
-		lowerUsingInNode(n.Body)
-	case *parser.DoWhileStatement:
-		lowerUsingInNode(n.Body)
-	case *parser.ForStatement:
-		lowerUsingInNode(n.Initializer)
-		lowerUsingInNode(n.Body)
 	case *parser.ForOfStatement:
-		lowerUsingInNode(n.Body)
 		lowerUsingInLoopVariable(n.Variable, n.Body)
 	case *parser.ForInStatement:
-		lowerUsingInNode(n.Body)
 		lowerUsingInLoopVariable(n.Variable, n.Body)
-	case *parser.LabeledStatement:
-		lowerUsingInNode(n.Statement)
-	case *parser.WithStatement:
-		lowerUsingInNode(n.Body)
-	case *parser.TryStatement:
-		lowerUsingInNode(n.Body)
-		if n.CatchClause != nil {
-			lowerUsingInNode(n.CatchClause.Body)
-		}
-		lowerUsingInNode(n.FinallyBlock)
-	case *parser.SwitchStatement:
-		for _, sc := range n.Cases {
-			if sc != nil {
-				lowerUsingInNode(sc.Body)
-			}
-		}
-	case *parser.FunctionLiteral:
-		lowerUsingInNode(n.Body)
-	case *parser.ArrowFunctionLiteral:
-		lowerUsingInNode(n.Body)
-	case *parser.ShorthandMethod:
-		lowerUsingInNode(n.Body)
-	case *parser.ClassDeclaration:
-		lowerUsingInClassBody(n.Body)
-	case *parser.ClassExpression:
-		lowerUsingInClassBody(n.Body)
-	case *parser.MethodDefinition:
-		if n.Value != nil {
-			lowerUsingInNode(n.Value)
-		}
-	case *parser.NamespaceDeclaration:
-		lowerUsingInNode(n.Body)
-	case *parser.ExportNamedDeclaration:
-		lowerUsingInNode(n.Declaration)
-	case *parser.ExportDefaultDeclaration:
-		lowerUsingInNode(n.Declaration)
 	}
 }
 
-func lowerUsingInDeclarators(decls []*parser.VarDeclarator) {
-	for _, d := range decls {
-		if d != nil {
-			lowerUsingInNode(d.Value)
+// children visits every AST node reachable from v's exported fields,
+// including nodes held in slices and in embedded or by-value structs.
+func (w *usingLowerer) children(v reflect.Value) {
+	for v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return
 		}
+		v = v.Elem()
 	}
-}
-
-func lowerUsingInClassBody(body *parser.ClassBody) {
-	if body == nil {
+	if v.Kind() != reflect.Struct {
 		return
 	}
-	for _, m := range body.Methods {
-		if m != nil && m.Value != nil {
-			lowerUsingInNode(m.Value)
+	t := v.Type()
+	for i := 0; i < v.NumField(); i++ {
+		if !t.Field(i).IsExported() {
+			continue
 		}
+		w.value(v.Field(i))
 	}
-	for _, b := range body.StaticInitializers {
-		lowerUsingInNode(b)
+}
+
+// value visits one field or slice element.
+func (w *usingLowerer) value(f reflect.Value) {
+	switch f.Kind() {
+	case reflect.Ptr, reflect.Interface:
+		if f.IsNil() {
+			return
+		}
+		if f.Type().Implements(astNodeType) || f.Elem().Type().Implements(astNodeType) {
+			if n, ok := f.Interface().(parser.Node); ok {
+				w.node(n)
+				return
+			}
+		}
+		if f.Kind() == reflect.Ptr && f.Elem().Kind() == reflect.Struct {
+			// A helper struct that is not a node itself (a class body, a
+			// switch case, a catch clause) still holds nodes.
+			if w.seen[f.Pointer()] {
+				return
+			}
+			w.seen[f.Pointer()] = true
+			w.children(f)
+		}
+	case reflect.Slice, reflect.Array:
+		for j := 0; j < f.Len(); j++ {
+			w.value(f.Index(j))
+		}
+	case reflect.Struct:
+		w.children(f)
 	}
 }
 
