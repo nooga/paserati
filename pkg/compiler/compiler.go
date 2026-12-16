@@ -1101,6 +1101,9 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 				// Update the symbol to have a register as well (for upvalue capture)
 				if sym, found := c.currentSymbolTable.store[name]; found {
 					sym.Register = reg
+					if strictImmutable, ok := c.callerScopeDesc.ImmutableNames[name]; ok {
+						sym.IsImmutable, sym.IsStrictImmutable = true, strictImmutable
+					}
 					c.currentSymbolTable.store[name] = sym
 					c.allLocalNames[reg] = name
 					debugPrintf("// [Compile] Re-populated caller local '%s' at index %d with register R%d\n", name, i, reg)
@@ -1125,7 +1128,11 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 				continue
 			}
 			reg := c.regAlloc.Alloc()
-			c.currentSymbolTable.store[name] = Symbol{Name: name, IsCallerLocal: true, IsCallerUpvalue: true, CallerLocalIndex: i, Register: reg}
+			upSym := Symbol{Name: name, IsCallerLocal: true, IsCallerUpvalue: true, CallerLocalIndex: i, Register: reg}
+			if strictImmutable, ok := c.callerScopeDesc.ImmutableNames[name]; ok {
+				upSym.IsImmutable, upSym.IsStrictImmutable = true, strictImmutable
+			}
+			c.currentSymbolTable.store[name] = upSym
 			c.allLocalNames[reg] = name
 			callerLocalRegs = append(callerLocalRegs, struct {
 				reg       Register
@@ -3728,6 +3735,37 @@ func (c *Compiler) paramScopeHasArguments() bool {
 	return false
 }
 
+// evalImmutableNames is ScopeDescriptor.ImmutableNames: the immutable local
+// bindings in scope (innermost binding of each name wins).
+func (c *Compiler) evalImmutableNames() map[string]bool {
+	var out map[string]bool
+	seen := map[string]bool{}
+	for t := c.currentSymbolTable; t != nil; t = t.Outer {
+		for name, sym := range t.store {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			if sym.IsImmutable && !sym.IsGlobal {
+				if out == nil {
+					out = map[string]bool{}
+				}
+				out[name] = sym.IsStrictImmutable
+			}
+		}
+	}
+	return out
+}
+
+// evalParameterNames is ScopeDescriptor.ParameterNames: the parameter names
+// when a direct eval sits in a parameter initializer, else nil.
+func (c *Compiler) evalParameterNames() []string {
+	if !c.hasEvalInDefaultParam {
+		return nil
+	}
+	return append([]string(nil), c.parameterList...)
+}
+
 // generateScopeDescriptor creates a ScopeDescriptor from the current symbol table.
 // This is called when a function contains direct eval, to allow eval code to access local variables.
 func (c *Compiler) generateScopeDescriptor() *vm.ScopeDescriptor {
@@ -3742,6 +3780,8 @@ func (c *Compiler) generateScopeDescriptor() *vm.ScopeDescriptor {
 			InDefaultParameterScope: c.hasEvalInDefaultParam,
 			ParamScopeHasArguments:  c.paramScopeHasArguments(),
 			HasLexicalArguments:     c.hasLexicalArguments,
+			ParameterNames:          c.evalParameterNames(),
+			ImmutableNames:          c.evalImmutableNames(),
 			HasSuperBinding:         c.superPropertyAvailable(),
 			NewTargetAvailable:      c.newTargetAvailable,
 			InClassFieldInitializer: c.hasEvalInFieldInitializer, // Class field initializers forbid 'arguments' in eval
@@ -3775,6 +3815,8 @@ func (c *Compiler) generateScopeDescriptor() *vm.ScopeDescriptor {
 		InDefaultParameterScope: c.hasEvalInDefaultParam,
 		ParamScopeHasArguments:  c.paramScopeHasArguments(),
 		HasLexicalArguments:     c.hasLexicalArguments,
+		ParameterNames:          c.evalParameterNames(),
+		ImmutableNames:          c.evalImmutableNames(),
 		HasSuperBinding:         c.superPropertyAvailable(),
 		NewTargetAvailable:      c.newTargetAvailable,
 		InClassFieldInitializer: c.hasEvalInFieldInitializer, // Class field initializers forbid 'arguments' in eval

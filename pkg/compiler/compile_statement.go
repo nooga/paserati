@@ -474,6 +474,15 @@ func (c *Compiler) compileVarStatement(node *parser.VarStatement, hint Register)
 			}
 		}
 
+		if c.callerScopeDesc != nil && declarator.Name != nil && c.callerScopeDesc.InDefaultParameterScope {
+			for _, param := range c.callerScopeDesc.ParameterNames {
+				if param == declarator.Name.Value {
+					c.addError(declarator.Name, fmt.Sprintf("SyntaxError: Identifier '%s' has already been declared", param))
+					return BadRegister, nil
+				}
+			}
+		}
+
 		// Hoist function declarations in var statements similar to Annex B in sloppy mode.
 		// If the initializer is a FunctionLiteral with an Identifier name, predefine the name in current scope
 		// so that subsequent references within the same block use the local binding rather than a global.
