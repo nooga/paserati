@@ -220,6 +220,16 @@ type Parser struct {
 	// arrowEnd is EndPos+1 of the last token of the most recently parsed
 	// arrow function (tsc mode stops binary operators after an arrow).
 	arrowEnd int
+	// noArrowReturnType is tsc's !allowReturnTypeInArrowFunction: in the
+	// true branch of a conditional, `(x): T => body` is an arrow only when
+	// another ':' follows it (else the ':' belongs to the conditional).
+	noArrowReturnType bool
+	// parsingFunctionDeclaration tells parseFunctionLiteral that it parses a
+	// declaration (whose missing body is "'{' or ';' expected").
+	parsingFunctionDeclaration bool
+	// tscForIn hands parseRegularForOrForIn the for-in that
+	// parseRegularForStatement found instead of a for.
+	tscForIn *ForInStatement
 	// noIn is tsc's disallowIn context: `in` is not a binary operator in a
 	// for-statement declaration initializer (tsc mode only).
 	noIn bool
@@ -1529,10 +1539,11 @@ func (p *Parser) isDestructuringAssignment() bool {
 // --- Function Declaration Statement Parsing ---
 func (p *Parser) parseFunctionDeclarationStatement() *ExpressionStatement {
 	// tsc: a statement-level `function` is a declaration and needs a name.
-	if p.tscDiagnostics && (p.peekTokenIs(lexer.LPAREN) || p.peekTokenIs(lexer.LT)) {
+	if p.tscDiagnostics && !p.peekTokenIs(lexer.ASTERISK) && !isIdentifierOrKeywordToken(p.peekToken) {
 		p.addErrorWithCode(p.peekToken, errors.TS1003, "Identifier expected.")
 	}
 	// Parse the function as an expression (FunctionLiteral)
+	p.parsingFunctionDeclaration = true
 	funcExpr := p.parseFunctionLiteral(false)
 	if funcExpr == nil {
 		// If function parsing failed, return an empty expression statement
@@ -1569,6 +1580,7 @@ func (p *Parser) parseAsyncFunctionDeclarationStatement() *ExpressionStatement {
 	}
 
 	// Parse the function as an expression (FunctionLiteral with IsAsync=true)
+	p.parsingFunctionDeclaration = true
 	funcExpr := p.parseFunctionLiteral(true)
 	if fl, ok := funcExpr.(*FunctionLiteral); ok {
 		fl.SourceStart = asyncStart + 1
@@ -2110,7 +2122,7 @@ func (p *Parser) parseTypeExpressionRecursive(precedence int) Expression {
 
 	// --- MODIFIED: Use typePrefixParseFns ---
 	prefix := p.typePrefixParseFns[p.curToken.Type]
-	if prefix == nil && p.tscDiagnostics && contextualTypeNameKeywords[p.curToken.Type] {
+	if prefix == nil && p.tscDiagnostics && (contextualTypeNameKeywords[p.curToken.Type] || lexerKeywordTypes[p.curToken.Type]) {
 		// A contextual keyword names a type like any identifier (tsc then
 		// fails to resolve it, e.g. `var v: await`).
 		tok := *p.curToken
@@ -3780,6 +3792,8 @@ func (p *Parser) parseFunctionLiteral(isAsync bool) Expression {
 	defer func() { p.superPropertyDepth = savedSuperProp }()
 	lit := &FunctionLiteral{Token: p.curToken}
 	lit.IsAsync = isAsync // Set BEFORE parsing body so context tracking works
+	isDeclaration := p.parsingFunctionDeclaration
+	p.parsingFunctionDeclaration = false
 
 	// Check for generator syntax (function*)
 	var asteriskTok *lexer.Token
@@ -3889,6 +3903,10 @@ func (p *Parser) parseFunctionLiteral(isAsync bool) Expression {
 		return sig
 	}
 
+	if isDeclaration && p.tscDiagnostics && !p.peekTokenIs(lexer.LBRACE) {
+		// parseFunctionBlockOrSemicolon(…, Diagnostics._0_or_1_expected)
+		p.addErrorWithCode(p.peekToken, "TS1144", "'{' or ';' expected.")
+	}
 	if !p.expectPeek(lexer.LBRACE) {
 		p.inGenerator = savedGeneratorContext // Restore on error
 		return nil
@@ -4903,9 +4921,10 @@ func (p *Parser) transformArrowFunctionWithDestructuring(fn *ArrowFunctionLitera
 	} else {
 		// Expression body - convert to block statement with destructuring assignments + return
 		if len(newStatements) > 0 {
+			retVal, _ := fn.Body.(Expression)
 			returnStmt := &ReturnStatement{
 				Token:       fn.Token, // Use arrow function token
-				ReturnValue: fn.Body.(Expression),
+				ReturnValue: retVal,
 			}
 			newStatements = append(newStatements, returnStmt)
 			newBody = &BlockStatement{
@@ -5399,6 +5418,34 @@ func (p *Parser) parseDeclaratorAnnotation(d *VarDeclarator) bool {
 		}
 	}
 	return true
+}
+
+// tscCertainArrowStart is the part of tsc's isParenthesizedArrowFunctionExpression
+// that is certain from the tokens after '(' (the current token): `(...`,
+// `(a:`, `(a?:`/`(a?,`/`(a?=`/`(a?)` and `(public a`.
+func (p *Parser) tscCertainArrowStart() bool {
+	if p.peekTokenIs(lexer.SPREAD) {
+		return true
+	}
+	second := p.lookAhead(1)
+	if isTscModifier(p.peekToken) && p.peekToken.Type != lexer.ASYNC && p.peekToken.Type != lexer.CONST && p.peekToken.Type != lexer.IN &&
+		p.peekToken.Type != lexer.DEFAULT && p.peekToken.Type != lexer.EXPORT && isIdentifierOrKeywordToken(&second) {
+		return true
+	}
+	if p.peekToken.Type != lexer.IDENT && p.peekToken.Type != lexer.THIS {
+		return false
+	}
+	switch second.Type {
+	case lexer.COLON:
+		return true
+	case lexer.QUESTION:
+		third := p.lookAhead(2)
+		switch third.Type {
+		case lexer.COLON, lexer.COMMA, lexer.ASSIGN, lexer.RPAREN:
+			return true
+		}
+	}
+	return false
 }
 
 // peekTokenIs2 checks if the token after peekToken matches the given type
@@ -6139,6 +6186,9 @@ func (p *Parser) parseGroupedExpression() Expression {
 
 func (p *Parser) parseGroupedExpressionCore() Expression {
 	defer p.withIn()()
+	noArrowReturnType := p.noArrowReturnType
+	p.noArrowReturnType = false
+	defer func() { p.noArrowReturnType = noArrowReturnType }()
 	// Save complete lexer state for proper backtracking
 	startState := p.l.SaveState()
 	startCur := p.curToken
@@ -6151,7 +6201,29 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 		debugPrint("parseGroupedExpression: Attempting arrow param parse...")
 		var params []*Parameter
 		var restParam *RestParameter
+		tscArrow := p.tscDiagnostics && p.canRecover() && p.tscCertainArrowStart()
 		p.speculatively(func() { params, restParam, _ = p.parseParameterList() }) // Consumes up to and including ')'
+		if tscArrow && (params == nil || !p.curTokenIs(lexer.RPAREN) || (!p.peekTokenIs(lexer.ARROW) && !p.peekTokenIs(lexer.COLON) && !p.peekTokenIs(lexer.LBRACE))) {
+			// tsc's isParenthesizedArrowFunctionExpression is certain here
+			// (`(a:`, `(...`): parse an arrow function with recovery.
+			p.l.RestoreState(startState)
+			p.curToken = startCur
+			p.peekToken = startPeek
+			p.errors = p.errors[:startErrors]
+			params, restParam, _ = p.parseParameterListRecover(false)
+			if !p.curTokenIs(lexer.RPAREN) {
+				p.expectPeekRecover(lexer.RPAREN)
+			}
+			var ret Expression
+			if p.peekTokenIs(lexer.COLON) {
+				p.nextToken()
+				p.nextToken()
+				ret = p.parseTypeExpression()
+			}
+			p.expectPeekRecover(lexer.ARROW)
+			p.noArrowReturnType = noArrowReturnType
+			return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, ret, false)
+		}
 
 		// tsc's isParenthesizedArrowFunctionExpression is certain for `()`
 		// followed by '{' or ':', and for a parameter list using parameter-only
@@ -6160,6 +6232,7 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 		if definite && p.peekTokenIs(lexer.LBRACE) && len(params) == 0 && restParam == nil {
 			p.errors = p.errors[:startErrors]
 			p.expectPeekRecover(lexer.ARROW)
+			p.noArrowReturnType = noArrowReturnType
 			return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, nil, false)
 		}
 
@@ -6169,6 +6242,7 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 			p.nextToken() // Consume ')', Now curToken is '=>'
 			debugPrint("parseGroupedExpression: Consumed ')', cur is now '=>'")
 			p.errors = p.errors[:startErrors]                                                               // Clear errors from backtrack attempt
+			p.noArrowReturnType = noArrowReturnType
 			return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, nil, false) // No return type annotation
 
 			// Case 2: Arrow function with params AND return type annotation: (a: T, b: U): R => body
@@ -6197,10 +6271,19 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 
 				// Pass the correctly parsed returnTypeAnnotation.
 				// parseArrowFunctionBodyAndFinish expects curToken to be '=>'.
-				return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, returnTypeAnnotation, false)
+				if !noArrowReturnType {
+					return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, returnTypeAnnotation, false)
+				}
+				p.noArrowReturnType = true
+				arrow := p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, returnTypeAnnotation, false)
+				p.noArrowReturnType = false
+				if p.peekTokenIs(lexer.COLON) {
+					return arrow
+				}
+				returnTypeAnnotation = nil
 			}
 
-			if definite && returnTypeAnnotation != nil {
+			if definite && returnTypeAnnotation != nil && !noArrowReturnType {
 				p.errors = p.errors[:startErrors]
 				p.expectPeekRecover(lexer.ARROW)
 				return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, returnTypeAnnotation, false)
@@ -7009,7 +7092,20 @@ func (p *Parser) parseTernaryExpression(condition Expression) Expression {
 
 	// Parse the consequence expression
 	debugPrint("parseTernaryExpression parsing consequence...")
+	consState, consCur, consPeek, consPrev, consErrors := p.l.SaveState(), p.curToken, p.peekToken, p.prevToken, len(p.errors)
 	expr.Consequence = p.parseExpression(LOWEST) // Ternary has lowest precedence for right-hand side parts
+	if p.tscDiagnostics && !p.peekTokenIs(lexer.COLON) {
+		// The branch may have swallowed the conditional's ':' as an arrow
+		// function's return type; parse it again as tsc does, with arrows
+		// in it taking a return type only when a ':' still follows.
+		p.l.RestoreState(consState)
+		p.curToken, p.peekToken, p.prevToken = consCur, consPeek, consPrev
+		p.errors = p.errors[:consErrors]
+		saved := p.noArrowReturnType
+		p.noArrowReturnType = true
+		expr.Consequence = p.parseExpression(LOWEST)
+		p.noArrowReturnType = saved
+	}
 	if expr.Consequence == nil {
 		return nil
 	} // <<< NIL CHECK
@@ -7975,7 +8071,7 @@ func (p *Parser) parseForStatement() Statement {
 			p.addError(p.curToken, "for-await can only be used with for-of loops, not regular for loops")
 			return nil
 		}
-		return p.parseRegularForStatement(forToken)
+		return p.parseRegularForOrForIn(forToken)
 	}
 
 	// For declaration keywords or identifiers, we need to check if it's for-of/for-in
@@ -8035,7 +8131,7 @@ func (p *Parser) parseForStatement() Statement {
 			p.addError(p.curToken, "for-await can only be used with for-of loops, not regular for loops")
 			return nil
 		}
-		return p.parseRegularForStatement(forToken)
+		return p.parseRegularForOrForIn(forToken)
 	}
 
 	// For identifiers (including contextual keywords like 'let', 'async' used as identifiers),
@@ -8067,7 +8163,7 @@ func (p *Parser) parseForStatement() Statement {
 					p.addError(p.curToken, "for-await can only be used with for-of loops, not regular for loops")
 					return nil
 				}
-				return p.parseRegularForStatement(forToken)
+				return p.parseRegularForOrForIn(forToken)
 			}
 			return p.parseForStatementOrForOf(forToken, isAsync)
 		}
@@ -8083,7 +8179,7 @@ func (p *Parser) parseForStatement() Statement {
 			p.addError(p.curToken, "for-await can only be used with for-of loops, not regular for loops")
 			return nil
 		}
-		return p.parseRegularForStatement(forToken)
+		return p.parseRegularForOrForIn(forToken)
 	}
 
 	// Any other token means it's a regular for loop with expression initializer
@@ -8092,7 +8188,7 @@ func (p *Parser) parseForStatement() Statement {
 		p.addError(p.curToken, "for-await can only be used with for-of loops, not regular for loops")
 		return nil
 	}
-	return p.parseRegularForStatement(forToken)
+	return p.parseRegularForOrForIn(forToken)
 }
 
 // --- New: Break/Continue Statement Parsing ---
@@ -8927,6 +9023,9 @@ func (p *Parser) parseObjectLiteral() Expression {
 			continue
 		}
 		p.nextToken() // Consume '{' or ',' to get to the key
+		if p.tscDiagnostics {
+			p.skipObjectLiteralModifiers()
+		}
 		if p.tscDiagnostics && p.curTokenIs(lexer.PRIVATE_IDENT) {
 			// checkGrammarObjectLiteralExpression
 			p.addGrammarErrorWithCode(p.curToken, "TS18016", "Private identifiers are not allowed outside class bodies.")
@@ -9232,8 +9331,14 @@ func (p *Parser) parseObjectLiteral() Expression {
 					return nil
 				}
 
-				// Parse parameters
+				// Parse parameters (in the generator's [Yield] context)
+				if funcLit.IsGenerator {
+					p.inGenerator++
+				}
 				funcLit.Parameters, funcLit.RestParameter, _ = p.parseMethodParameters()
+				if funcLit.IsGenerator {
+					p.inGenerator--
+				}
 				if funcLit.Parameters == nil && funcLit.RestParameter == nil {
 					return nil // Error parsing parameters
 				}
@@ -9358,8 +9463,14 @@ func (p *Parser) parseObjectLiteral() Expression {
 					return nil
 				}
 
-				// Parse parameters
+				// Parse parameters (in the generator's [Yield] context)
+				if funcLit.IsGenerator {
+					p.inGenerator++
+				}
 				funcLit.Parameters, funcLit.RestParameter, _ = p.parseMethodParameters()
+				if funcLit.IsGenerator {
+					p.inGenerator--
+				}
 				if funcLit.Parameters == nil && funcLit.RestParameter == nil {
 					return nil
 				}
@@ -9507,8 +9618,14 @@ func (p *Parser) parseObjectLiteral() Expression {
 					return nil
 				}
 
-				// Parse parameters
+				// Parse parameters (in the generator's [Yield] context)
+				if funcLit.IsGenerator {
+					p.inGenerator++
+				}
 				funcLit.Parameters, funcLit.RestParameter, _ = p.parseMethodParameters()
+				if funcLit.IsGenerator {
+					p.inGenerator--
+				}
 				if funcLit.Parameters == nil && funcLit.RestParameter == nil {
 					return nil // Error parsing parameters
 				}
@@ -9591,8 +9708,14 @@ func (p *Parser) parseObjectLiteral() Expression {
 					return nil
 				}
 
-				// Parse parameters
+				// Parse parameters (in the generator's [Yield] context)
+				if funcLit.IsGenerator {
+					p.inGenerator++
+				}
 				funcLit.Parameters, funcLit.RestParameter, _ = p.parseMethodParameters()
+				if funcLit.IsGenerator {
+					p.inGenerator--
+				}
 				if funcLit.Parameters == nil && funcLit.RestParameter == nil {
 					return nil // Error parsing parameters
 				}
@@ -9642,8 +9765,14 @@ func (p *Parser) parseObjectLiteral() Expression {
 					return nil
 				}
 
-				// Parse parameters
+				// Parse parameters (in the generator's [Yield] context)
+				if funcLit.IsGenerator {
+					p.inGenerator++
+				}
 				funcLit.Parameters, funcLit.RestParameter, _ = p.parseMethodParameters()
+				if funcLit.IsGenerator {
+					p.inGenerator--
+				}
 				if funcLit.Parameters == nil && funcLit.RestParameter == nil {
 					return nil // Error parsing parameters
 				}
@@ -9688,8 +9817,14 @@ func (p *Parser) parseObjectLiteral() Expression {
 					return nil
 				}
 
-				// Parse parameters
+				// Parse parameters (in the generator's [Yield] context)
+				if funcLit.IsGenerator {
+					p.inGenerator++
+				}
 				funcLit.Parameters, funcLit.RestParameter, _ = p.parseMethodParameters()
+				if funcLit.IsGenerator {
+					p.inGenerator--
+				}
 				if funcLit.Parameters == nil && funcLit.RestParameter == nil {
 					return nil // Error parsing parameters
 				}
@@ -9967,6 +10102,12 @@ func (p *Parser) parseShorthandMethod() *MethodDefinition {
 func (p *Parser) parseInterfaceDeclaration() *InterfaceDeclaration {
 	stmt := &InterfaceDeclaration{Token: p.curToken} // 'interface' token
 
+	if p.tscDiagnostics && (p.peekTokenIs(lexer.AWAIT) || p.peekTokenIs(lexer.YIELD)) {
+		// Outside an async function or generator these are identifiers.
+		tok := *p.peekToken
+		tok.Type = lexer.IDENT
+		p.peekToken = &tok
+	}
 	if !p.expectPeek(lexer.IDENT) {
 		return nil // Expected identifier after 'interface'
 	}
@@ -11306,6 +11447,10 @@ func (p *Parser) parseForOfStatement() *ForOfStatement {
 // followed by `of <identifier> )`, which tsc reads as an empty list before
 // the for-of keyword (canFollowContextualOfKeyword).
 func (p *Parser) tscEmptyForOfDeclList() bool {
+	if p.tscDiagnostics && p.canRecover() && p.peekTokenIs(lexer.IN) && (p.curTokenIs(lexer.VAR) || p.curTokenIs(lexer.CONST)) {
+		// `in` ends the declaration list (isVariableDeclaratorListTerminator).
+		return true
+	}
 	if !p.tscDiagnostics || !p.canRecover() || !p.peekTokenIs(lexer.OF) {
 		return false
 	}
@@ -11565,6 +11710,9 @@ func (p *Parser) parseForStatementOrForOf(forToken *lexer.Token, isAsync bool) S
 			exprStmt := &ExpressionStatement{Token: p.curToken, Expression: expr}
 			varStmt = exprStmt
 			varName = "" // Member expression doesn't have a simple name
+		} else if p.tscDiagnostics {
+			// tsc parses any expression here; its checker judges the target.
+			varStmt = &ExpressionStatement{Token: p.curToken, Expression: p.parseExpression(LESSGREATER)}
 		} else {
 			// 'this' alone cannot be assignment target
 			p.addError(p.curToken, "'this' cannot be used as an assignment target in for-of/for-in")
@@ -11612,6 +11760,13 @@ func (p *Parser) parseForStatementOrForOf(forToken *lexer.Token, isAsync bool) S
 		exprStmt := &ExpressionStatement{Token: p.curToken, Expression: expr}
 		varStmt = exprStmt
 		varName = "" // Parenthesized expression doesn't have a simple name
+	} else if p.tscDiagnostics && !p.curTokenIs(lexer.SEMICOLON) {
+		// tsc parses any expression as the initializer.
+		expr := p.parseExpression(LESSGREATER)
+		if expr == nil {
+			return nil
+		}
+		varStmt = &ExpressionStatement{Token: p.curToken, Expression: expr}
 	} else {
 		return nil
 	}
@@ -11632,7 +11787,8 @@ func (p *Parser) parseForStatementOrForOf(forToken *lexer.Token, isAsync bool) S
 			if id, ok := es.Expression.(*Identifier); ok && id.Token != nil && id.Token == es.Token {
 				if id.Token.Type == lexer.LET {
 					p.addError(id.Token, "SyntaxError: The left-hand side of a for-of loop may not be 'let'")
-				} else if id.Token.Type == lexer.ASYNC && !isAsync {
+				} else if id.Token.Type == lexer.ASYNC && !isAsync && !p.tscDiagnostics {
+					// (tsc's checker reports it: TS1106)
 					p.addError(id.Token, "SyntaxError: The left-hand side of a for-of loop may not be 'async'")
 				}
 			}
@@ -11656,8 +11812,12 @@ func (p *Parser) parseForStatementOrForOf(forToken *lexer.Token, isAsync bool) S
 	} else if p.peekTokenIs(lexer.IN) {
 		// This is a for...in loop!
 		if isAsync {
-			p.addError(p.curToken, "for-await can only be used with for-of loops, not for-in loops")
-			return nil
+			if !p.canRecover() {
+				p.addError(p.curToken, "for-await can only be used with for-of loops, not for-in loops")
+				return nil
+			}
+			// tsc: parseExpected(OfKeyword) fails, then it is a for-in.
+			p.addErrorWithCode(p.peekToken, errors.TS1005, "'of' expected.")
 		}
 		p.nextToken() // consume variable name, cur='in'
 
@@ -11694,6 +11854,17 @@ func (p *Parser) parseForStatementOrForOf(forToken *lexer.Token, isAsync bool) S
 
 // parseRegularForStatement parses a standard C-style for loop
 // Precondition: curToken is the first token after '(' or we're at '(' for empty initializer
+// parseRegularForOrForIn is parseRegularForStatement, or the for-in it found
+// instead (tsc mode, `for (expr in obj)`).
+func (p *Parser) parseRegularForOrForIn(forToken *lexer.Token) Statement {
+	st := p.parseRegularForStatement(forToken)
+	if fi := p.tscForIn; fi != nil {
+		p.tscForIn = nil
+		return fi
+	}
+	return st
+}
+
 func (p *Parser) parseRegularForStatement(forToken *lexer.Token) *ForStatement {
 	stmt := &ForStatement{Token: forToken}
 
@@ -11724,8 +11895,24 @@ func (p *Parser) parseRegularForStatement(forToken *lexer.Token) *ForStatement {
 	// test suite and all 23,523 test262 language/ tests before removal.
 	if !p.curTokenIs(lexer.SEMICOLON) {
 		exprStmt := &ExpressionStatement{Token: p.curToken}
+		// tsc parses the initializer with `in` disallowed; an `in` after it
+		// makes a for-in over any expression (its checker judges the target).
+		p.noIn = p.tscDiagnostics
 		exprStmt.Expression = p.parseExpression(LOWEST)
+		p.noIn = false
 		stmt.Initializer = exprStmt
+		if p.tscDiagnostics && p.peekTokenIs(lexer.IN) {
+			p.nextToken() // cur = 'in'
+			forIn := &ForInStatement{Token: forToken, Variable: exprStmt}
+			p.nextToken()
+			forIn.Object = p.parseExpression(LOWEST)
+			if !p.expectPeek(lexer.RPAREN) {
+				return nil
+			}
+			forIn.Body = p.parseForBody()
+			p.tscForIn = forIn
+			return nil
+		}
 		if !p.expectPeek(lexer.SEMICOLON) {
 			return nil
 		}
@@ -11786,9 +11973,24 @@ func (p *Parser) parseRegularForStatementWithVar(forToken *lexer.Token, varStmt 
 	// be consumed below and its RHS silently discarded, and every other
 	// operator below LESSGREATER was a "';' expected" parse error.
 	if exprStmt, ok := varStmt.(*ExpressionStatement); ok && exprStmt.Expression != nil {
+		// tsc parses the initializer with `in` disallowed: `for (a = 1 in b)`
+		// is a for-in.
+		p.noIn = p.tscDiagnostics
 		exprStmt.Expression = p.parseInfixContinuation(exprStmt.Expression, LOWEST)
+		p.noIn = false
 		if exprStmt.Expression == nil {
 			return nil
+		}
+		if p.tscDiagnostics && p.peekTokenIs(lexer.IN) {
+			p.nextToken() // cur = 'in'
+			forIn := &ForInStatement{Token: forToken, Variable: exprStmt}
+			p.nextToken()
+			forIn.Object = p.parseExpression(LOWEST)
+			if !p.expectPeek(lexer.RPAREN) {
+				return nil
+			}
+			forIn.Body = p.parseForBody()
+			return forIn
 		}
 	}
 

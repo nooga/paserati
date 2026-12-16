@@ -89,7 +89,7 @@ func (p *Parser) parseMoreDeclListItems(items []declListItem, declToken *lexer.T
 				// position) and skipped, until the list ends or an enclosing
 				// construct can use the token.
 				for !p.peekTokenIs(lexer.IDENT) && !p.peekTokenIs(lexer.LBRACKET) && !p.peekTokenIs(lexer.LBRACE) && !p.declListEnds() {
-					p.addErrorWithCode(p.peekToken, "TS1134", "Variable declaration expected.")
+					p.reportVariableDeclarationExpected(p.peekToken)
 					if listAbortsAt(p.peekToken) {
 						break
 					}
@@ -125,7 +125,7 @@ func (p *Parser) parseMoreDeclListItems(items []declListItem, declToken *lexer.T
 			!p.curTokenIs(lexer.IDENT) && !p.isKeywordThatCanBeIdentifier(p.curToken.Type) {
 			// tsc's abortParsingListOrMoveToNextToken for VariableDeclarations:
 			// report the token and skip what cannot continue the list.
-			p.addErrorWithCode(p.curToken, "TS1134", "Variable declaration expected.")
+			p.reportVariableDeclarationExpected(p.curToken)
 			for !p.peekTokenIs(lexer.SEMICOLON) && !p.peekTokenIs(lexer.RBRACE) && !p.peekTokenIs(lexer.EOF) &&
 				p.peekToken.Line == p.curToken.Line && !listAbortsAt(p.peekToken) {
 				p.nextToken()

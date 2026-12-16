@@ -176,7 +176,8 @@ func LegacyModuleFormat(module string) string {
 func TopLevelAwaitDisallowed(module string, target int) bool {
 	switch module {
 	case "":
-		return false
+		// tsc's computed default: es2022 from target es2022, else older.
+		return target < 2022
 	case "es2022", "esnext", "system", "node16", "node18", "node20", "nodenext", "preserve":
 		return target < 2017
 	}
@@ -216,7 +217,12 @@ func (p *Paserati) CheckFilesWithOptions(files []string, opts CheckOptions) []Fi
 		c.SetSharedGlobals(globals)
 		return c
 	})
-	p.moduleLoader.SetParseOptions(opts.ConfigureParser, opts.CheckAfterParseErrors)
+	configureParser := opts.ConfigureParser
+	if configureParser == nil {
+		// SetParserOptions above is not consulted by the loader's parsers.
+		configureParser = opts.configureParser
+	}
+	p.moduleLoader.SetParseOptions(configureParser, opts.CheckAfterParseErrors)
 	defer p.moduleLoader.SetParseOptions(nil, false)
 	// A type error in one module must not hide the types it exports from
 	// the modules importing it: every module's diagnostics are kept on its

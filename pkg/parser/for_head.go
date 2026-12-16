@@ -34,7 +34,7 @@ func (p *Parser) checkForInOfHead(head Statement, isOf bool) {
 	case *ExpressionStatement:
 		// `for (f() of x)`: a direct call is an invalid assignment target (web-compat
 		// ReferenceError at run time only in sloppy code).
-		if _, isCall := s.Expression.(*CallExpression); isCall && p.strictMode {
+		if _, isCall := s.Expression.(*CallExpression); isCall && p.strictMode && !p.tscDiagnostics {
 			p.addError(s.Token, "Invalid left-hand side in "+kind+" statement")
 		}
 	case *VarStatement:

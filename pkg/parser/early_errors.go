@@ -113,14 +113,14 @@ func (w *eeWalker) ident(id *Identifier, c eeCtx) {
 		if c.strict {
 			w.strictReserved(id, c)
 		} else {
-			w.errorf(id.Token, "'yield' is not a valid identifier in a generator")
+			w.p.addErrorWithCode(id.Token, "TS1359", "Identifier expected. 'yield' is a reserved word that cannot be used here.")
 		}
 	case c.strict && strictReservedWords[name]:
 		w.strictReserved(id, c)
 	case name == "await" && c.staticBlock:
 		w.p.addErrorWithCode(id.Token, "TS1359", "Identifier expected. 'await' is a reserved word that cannot be used here.")
 	case name == "await" && c.await:
-		w.errorf(id.Token, "'await' is not a valid identifier here")
+		w.p.addErrorWithCode(id.Token, "TS1359", "Identifier expected. 'await' is a reserved word that cannot be used here.")
 	}
 }
 
@@ -377,6 +377,10 @@ func (w *eeWalker) typeName(t Expression, c eeCtx) {
 func (w *eeWalker) stmt(s Statement, c eeCtx) {
 	switch t := s.(type) {
 	case nil:
+	case *InterfaceDeclaration:
+		if t.Name != nil && w.p.tscDiagnostics {
+			w.binding(t.Name, c)
+		}
 	case *ExpressionStatement:
 		if fn, ok := t.Expression.(*FunctionLiteral); ok && fn.Name != nil && !fn.Parenthesized {
 			w.function(fn, c, true, false)
@@ -678,6 +682,11 @@ func (w *eeWalker) function(fn *FunctionLiteral, outer eeCtx, isDecl, isMethod b
 		nc := outer
 		if !isDecl {
 			nc.yield, nc.await = inner.yield, inner.await
+			if w.p.tscDiagnostics {
+				// tsc's parseFunctionExpression parses the name in the
+				// enclosing context with the function's own added.
+				nc.yield, nc.await = inner.yield || outer.yield, inner.await || outer.await
+			}
 			// tsc still rejects `await` naming a function expression in a
 			// static block (TS1359), though ECMAScript allows it.
 			nc.staticBlock = nc.staticBlock && w.p.tscDiagnostics

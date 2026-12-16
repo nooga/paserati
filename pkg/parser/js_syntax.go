@@ -131,9 +131,8 @@ func (w *jsSyntaxWalker) params(ps []*Parameter) {
 		jsdocTyped := prm.TypeAnnotation != nil && !isNilInterface(prm.TypeAnnotation) && !w.written(prm.TypeAnnotation)
 		if prm.Optional && !jsdocTyped && !prm.IsThis && prm.DefaultValue == nil && !prm.OptionalPattern {
 			w.reportAt(prm.Token, "TS8009", "The '?' modifier can only be used in TypeScript files.")
-		} else {
-			w.typeAnnotation(prm.TypeAnnotation)
 		}
+		w.typeAnnotation(prm.TypeAnnotation)
 		w.walk(prm.Pattern)
 		w.walk(prm.DefaultValue)
 	}

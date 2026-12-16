@@ -184,7 +184,12 @@ func (p *Parser) badDeclarationListStart(kw *lexer.Token, name string) Statement
 		}
 		return nil
 	}
-	p.addErrorWithCode(p.curToken, "TS1134", "Variable declaration expected.")
+	p.reportVariableDeclarationExpected(p.curToken)
+	if p.tscDiagnostics && listAbortsAt(p.curToken) {
+		// abortParsingListOrMoveToNextToken: a token that starts a statement
+		// is parsed as one.
+		p.stepBackForMissing()
+	}
 	// tsc keeps the (empty) declaration list as a variable statement: a label
 	// on it is still TS1344, for one. The bad token is left for the caller.
 	switch name {
@@ -467,4 +472,15 @@ func (p *Parser) tscStatementModifier() (Statement, bool) {
 		p.abortToClassMember = true
 	}
 	return nil, true
+}
+
+// reportVariableDeclarationExpected is tsc's parsingContextErrors for
+// VariableDeclarations: a keyword is named (TS1389), any other token is
+// TS1134.
+func (p *Parser) reportVariableDeclarationExpected(tok *lexer.Token) {
+	if isTscKeyword(tok) {
+		p.addErrorWithCode(tok, "TS1389", "'"+tok.Literal+"' is not allowed as a variable declaration name.")
+		return
+	}
+	p.addErrorWithCode(tok, "TS1134", "Variable declaration expected.")
 }

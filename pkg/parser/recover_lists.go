@@ -244,6 +244,12 @@ func (p *Parser) expectPeekBraceRecover() bool {
 	if p.peekTokenIs(lexer.LBRACE) || !p.canRecover() {
 		return p.expectPeek(lexer.LBRACE)
 	}
+	if p.tscDiagnostics && p.peekTokenIs(lexer.SEMICOLON) {
+		// parseFunctionBlockOrSemicolon: an object literal method or
+		// accessor may end at a ';' (its checker reports the missing body).
+		p.nextToken()
+		return true
+	}
 	p.peekError(lexer.LBRACE)
 	return true
 }
@@ -548,4 +554,81 @@ func indexKeyTypeIsInvalid(t Expression) bool {
 		return indexKeyTypeIsInvalid(n.Left) || indexKeyTypeIsInvalid(n.Right)
 	}
 	return false
+}
+
+// skipObjectLiteralModifiers is tsc's parseModifiers at the start of an
+// object literal element: a modifier word followed on the same line by
+// something that can follow a modifier is a modifier, which the checker then
+// rejects (TS1042 at each, and on a method TS1184, TS1024 or TS1244 at the
+// first). The current token is left on the member itself.
+func (p *Parser) skipObjectLiteralModifiers() {
+	var mods []*lexer.Token
+	for isObjectLiteralModifierCandidate(p.curToken) && p.peekToken.Line == p.curToken.Line &&
+		canFollowObjectLiteralModifier(p.peekToken) {
+		mods = append(mods, p.curToken)
+		p.nextToken()
+	}
+	if len(mods) == 0 {
+		return
+	}
+	first := mods[0]
+	isAccessor := (p.curTokenIs(lexer.GET) || p.curTokenIs(lexer.SET)) && isLiteralPropertyNameOrBracket(p.peekToken)
+	isMethod := !isAccessor && (p.curTokenIs(lexer.ASTERISK) || p.curTokenIs(lexer.ASYNC) ||
+		p.peekTokenIs(lexer.LPAREN) || p.peekTokenIs(lexer.LT))
+	if !isMethod && p.curTokenIs(lexer.LBRACKET) {
+		// [computed]( … ) is a method too; look past the brackets.
+		depth := 1
+		visit := func(tok lexer.Token) bool {
+			switch tok.Type {
+			case lexer.LBRACKET:
+				depth++
+			case lexer.RBRACKET:
+				depth--
+			default:
+				if depth == 0 {
+					isMethod = tok.Type == lexer.LPAREN || tok.Type == lexer.LT
+					return false
+				}
+			}
+			return tok.Type != lexer.EOF
+		}
+		if visit(*p.peekToken) {
+			p.scanAhead(0, visit)
+		}
+	}
+	switch {
+	case first.Type == lexer.READONLY && (isMethod || isAccessor):
+		p.addGrammarErrorWithCode(first, "TS1024", "'readonly' modifier can only appear on a property declaration or index signature.")
+	case first.Type == lexer.ABSTRACT && isMethod:
+		p.addGrammarErrorWithCode(first, "TS1244", "Abstract methods can only appear within an abstract class.")
+	case isMethod:
+		p.addGrammarErrorWithCode(first, "TS1184", "Modifiers cannot appear here.")
+	}
+	for _, m := range mods {
+		p.addGrammarErrorWithCode(m, "TS1042", "'"+m.Literal+"' modifier cannot be used here.")
+	}
+}
+
+func isObjectLiteralModifierCandidate(tok *lexer.Token) bool {
+	switch tok.Type {
+	case lexer.PUBLIC, lexer.PRIVATE, lexer.PROTECTED, lexer.READONLY, lexer.STATIC, lexer.ABSTRACT,
+		lexer.OVERRIDE, lexer.EXPORT:
+		return true
+	case lexer.IDENT:
+		return !tok.HasEscape && (tok.Literal == "accessor" || tok.Literal == "declare")
+	}
+	return false
+}
+
+// canFollowObjectLiteralModifier is tsc's canFollowModifier.
+func canFollowObjectLiteralModifier(tok *lexer.Token) bool {
+	switch tok.Type {
+	case lexer.LBRACKET, lexer.LBRACE, lexer.ASTERISK, lexer.SPREAD:
+		return true
+	}
+	return isLiteralPropertyNameToken(tok)
+}
+
+func isLiteralPropertyNameOrBracket(tok *lexer.Token) bool {
+	return tok.Type == lexer.LBRACKET || isLiteralPropertyNameToken(tok)
 }
