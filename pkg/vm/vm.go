@@ -9951,214 +9951,20 @@ startExecution:
 				sourceVal = vm.NewStringObject(sourceVal.ToString())
 			}
 
-			// Handle Proxy objects - need to call ownKeys and related traps
+			// Proxy source: CopyDataProperties through its traps (ownKeys,
+			// getOwnPropertyDescriptor, get), symbol keys included.
 			if sourceVal.Type() == TypeProxy {
-				proxy := sourceVal.AsProxy()
-				if proxy.Revoked {
+				if err := vm.copyDataPropertiesFromProxy(destVal, sourceVal, nil); err != nil {
 					frame.ip = ip
-					vm.runtimeError("Cannot spread a revoked Proxy")
+					if ee, ok := err.(ExceptionError); ok {
+						vm.throwException(ee.GetExceptionValue())
+					} else {
+						vm.runtimeError("%v", err)
+					}
+					if !vm.unwinding {
+						continue
+					}
 					return InterpretRuntimeError, Undefined
-				}
-
-				// Check if handler has ownKeys trap. GetMethod(handler,
-				// "ownKeys") per spec: an inherited trap counts, not just
-				// an own one - proxyGetTrap (not a bare
-				// proxy.Handler().AsPlainObject().GetOwn("ownKeys")) for
-				// the same reason documented on its own definition; also
-				// avoids AsPlainObject() panicking for a TypeDictObject
-				// handler (a TS enum or module namespace value at runtime).
-				ownKeysTrap, hasOwnKeysTrap := proxyGetTrap(proxy.Handler(), "ownKeys")
-
-				var keys []Value
-				if hasOwnKeysTrap && ownKeysTrap.IsCallable() {
-					// Call ownKeys trap: handler.ownKeys(target)
-					trapArgs := []Value{proxy.Target()}
-					keysResult, err := vm.Call(ownKeysTrap, proxy.Handler(), trapArgs)
-					if err != nil {
-						frame.ip = ip
-						if ee, ok := err.(ExceptionError); ok {
-							vm.throwException(ee.GetExceptionValue())
-						} else {
-							vm.runtimeError("ownKeys trap error: %v", err)
-						}
-						if !vm.unwinding {
-							continue
-						}
-						return InterpretRuntimeError, Undefined
-					}
-
-					// Validate that result is an array
-					if keysResult.Type() != TypeArray {
-						frame.ip = ip
-						vm.runtimeError("ownKeys trap must return an array-like object")
-						return InterpretRuntimeError, Undefined
-					}
-
-					arr := keysResult.AsArray()
-					keys = make([]Value, arr.Length())
-					for i := 0; i < arr.Length(); i++ {
-						keys[i] = arr.Get(i)
-					}
-				} else {
-					// No ownKeys trap: per ECMA-262 10.5.11 step 5,
-					// [[OwnPropertyKeys]] delegates to
-					// target.[[OwnPropertyKeys]]() instead of contributing
-					// no properties at all - proxyOwnKeysFallback recurses
-					// through a further-nested Proxy target the same way
-					// pkg/builtins' getProxyOwnKeys/proxyOwnPropertyKeys
-					// already do (checking each inner proxy's own ownKeys
-					// trap first). This proxy's OWN
-					// getOwnPropertyDescriptor/get traps below still apply
-					// to each resulting key regardless of where the key
-					// list came from - GetMethod([[OwnPropertyKeys]]) and
-					// GetMethod([[Get]]) are independent per spec
-					// (confirmed against Node).
-					keyStrs, err := vm.proxyOwnKeysFallback(proxy.Target())
-					if err != nil {
-						frame.ip = ip
-						if ee, ok := err.(ExceptionError); ok {
-							vm.throwException(ee.GetExceptionValue())
-						} else {
-							vm.runtimeError("ownKeys trap error: %v", err)
-						}
-						if !vm.unwinding {
-							continue
-						}
-						return InterpretRuntimeError, Undefined
-					}
-					keys = make([]Value, len(keyStrs))
-					for i, k := range keyStrs {
-						keys[i] = NewString(k)
-					}
-				}
-
-				{
-					// Get traps from handler - proxyGetTrap for both, same
-					// reasons as the ownKeys trap lookup just above.
-					getOwnPropDescTrap, hasGetOwnPropDescTrap := proxyGetTrap(proxy.Handler(), "getOwnPropertyDescriptor")
-					getTrap, hasGetTrap := proxyGetTrap(proxy.Handler(), "get")
-
-					// Process each key in order returned by ownKeys
-					for i := 0; i < len(keys); i++ {
-						keyVal := keys[i]
-						var keyStr string
-						isSymbolKey := keyVal.Type() == TypeSymbol
-
-						if !isSymbolKey {
-							keyStr = keyVal.ToString()
-						}
-
-						isEnumerable := true // Default to true if no trap
-
-						// Check enumerability via getOwnPropertyDescriptor trap
-						if hasGetOwnPropDescTrap && getOwnPropDescTrap.IsCallable() {
-							trapArgs := []Value{proxy.Target(), keyVal}
-							descriptor, err := vm.Call(getOwnPropDescTrap, proxy.Handler(), trapArgs)
-							if err != nil {
-								frame.ip = ip
-								if ee, ok := err.(ExceptionError); ok {
-									vm.throwException(ee.GetExceptionValue())
-								} else {
-									vm.runtimeError("getOwnPropertyDescriptor trap error: %v", err)
-								}
-								if !vm.unwinding {
-									continue
-								}
-								return InterpretRuntimeError, Undefined
-							}
-
-							// If descriptor is undefined, property doesn't exist
-							if descriptor.Type() == TypeUndefined {
-								continue
-							}
-
-							// Check enumerable flag
-							if descriptor.Type() == TypeObject || descriptor.Type() == TypeDictObject {
-								var enumVal Value
-								var hasEnum bool
-								if descriptor.Type() == TypeObject {
-									enumVal, hasEnum = descriptor.AsPlainObject().GetOwn("enumerable")
-								} else {
-									enumVal, hasEnum = descriptor.AsDictObject().GetOwn("enumerable")
-								}
-								if hasEnum {
-									isEnumerable = !enumVal.IsFalsey()
-								}
-							}
-						}
-
-						if !isEnumerable {
-							continue
-						}
-
-						// Skip symbols for spreading (they're checked but not copied to result)
-						if isSymbolKey {
-							continue
-						}
-
-						// Get the value via get trap or directly from target
-						var value Value
-						if hasGetTrap && getTrap.IsCallable() {
-							trapArgs := []Value{proxy.Target(), keyVal, sourceVal}
-							var err error
-							value, err = vm.Call(getTrap, proxy.Handler(), trapArgs)
-							if err != nil {
-								frame.ip = ip
-								if ee, ok := err.(ExceptionError); ok {
-									vm.throwException(ee.GetExceptionValue())
-								} else {
-									vm.runtimeError("get trap error: %v", err)
-								}
-								if !vm.unwinding {
-									continue
-								}
-								return InterpretRuntimeError, Undefined
-							}
-						} else {
-							// No get trap - fallback to target.[[Get]] via
-							// GetPropertyWithReceiver (pkg/vm/vm_init.go,
-							// the same helper vm.GetProperty and
-							// opGetProp's own no-get-trap fallback are
-							// built on - see PR #360), not a bare
-							// GetOwn(keyStr) that only handled a
-							// TypeObject/TypeDictObject target directly.
-							// A target that is itself a Proxy (neither
-							// level with a get trap) silently answered
-							// Undefined for every key instead of
-							// recursing into that inner proxy's own
-							// [[Get]] - GetPropertyWithReceiver already
-							// does that recursion (and covers every other
-							// Value kind besides Object/DictObject a
-							// target can legally be, same rationale as
-							// #360's opGetProp fix). receiver stays
-							// sourceVal (the ORIGINAL top-level proxy this
-							// spread started from, not the intermediate
-							// `target`), matching the get-trap branch
-							// just above, which passes the same sourceVal
-							// as the trap's own receiver argument.
-							var err error
-							value, err = vm.GetPropertyWithReceiver(proxy.Target(), keyStr, sourceVal)
-							if err != nil {
-								frame.ip = ip
-								if ee, ok := err.(ExceptionError); ok {
-									vm.throwException(ee.GetExceptionValue())
-								} else {
-									vm.runtimeError("get error: %v", err)
-								}
-								if !vm.unwinding {
-									continue
-								}
-								return InterpretRuntimeError, Undefined
-							}
-						}
-
-						// Set the property on destination
-						if destVal.Type() == TypeDictObject {
-							destVal.AsDictObject().SetOwn(keyStr, value)
-						} else {
-							destVal.AsPlainObject().SetOwn(keyStr, value)
-						}
-					}
 				}
 				continue
 			}
@@ -12139,9 +11945,9 @@ startExecution:
 			// Arrow functions, async functions (non-generator), and plain generators cannot be constructors
 			if constructorVal.Type() == TypeFunction {
 				fn := AsFunction(constructorVal)
-				if fn.IsArrowFunction || (fn.IsAsync && !fn.IsGenerator) {
+				if !fn.hasConstruct() {
 					frame.ip = callerIP
-					vm.ThrowTypeError(fmt.Sprintf("%s is not a constructor", constructorVal.TypeName()))
+					vm.ThrowTypeError(fn.notConstructorMessage(constructorVal.TypeName()))
 					if !vm.unwinding {
 						// Exception was caught by a handler, reload frame and continue
 						frame = &vm.frames[vm.frameCount-1]
@@ -12157,9 +11963,9 @@ startExecution:
 				}
 			} else if constructorVal.Type() == TypeClosure {
 				cl := AsClosure(constructorVal)
-				if cl.Fn.IsArrowFunction || (cl.Fn.IsAsync && !cl.Fn.IsGenerator) {
+				if !cl.Fn.hasConstruct() {
 					frame.ip = callerIP
-					vm.ThrowTypeError(fmt.Sprintf("%s is not a constructor", constructorVal.TypeName()))
+					vm.ThrowTypeError(cl.Fn.notConstructorMessage(constructorVal.TypeName()))
 					if !vm.unwinding {
 						// Exception was caught by a handler, reload frame and continue
 						frame = &vm.frames[vm.frameCount-1]
@@ -15302,6 +15108,20 @@ startExecution:
 			var resultObj Value
 
 			switch sourceValue.Type() {
+			case TypeProxy:
+				resultObj = NewObject(vm.ObjectPrototype)
+				if err := vm.copyDataPropertiesFromProxy(resultObj, sourceValue, excludeArray.elements); err != nil {
+					frame.ip = ip
+					if ee, ok := err.(ExceptionError); ok {
+						vm.throwException(ee.GetExceptionValue())
+					} else {
+						vm.runtimeError("%v", err)
+					}
+					if !vm.unwinding {
+						continue
+					}
+					return InterpretRuntimeError, Undefined
+				}
 			case TypeObject:
 				sourceObj := sourceValue.AsPlainObject()
 				resultPlainObj := NewObject(vm.ObjectPrototype)
@@ -17013,7 +16833,11 @@ startExecution:
 					if po.IsModuleNamespace() {
 						// Check if property exists in the namespace (exports)
 						if _, exists := po.GetOwn(propName); exists {
-							// Export property exists - throw TypeError
+							// Export property exists - false in sloppy code, TypeError in strict
+							if !vm.IsInStrictMode() {
+								registers[destReg] = BooleanValue(false)
+								continue
+							}
 							frame.ip = ip
 							vm.ThrowTypeError("Cannot delete property '" + propName + "' of [object Module]")
 							if !vm.unwinding {
@@ -17486,7 +17310,11 @@ startExecution:
 						// (Namespaces only exist in module context which is always strict)
 						if po.IsModuleNamespace() {
 							if exists, nonConfig := po.IsOwnPropertyNonConfigurableByKey(symKey); exists && nonConfig {
-								// Non-configurable property on namespace - always throw TypeError
+								// Non-configurable property on namespace - false in sloppy code, TypeError in strict
+								if !vm.IsInStrictMode() {
+									registers[destReg] = BooleanValue(false)
+									continue
+								}
 								frame.ip = ip
 								vm.ThrowTypeError("Cannot delete property '" + key.ToString() + "' of [object Module]")
 								if !vm.unwinding {
@@ -17558,6 +17386,10 @@ startExecution:
 						// which is always strict).
 						if po.IsModuleNamespace() {
 							if _, exists := po.GetOwn(propName); exists {
+								if !vm.IsInStrictMode() {
+									registers[destReg] = BooleanValue(false)
+									continue
+								}
 								frame.ip = ip
 								vm.ThrowTypeError("Cannot delete property '" + propName + "' of [object Module]")
 								if !vm.unwinding {

@@ -58,9 +58,9 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 	// Arrow functions, async functions (non-generator), and plain generators cannot be constructors
 	if constructorVal.Type() == TypeFunction {
 		fn := AsFunction(constructorVal)
-		if fn.IsArrowFunction || (fn.IsAsync && !fn.IsGenerator) {
+		if !fn.hasConstruct() {
 			frame.ip = callerIP
-			vm.ThrowTypeError(fmt.Sprintf("%s is not a constructor", constructorVal.TypeName()))
+			vm.ThrowTypeError(fn.notConstructorMessage(constructorVal.TypeName()))
 			if !vm.unwinding {
 				return InterpretOK, Undefined
 			}
@@ -68,9 +68,9 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 		}
 	} else if constructorVal.Type() == TypeClosure {
 		cl := AsClosure(constructorVal)
-		if cl.Fn.IsArrowFunction || (cl.Fn.IsAsync && !cl.Fn.IsGenerator) {
+		if !cl.Fn.hasConstruct() {
 			frame.ip = callerIP
-			vm.ThrowTypeError(fmt.Sprintf("%s is not a constructor", constructorVal.TypeName()))
+			vm.ThrowTypeError(cl.Fn.notConstructorMessage(constructorVal.TypeName()))
 			if !vm.unwinding {
 				return InterpretOK, Undefined
 			}
