@@ -265,7 +265,11 @@ func (w *WeakMapInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}
 
 	// Create WeakMap constructor function
+	arrayValues := arrayValuesIntrinsic(vmInstance)
 	weakMapConstructor := vm.NewConstructorWithProps(0, false, "WeakMap", func(args []vm.Value) (vm.Value, error) {
+		if !vmInstance.IsConstructorCall() {
+			return vm.Undefined, vmInstance.NewTypeError("Constructor WeakMap requires 'new'")
+		}
 		// Get the prototype from newTarget using GetPrototypeFromConstructor
 		// This implements ECMAScript spec behavior for cross-realm construction
 		newTarget := vmInstance.GetNewTarget()
@@ -282,35 +286,9 @@ func (w *WeakMapInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		// Create new WeakMap instance with the determined prototype
 		newWeakMap := vm.NewWeakMapWithPrototype(prototype)
-		weakMapObj := newWeakMap.AsWeakMap()
 
-		// If an iterable argument is provided, add all its [key, value] pairs
-		if len(args) > 0 && !args[0].IsUndefined() && args[0].Type() != vm.TypeNull {
-			iterable := args[0]
-
-			// Handle different iterable types
-			switch iterable.Type() {
-			case vm.TypeArray:
-				// Array: expect array of [key, value] pairs
-				arr := iterable.AsArray()
-				for i := 0; i < arr.Length(); i++ {
-					entry := arr.Get(i)
-					// Each entry should be an array with [key, value]
-					if entry.Type() == vm.TypeArray {
-						entryArr := entry.AsArray()
-						if entryArr.Length() >= 2 {
-							key := entryArr.Get(0)
-							value := entryArr.Get(1)
-							// WeakMap requires keys that can be held weakly
-							if key.CanBeHeldWeakly() {
-								weakMapObj.Set(key, value)
-							} else {
-								return vm.Undefined, vmInstance.NewTypeError("Invalid value used as weak map key")
-							}
-						}
-					}
-				}
-			}
+		if err := collectionFromIterable(vmInstance, newWeakMap, argAt(args, 0), "set", true, arrayValues); err != nil {
+			return vm.Undefined, err
 		}
 
 		return newWeakMap, nil

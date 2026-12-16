@@ -180,8 +180,15 @@ func (s *SymbolInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.NewSymbolNoDescription(), nil
 		}
 
-		// Create new symbol with description
-		return vm.NewSymbol(args[0].ToString()), nil
+		// Create new symbol with description: ToString(description)
+		desc, err := getStringValueWithVM(vmInstance, args[0])
+		if err != nil {
+			if err == ErrVMUnwinding {
+				return vm.Undefined, nil
+			}
+			return vm.Undefined, err
+		}
+		return vm.NewSymbol(desc), nil
 	})
 
 	// Mark Symbol as a constructor for class extends validation
@@ -207,12 +214,14 @@ func (s *SymbolInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Add static methods
 	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("for", vm.NewNativeFunction(1, false, "for", func(args []vm.Value) (vm.Value, error) {
-		if len(args) == 0 {
-			// Should throw TypeError, but return undefined for now
-			return vm.Undefined, nil
+		// Symbol.for(key): stringKey = ? ToString(key)
+		key, err := getStringValueWithVM(vmInstance, argAt(args, 0))
+		if err != nil {
+			if err == ErrVMUnwinding {
+				return vm.Undefined, nil
+			}
+			return vm.Undefined, err
 		}
-
-		key := args[0].ToString()
 
 		symbolRegistryMutex.Lock()
 		defer symbolRegistryMutex.Unlock()
@@ -230,8 +239,7 @@ func (s *SymbolInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("keyFor", vm.NewNativeFunction(1, false, "keyFor", func(args []vm.Value) (vm.Value, error) {
 		if len(args) == 0 || !args[0].IsSymbol() {
-			// Should throw TypeError, but return undefined for now
-			return vm.Undefined, nil
+			return vm.Undefined, vmInstance.NewTypeError("Symbol.keyFor: argument is not a symbol")
 		}
 
 		sym := args[0]

@@ -9789,6 +9789,27 @@ startExecution:
 					}
 				}
 
+			case TypeSymbol, TypeBoolean, TypeBigInt, TypeFloatNumber, TypeIntegerNumber:
+				// A primitive base: PutValue goes through ToObject(base).[[Set]]
+				// with the primitive as receiver - opSetProp already models that
+				// for named properties (inherited setters run, otherwise the
+				// write is dropped or throws in strict code).
+				frame.ip = ip
+				var ok bool
+				var status InterpretResult
+				var value Value
+				if indexVal.Type() == TypeSymbol {
+					ok, status, value = vm.opSetPropSymbol(ip, &registers[baseReg], indexVal, &valueVal)
+				} else {
+					ok, status, value = vm.opSetProp(ip, &registers[baseReg], indexVal.ToString(), &valueVal)
+				}
+				if !ok {
+					if status != InterpretOK && vm.unwinding {
+						return status, value
+					}
+					goto reloadFrame
+				}
+
 			default:
 				frame.ip = ip
 				status := vm.runtimeError("Cannot set index on non-array/object/typedarray type '%v'", baseVal.Type())

@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -323,11 +324,13 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 		}
 		t := time.UnixMilli(int64(timestamp))
 		_, offset := t.Zone()
-		return vm.NumberValue(float64(-offset / 60)), nil // JavaScript returns minutes, negative for east of UTC
+		// (t - LocalTime(t)) / msPerMinute: fractional for zones whose offset
+		// has seconds (pre-1900 local mean time).
+		return vm.NumberValue(float64(-offset) / 60), nil
 	}))
 
 	// setTime method
-	dateProto.SetOwnNonEnumerable("setTime", vm.NewNativeFunction(1, false, "setTime", func(args []vm.Value) (vm.Value, error) {
+	dateProto.SetOwnNonEnumerable("setTime", vm.NewNativeFunction(1, false, "setTime", unwindSafe(func(args []vm.Value) (vm.Value, error) {
 		thisDate := vmInstance.GetThis()
 		// Step 1: Check this is a Date object
 		_, err := thisTimeValue(vmInstance, thisDate)
@@ -335,16 +338,14 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.Undefined, err
 		}
 		// Step 2: Convert argument to number
-		var newTimestamp float64
-		if len(args) < 1 {
-			newTimestamp = math.NaN()
-		} else {
-			newTimestamp = args[0].ToFloat()
+		newTimestamp, err := toNumberWithVM(vmInstance, argAt(args, 0))
+		if err != nil {
+			return vm.Undefined, err
 		}
 		// Step 3: Set the timestamp
 		newTimestamp = setDateTimestamp(thisDate, newTimestamp)
 		return vm.NumberValue(newTimestamp), nil
-	}))
+	})))
 
 	dateProto.SetOwnNonEnumerable("setDate", vm.NewNativeFunction(1, false, "setDate", func(args []vm.Value) (vm.Value, error) {
 		thisDate := vmInstance.GetThis()
@@ -457,10 +458,12 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 				return vm.Undefined, err
 			}
 		}
-		// Step 3: If t is NaN, treat as +0
+		// Step 3: If t is NaN, set t to +0 - a *local* time value (the
+		// LocalTime step only applies to a valid t), so the fields of
+		// 1970-01-01T00:00 local time are the ones carried over.
 		var t time.Time
 		if math.IsNaN(timestamp) {
-			t = time.UnixMilli(0).UTC()
+			t = time.Date(1970, 1, 1, 0, 0, 0, 0, time.Local)
 		} else {
 			t = time.UnixMilli(int64(timestamp))
 		}
@@ -711,7 +714,18 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if math.IsNaN(timestamp) {
 			return vm.Undefined, vmInstance.NewRangeError("Invalid time value")
 		}
+		if !isFiniteF(timestamp) {
+			return vm.Undefined, vmInstance.NewRangeError("Invalid time value")
+		}
 		t := time.UnixMilli(int64(timestamp)).UTC()
+		// Years outside 0..9999 use the expanded ±YYYYYY form (21.4.1.32.2).
+		if y := t.Year(); y < 0 || y > 9999 {
+			sign := "+"
+			if y < 0 {
+				sign, y = "-", -y
+			}
+			return vm.NewString(fmt.Sprintf("%s%06d", sign, y) + t.Format("-01-02T15:04:05.000Z")), nil
+		}
 		return vm.NewString(t.Format("2006-01-02T15:04:05.000Z")), nil
 	}))
 
@@ -796,7 +810,7 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}))
 
 	// toJSON method - Per spec, works on any object with toISOString
-	dateProto.SetOwnNonEnumerable("toJSON", vm.NewNativeFunction(0, false, "toJSON", func(args []vm.Value) (vm.Value, error) {
+	dateProto.SetOwnNonEnumerable("toJSON", vm.NewNativeFunction(1, false, "toJSON", func(args []vm.Value) (vm.Value, error) {
 		thisVal := vmInstance.GetThis()
 		// Step 1: Let O be ? ToObject(this value)
 		objVal, err := vmInstance.ToObject(thisVal)
@@ -804,7 +818,12 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.Undefined, err
 		}
 		// Step 2: ToPrimitive with hint Number
+		vmInstance.EnterHelperCall()
 		tv := vmInstance.ToPrimitive(objVal, "number")
+		vmInstance.ExitHelperCall()
+		if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
+			return vm.Undefined, nil
+		}
 		// Step 3: If tv is Number and not finite, return null
 		if tv.IsNumber() {
 			numVal := tv.ToFloat()
@@ -1214,7 +1233,7 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}))
 
 	// Create Date constructor
-	ctorWithProps := vm.NewConstructorWithProps(-1, true, "Date", func(args []vm.Value) (vm.Value, error) {
+	ctorWithProps := vm.NewConstructorWithProps(7, true, "Date", unwindSafe(func(args []vm.Value) (vm.Value, error) {
 		// When called as a function (not constructor), return current date/time string
 		if !vmInstance.IsConstructorCall() {
 			t := time.Now()
@@ -1272,38 +1291,20 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 					// ToNumber for every other primitive, so new Date(true),
 					// new Date(null) and new Date(1n) follow the same rule as
 					// new Date(0) rather than being parsed as text.
-					timestamp = vmInstance.ToNumber(arg)
+					f, err := toNumberWithVM(vmInstance, arg)
+					if err != nil {
+						return vm.Undefined, err
+					}
+					timestamp = f
 				}
 			}
 		} else {
-			// new Date(year, month, day, ...)
-			year := int(args[0].ToFloat())
-			month := int(args[1].ToFloat()) + 1 // JavaScript months are 0-based
-			day := 1
-			hour := 0
-			minute := 0
-			second := 0
-			nanosecond := 0
-
-			if len(args) >= 3 {
-				day = int(args[2].ToFloat())
+			// new Date(year, month[, date[, hours[, minutes[, seconds[, ms]]]]])
+			local, err := dateArgsToTimeValue(vmInstance, args)
+			if err != nil {
+				return vm.Undefined, err
 			}
-			if len(args) >= 4 {
-				hour = int(args[3].ToFloat())
-			}
-			if len(args) >= 5 {
-				minute = int(args[4].ToFloat())
-			}
-			if len(args) >= 6 {
-				second = int(args[5].ToFloat())
-			}
-			if len(args) >= 7 {
-				millisecond := int(args[6].ToFloat())
-				nanosecond = millisecond * 1000000
-			}
-
-			t := time.Date(year, time.Month(month), day, hour, minute, second, nanosecond, time.Local)
-			timestamp = float64(t.UnixMilli())
+			timestamp = dateUTC(local)
 		}
 
 		// Create Date object with timestamp stored as a property. Every
@@ -1312,7 +1313,7 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 		dateObj.AsPlainObject().SetInternal("__timestamp__", vm.NumberValue(timeClip(timestamp)))
 
 		return dateObj, nil
-	})
+	}))
 
 	// Add prototype property
 	ctorWithProps.AsNativeFunctionWithProps().Properties.DefineFixedProperty("prototype", vm.NewValueFromPlainObject(dateProto))
@@ -1333,71 +1334,14 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 		return vm.NumberValue(parseDateString(args[0].ToString())), nil
 	}))
 
-	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("UTC", vm.NewNativeFunction(7, true, "UTC", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 {
-			return vm.NaN, nil
+	ctorWithProps.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("UTC", vm.NewNativeFunction(7, false, "UTC", unwindSafe(func(args []vm.Value) (vm.Value, error) {
+		// Date.UTC (21.4.3.4): every argument through ToNumber, in order.
+		tv, err := dateArgsToTimeValue(vmInstance, args)
+		if err != nil {
+			return vm.Undefined, err
 		}
-
-		// Step 1-7: Coerce all arguments to number in order
-		y := args[0].ToFloat()
-		var m float64
-		if len(args) >= 2 {
-			m = args[1].ToFloat()
-		}
-		dt := 1.0
-		if len(args) >= 3 {
-			dt = args[2].ToFloat()
-		}
-		var h float64
-		if len(args) >= 4 {
-			h = args[3].ToFloat()
-		}
-		var min float64
-		if len(args) >= 5 {
-			min = args[4].ToFloat()
-		}
-		var s float64
-		if len(args) >= 6 {
-			s = args[5].ToFloat()
-		}
-		var milli float64
-		if len(args) >= 7 {
-			milli = args[6].ToFloat()
-		}
-
-		// Step 8-10: Year offset
-		if math.IsNaN(y) {
-			return vm.NaN, nil
-		}
-		yi := math.Trunc(y)
-		var yr float64
-		if yi >= 0 && yi <= 99 {
-			yr = 1900 + yi
-		} else {
-			yr = y
-		}
-
-		// MakeDay + MakeTime: return NaN if any argument is non-finite
-		if math.IsNaN(yr) || math.IsInf(yr, 0) ||
-			math.IsNaN(m) || math.IsInf(m, 0) ||
-			math.IsNaN(dt) || math.IsInf(dt, 0) ||
-			math.IsNaN(h) || math.IsInf(h, 0) ||
-			math.IsNaN(min) || math.IsInf(min, 0) ||
-			math.IsNaN(s) || math.IsInf(s, 0) ||
-			math.IsNaN(milli) || math.IsInf(milli, 0) {
-			return vm.NaN, nil
-		}
-
-		t := time.Date(int(yr), time.Month(int(m)+1), int(dt), int(h), int(min), int(s), int(milli)*1000000, time.UTC)
-		result := float64(t.UnixMilli())
-
-		// TimeClip: if abs(result) > 8.64e15, return NaN
-		if math.Abs(result) > 8640000000000000 {
-			return vm.NaN, nil
-		}
-
-		return vm.NumberValue(result), nil
-	}))
+		return vm.NumberValue(timeClip(tv)), nil
+	})))
 
 	dateCtor := ctorWithProps
 
@@ -1408,63 +1352,24 @@ func (d *DateInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// Date.prototype[@@toPrimitive](hint)
 	if vmInstance.SymbolToPrimitive.Type() == vm.TypeSymbol {
 		toPrimitiveFunc := vm.NewNativeFunction(1, false, "[Symbol.toPrimitive]", func(args []vm.Value) (vm.Value, error) {
+			// Date.prototype [ @@toPrimitive ] ( hint ) - 21.4.4.45
 			thisValue := vmInstance.GetThis()
-			// Step 1: If Type(O) is not Object, throw a TypeError
-			if !thisValue.IsObject() && thisValue.Type() != vm.TypeObject {
+			if !isObjectValue(thisValue) {
 				return vm.Undefined, vmInstance.NewTypeError("Date.prototype[@@toPrimitive] requires that 'this' be an Object")
 			}
-
-			// Step 2: Get hint
-			hint := "default"
-			if len(args) > 0 {
-				hint = args[0].ToString()
+			hintArg := argAt(args, 0)
+			hint := ""
+			if hintArg.Type() == vm.TypeString {
+				hint = hintArg.ToString()
 			}
-
-			// Step 3: Validate hint
-			if hint != "string" && hint != "number" && hint != "default" {
-				return vm.Undefined, vmInstance.NewTypeError("Invalid hint: " + hint)
-			}
-
-			// Step 4: If hint is "default", let hint be "string"
-			if hint == "default" {
+			switch hint {
+			case "string", "default":
 				hint = "string"
+			case "number":
+			default:
+				return vm.Undefined, vmInstance.NewTypeError("Invalid hint")
 			}
-
-			// Step 5: Return ? OrdinaryToPrimitive(O, hint)
-			// For "string": try toString first, then valueOf
-			// For "number": try valueOf first, then toString
-			if hint == "string" {
-				// Try toString first
-				if toStringMethod, err := vmInstance.GetProperty(thisValue, "toString"); err == nil && toStringMethod.IsCallable() {
-					result, callErr := vmInstance.Call(toStringMethod, thisValue, nil)
-					if callErr == nil && !result.IsObject() {
-						return result, nil
-					}
-				}
-				// Try valueOf
-				if valueOfMethod, err := vmInstance.GetProperty(thisValue, "valueOf"); err == nil && valueOfMethod.IsCallable() {
-					result, callErr := vmInstance.Call(valueOfMethod, thisValue, nil)
-					if callErr == nil && !result.IsObject() {
-						return result, nil
-					}
-				}
-			} else {
-				// hint == "number": try valueOf first
-				if valueOfMethod, err := vmInstance.GetProperty(thisValue, "valueOf"); err == nil && valueOfMethod.IsCallable() {
-					result, callErr := vmInstance.Call(valueOfMethod, thisValue, nil)
-					if callErr == nil && !result.IsObject() {
-						return result, nil
-					}
-				}
-				// Try toString
-				if toStringMethod, err := vmInstance.GetProperty(thisValue, "toString"); err == nil && toStringMethod.IsCallable() {
-					result, callErr := vmInstance.Call(toStringMethod, thisValue, nil)
-					if callErr == nil && !result.IsObject() {
-						return result, nil
-					}
-				}
-			}
-			return vm.Undefined, vmInstance.NewTypeError("Cannot convert object to primitive value")
+			return ordinaryToPrimitive(vmInstance, thisValue, hint)
 		})
 		// Set as non-enumerable, non-writable, configurable (per spec)
 		wFalse, eFalse, cTrue := false, false, true

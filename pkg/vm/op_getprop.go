@@ -68,9 +68,14 @@ func (vm *VM) opGetProp(frame *CallFrame, ip int, objVal *Value, propName string
 	if objVal.Type() == TypeNativeFunctionWithProps {
 		nativeFnWithProps := objVal.AsNativeFunctionWithProps()
 
-		// DEBUG removed
-
-		// First check own properties
+		// First check own properties - an accessor's getter runs with
+		// this = the function and may throw (Function.prototype.caller /
+		// .arguments are %ThrowTypeError% accessors).
+		if _, _, _, _, isAcc := nativeFnWithProps.Properties.GetOwnAccessor(propName); isAcc {
+			if handled, ok, status, val := vm.getSideTableOwn(frame, ip, frameWasNil, nativeFnWithProps.Properties, keyFromString(propName), *objVal, dest); handled {
+				return ok, status, val
+			}
+		}
 		if prop, exists := nativeFnWithProps.Properties.GetOwn(propName); exists {
 			if debugVM {
 				if propName == "name" || propName == "constructor" {

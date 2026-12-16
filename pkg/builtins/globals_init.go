@@ -723,8 +723,13 @@ func (g *GlobalsInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// The input is a Go string (which we treat as a sequence of UTF-16 code units
 	// per JavaScript semantics).
 	uriEncode := func(str string, unescapedPredicate func(rune) bool) (string, error) {
-		// Convert to UTF-16 code units to match JavaScript string semantics
-		runes := []rune(str)
+		// Walk UTF-16 code units, as the spec does: []rune(str) would turn
+		// a WTF-8 lone surrogate into U+FFFD bytes and never see it.
+		units := vm.StringToUTF16(str)
+		runes := make([]rune, len(units))
+		for i, u := range units {
+			runes[i] = rune(u)
+		}
 		var result strings.Builder
 		for i := 0; i < len(runes); i++ {
 			c := runes[i]

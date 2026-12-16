@@ -39,9 +39,14 @@ out.push(wrapper.toLocaleString());
 out.push(String((BigInt.prototype as any).valueOf.call(wrapper)) + "n");
 out.push(String(BigInt(wrapper)) + "n");
 
-// Non-BigInt receivers keep their existing fallbacks: toString stringifies,
-// valueOf throws.
-out.push((BigInt.prototype as any).toString.call("str"));
+// Non-BigInt receivers throw a TypeError from both toString and valueOf
+// (thisBigIntValue, 21.2.3).
+try {
+  (BigInt.prototype as any).toString.call("str");
+  out.push("no-throw");
+} catch (e) {
+  out.push(e instanceof TypeError ? "str" : "wrong-error");
+}
 try {
   (BigInt.prototype as any).valueOf.call(5);
   out.push("no-throw");
