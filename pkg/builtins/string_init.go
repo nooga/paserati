@@ -2049,7 +2049,7 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		// If called with 'new', return a String wrapper object
 		if vmInstance.IsConstructorCall() {
-			return vmInstance.NewStringObject(primitiveValue), nil
+			return withNewTargetPrototype(vmInstance, vmInstance.NewStringObject(primitiveValue), "%StringPrototype%")
 		}
 		// Otherwise, return primitive string (type coercion)
 		return vm.NewString(primitiveValue), nil

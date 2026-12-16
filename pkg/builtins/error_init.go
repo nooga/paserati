@@ -133,17 +133,19 @@ func (e *ErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Error constructor function (length is 1 per ECMAScript 19.5.1.1)
 	errorConstructor := vm.NewNativeFunction(1, true, "Error", func(args []vm.Value) (vm.Value, error) {
-		// Get message argument
-		var message string
-		hasMessage := false
-		if len(args) > 0 && args[0].Type() != vm.TypeUndefined {
-			message = args[0].ToString()
-			hasMessage = true
-		}
-
 		// Create new Error instance
 		errorInstance := vm.NewObject(vm.NewValueFromPlainObject(errorPrototype))
 		errorInstancePtr := errorInstance.AsPlainObject()
+		// OrdinaryCreateFromConstructor(NewTarget, "%Error.prototype%")
+		if newTarget := vmInstance.GetNewTarget(); newTarget.Type() != vm.TypeUndefined {
+			proto, err := vmInstance.GetPrototypeFromConstructor(newTarget, "%ErrorPrototype%")
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if proto.IsObject() {
+				errorInstancePtr.SetPrototype(proto)
+			}
+		}
 
 		// Set [[ErrorData]] internal slot (used by Error.isError to distinguish real errors)
 		errorInstancePtr.SetInternal("[[ErrorData]]", vm.Undefined)
@@ -153,26 +155,26 @@ func (e *ErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// an ordinary enumerable own property (so it survives JSON.stringify).
 		// "message" is installed via CreateNonEnumerableDataPropertyOrThrow,
 		// and only when a message argument was actually supplied.
-		if hasMessage {
-			errorInstancePtr.SetOwnNonEnumerable("message", vm.NewString(message))
-		}
-
-		// Handle options parameter (ES2022 InstallErrorCause): new Error(message, { cause })
-		if len(args) > 1 && args[1].IsObject() {
-			options := args[1]
-			// Per spec: If HasProperty(options, "cause") is true, install it
-			causeVal, err := vmInstance.GetProperty(options, "cause")
+		if len(args) > 0 && args[0].Type() != vm.TypeUndefined {
+			msg, err := errorMessageToString(vmInstance, args[0])
 			if err != nil {
 				return vm.Undefined, err
 			}
-			// Check if cause property actually exists on options
-			hasCause := false
-			if options.Type() == vm.TypeObject {
-				hasCause = options.AsPlainObject().HasOwn("cause")
-			} else if options.Type() == vm.TypeDictObject {
-				hasCause = options.AsDictObject().HasOwn("cause")
+			errorInstancePtr.SetOwnNonEnumerable("message", vm.NewString(msg))
+		}
+
+		// InstallErrorCause(O, options): new Error(message, { cause })
+		if len(args) > 1 && (args[1].IsObject() || args[1].IsCallable()) {
+			options := args[1]
+			hasCause, err := reflectHas(vmInstance, options, vm.NewString("cause"))
+			if err != nil {
+				return vm.Undefined, err
 			}
-			if hasCause || causeVal.Type() != vm.TypeUndefined {
+			if hasCause {
+				causeVal, err := vmInstance.GetProperty(options, "cause")
+				if err != nil {
+					return vm.Undefined, err
+				}
 				// Per spec: CreateNonEnumerableDataPropertyOrThrow(O, "cause", value)
 				wTrue, eFalse, cTrue := true, false, true
 				errorInstancePtr.DefineOwnProperty("cause", causeVal, &wTrue, &eFalse, &cTrue)
@@ -346,10 +348,20 @@ func (e *AggregateErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 	proto.SetOwnNonEnumerable("message", vm.NewString(""))
 
 	// AggregateError constructor: AggregateError(errors, message?, options?)
-	ctor := vm.NewNativeFunction(1, true, "AggregateError", func(args []vm.Value) (vm.Value, error) {
+	ctor := vm.NewNativeFunction(2, true, "AggregateError", func(args []vm.Value) (vm.Value, error) {
 		// ES 20.5.7.1.1 AggregateError(errors, message, options), in spec
-		// order: message (ToString may throw), cause, then the errors list.
+		// order: prototype from NewTarget, message (ToString may throw),
+		// cause, then the errors list.
 		inst := vm.NewObject(vm.NewValueFromPlainObject(proto)).AsPlainObject()
+		if newTarget := vmInstance.GetNewTarget(); newTarget.Type() != vm.TypeUndefined {
+			instProto, err := vmInstance.GetPrototypeFromConstructor(newTarget, "%AggregateErrorPrototype%")
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if instProto.IsObject() {
+				inst.SetPrototype(instProto)
+			}
+		}
 		inst.SetInternal("[[ErrorData]]", vm.Undefined)
 		// "name" lives only on the prototype (see Error constructor).
 		if len(args) > 1 && args[1].Type() != vm.TypeUndefined {
@@ -367,9 +379,16 @@ func (e *AggregateErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 		}
 
 		// InstallErrorCause: options.cause, only when present.
-		if len(args) > 2 && args[2].IsObject() && args[2].Type() == vm.TypeObject {
-			optObj := args[2].AsPlainObject()
-			if cause, hasCause := optObj.Get("cause"); hasCause {
+		if len(args) > 2 && (args[2].IsObject() || args[2].IsCallable()) {
+			hasCause, err := reflectHas(vmInstance, args[2], vm.NewString("cause"))
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if hasCause {
+				cause, err := vmInstance.GetProperty(args[2], "cause")
+				if err != nil {
+					return vm.Undefined, err
+				}
 				inst.SetOwnNonEnumerable("cause", cause)
 			}
 		}
@@ -705,4 +724,22 @@ func errorStackHeader(vmInstance *vm.VM, errObj vm.Value) (string, error) {
 		return name, nil
 	}
 	return name + ": " + msg, nil
+}
+
+// errorMessageToString is ToString(message) for the Error constructors: an
+// object message runs its own toString/valueOf (or @@toPrimitive), whose
+// abrupt completion propagates, and a Symbol is a TypeError.
+func errorMessageToString(vmInstance *vm.VM, v vm.Value) (string, error) {
+	if v.Type() == vm.TypeSymbol {
+		return "", vmInstance.NewTypeError("Cannot convert a Symbol value to a string")
+	}
+	if v.IsObject() || v.IsCallable() {
+		stringCtor, _ := vmInstance.GetGlobal("String")
+		str, err := vmInstance.Call(stringCtor, vm.Undefined, []vm.Value{v})
+		if err != nil {
+			return "", err
+		}
+		return str.ToString(), nil
+	}
+	return v.ToString(), nil
 }

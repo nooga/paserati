@@ -1527,3 +1527,9 @@ func (vm *VM) arraySetNamed(arr *ArrayObject, objVal *Value, propName string, va
 // builtins package (which owns the trap logic) so ordinary [[Set]] can hand
 // over to a Proxy found on a plain object's prototype chain.
 var ProxySetHook func(vm *VM, proxy Value, propName string, value Value, receiver Value) (bool, error)
+
+// CallableDeleteHook is [[Delete]] of a symbol-keyed property on a function
+// value (whose own properties live in side tables), installed by the
+// builtins package next to Reflect.deleteProperty. It returns false when the
+// property exists and is non-configurable.
+var CallableDeleteHook func(target Value, key Value) bool

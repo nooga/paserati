@@ -708,3 +708,14 @@ func (vm *VM) copyArgumentsDataProperties(dest Value, source Value) error {
 	}
 	return nil
 }
+
+// usesUnmappedArguments reports whether fn's arguments object is created by
+// CreateUnmappedArgumentsObject (no parameter mapping, a %ThrowTypeError%
+// callee accessor): strict code, or a parameter list that is not simple
+// (defaults, rest or destructuring), per FunctionDeclarationInstantiation.
+func usesUnmappedArguments(fn *FunctionObject) bool {
+	if fn == nil || fn.Chunk == nil {
+		return false
+	}
+	return fn.Chunk.IsStrict || !fn.Chunk.HasSimpleParameterList
+}

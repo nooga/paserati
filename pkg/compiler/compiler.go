@@ -3302,17 +3302,23 @@ func (c *Compiler) compileShorthandMethod(node *parser.ShorthandMethod, nameHint
 	arity := 0
 	length := 0
 	seenDefault := false
+	hasSimpleParams := node.RestParameter == nil
 	for _, param := range node.Parameters {
 		if param.IsThis {
 			continue
 		}
 		arity++
+		if param.IsDestructuring || param.DefaultValue != nil ||
+			(param.Name != nil && strings.HasPrefix(param.Name.Value, "__destructured_param_")) {
+			hasSimpleParams = false
+		}
 		if !seenDefault && param.DefaultValue == nil {
 			length++
 		} else {
 			seenDefault = true
 		}
 	}
+	functionChunk.HasSimpleParameterList = hasSimpleParams
 	funcValue := vm.NewFunction(arity, length, len(freeSymbols), int(regSize), node.RestParameter != nil, funcName, functionChunk, false, false, false, functionCompiler.hasLocalCaptures) // isGenerator=false, isAsync=false, isArrowFunction=false
 	funcValue.AsFunction().SourceText = c.sourceTextOf(node)
 	funcValue.AsFunction().NumRegisterParams = registerParamCount // paserati#467

@@ -1552,4 +1552,7 @@ func init() {
 	// Ordinary [[Set]] in the VM hands a key over to a Proxy found on a plain
 	// object's prototype chain through this hook.
 	vm.ProxySetHook = reflectProxySet
+	vm.CallableDeleteHook = func(target vm.Value, key vm.Value) bool {
+		return deleteFromCallable(target, key, true, "")
+	}
 }
