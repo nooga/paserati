@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -292,6 +293,10 @@ func (p *Parser) parseJSDocDeclarations() (imports, aliases []Statement) {
 			if ty == nil {
 				ty = anyTypeExpr()
 			}
+			if len(rest) == len(name) || rest[len(name)] == ' ' || rest[len(name)] == '\t' {
+				// (a `C~B` namepath is not modelled)
+				p.jsdocTypedefNames = append(p.jsdocTypedefNames, jsdocNamePos{name, t.restOff})
+			}
 			aliases = append(aliases, &TypeAliasStatement{
 				Token:          &lexer.Token{Type: lexer.TYPE, Literal: "type"},
 				Name:           synthIdent(name),
@@ -418,8 +423,47 @@ func (p *Parser) prependJSDocDeclarations(program *Program) {
 			aliases[i] = &ExportNamedDeclaration{Token: &lexer.Token{Type: lexer.EXPORT, Literal: "export"}, Declaration: a, IsTypeOnly: true}
 		}
 	}
+	p.checkJSDocTypedefDuplicates(program)
 	decls := append(imports, aliases...)
 	program.Statements = append(decls, program.Statements...)
+}
+
+type jsdocNamePos struct {
+	name string
+	off  int
+}
+
+// checkJSDocTypedefDuplicates reports TS2300 for a @typedef or @callback
+// whose name a top-level class of the file also declares as a type.
+func (p *Parser) checkJSDocTypedefDuplicates(program *Program) {
+	if len(p.jsdocTypedefNames) == 0 {
+		return
+	}
+	classes := map[string]*lexer.Token{}
+	for _, st := range program.Statements {
+		var c *ClassDeclaration
+		switch n := st.(type) {
+		case *ClassDeclaration:
+			c = n
+		case *ExportNamedDeclaration:
+			c, _ = n.Declaration.(*ClassDeclaration)
+		}
+		if c != nil && c.Name != nil && c.Name.Token != nil {
+			classes[c.Name.Value] = c.Name.Token
+		}
+	}
+	// FIXME: two typedefs of one name in one scope are TS2300 too; a
+	// typedef's scope (a function body) is not tracked here.
+	for _, d := range p.jsdocTypedefNames {
+		if d.off <= 0 {
+			continue
+		}
+		msg := fmt.Sprintf("Duplicate identifier '%s'.", d.name)
+		if tok := classes[d.name]; tok != nil {
+			p.addJSDocDiag(d.off, len(d.name), "TS2300", msg)
+			p.addJSDocDiag(tok.StartPos, len(d.name), "TS2300", msg)
+		}
+	}
 }
 
 // applyJSDocCast reads `/** @type {T} */ (expr)` as the assertion `(expr as T)`

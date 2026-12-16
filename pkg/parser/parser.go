@@ -67,8 +67,10 @@ type Parser struct {
 	jsFile, jsdocSub bool
 	// jsdocDiags collects the JSDoc tag errors of a JS file (see
 	// Program.JSDocDiagnostics); jsdocDiagAt dedupes them by position.
-	jsdocDiags  []JSDocDiagnostic
-	jsdocDiagAt map[int]bool
+	jsdocDiags []JSDocDiagnostic
+	// jsdocTypedefNames are the names (and offsets) of the file's typedefs.
+	jsdocTypedefNames []jsdocNamePos
+	jsdocDiagAt       map[int]bool
 	// jsdocTemplates caches the names declared by the file's @template tags.
 	jsdocTemplates map[string]bool
 	jsdocDeclared  map[string]bool
