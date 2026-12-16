@@ -1182,6 +1182,9 @@ func (bs *BreakStatement) String() string {
 // --- New: Empty Statement ---
 type EmptyStatement struct {
 	Token *lexer.Token // The ';' token
+	// UMDName is the name `export as namespace Name;` (which parses to an
+	// empty statement) declares as a UMD global; nil otherwise.
+	UMDName *Identifier
 }
 
 func (es *EmptyStatement) statementNode()       {}

@@ -29,6 +29,10 @@ type GlobalDeclarations struct {
 	// ambient are the modules ambient module declarations declare, by name
 	// (see ambient_modules.go).
 	ambient map[string]*ambientModule
+
+	// umd are the UMD globals (`export as namespace Name`) by name, with
+	// the value each stands for (see umd_globals.go).
+	umd map[string]types.Type
 }
 
 // NewGlobalDeclarations returns an empty registry.

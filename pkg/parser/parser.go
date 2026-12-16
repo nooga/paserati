@@ -13943,10 +13943,11 @@ func (p *Parser) parseExportDeclaration() Statement {
 		if !p.expectPeek(lexer.IDENT) {
 			return nil
 		}
+		name := &Identifier{Token: p.curToken, Value: p.curToken.Literal}
 		if p.peekTokenIs(lexer.SEMICOLON) {
 			p.nextToken()
 		}
-		return &EmptyStatement{Token: exportToken}
+		return &EmptyStatement{Token: exportToken, UMDName: name}
 	}
 
 	if p.curTokenIs(lexer.IMPORT) && p.isImportEquals() {

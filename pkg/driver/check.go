@@ -273,15 +273,20 @@ func (p *Paserati) CheckFilesWithOptions(files []string, opts CheckOptions) []Fi
 		}
 	}
 	if opts.ScriptsFirst {
-		var scripts, rest []root
+		// UMD declaration files (`export as namespace X`) go first: their
+		// global is what scripts and modules see.
+		var umd, scripts, rest []root
 		for _, r := range roots {
-			if isScriptFile(r.abs) {
+			switch script, declaresUMD := fileKind(r.abs); {
+			case declaresUMD:
+				umd = append(umd, r)
+			case script:
 				scripts = append(scripts, r)
-			} else {
+			default:
 				rest = append(rest, r)
 			}
 		}
-		roots = append(scripts, rest...)
+		roots = append(append(umd, scripts...), rest...)
 	}
 	for _, r := range roots {
 		if _, err := p.moduleLoader.LoadModule(r.spec, from); err != nil {
@@ -319,13 +324,28 @@ func (p *Paserati) CheckFilesWithOptions(files []string, opts CheckOptions) []Fi
 // isScriptFile reports whether the file at path parses as a script (no
 // import or export).
 func isScriptFile(path string) bool {
+	script, _ := fileKind(path)
+	return script
+}
+
+// fileKind reports whether the file at path is a script, and whether it
+// declares a UMD global (`export as namespace X`).
+func fileKind(path string) (script, declaresUMD bool) {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return false, false
 	}
 	src := &source.SourceFile{Name: path, Path: path, Content: string(content)}
 	prog, _ := parser.NewParser(lexer.NewLexerWithSource(src)).ParseProgram()
-	return prog != nil && !checker.IsModuleProgram(prog)
+	if prog == nil {
+		return false, false
+	}
+	for _, st := range prog.Statements {
+		if es, ok := st.(*parser.EmptyStatement); ok && es.UMDName != nil {
+			declaresUMD = true
+		}
+	}
+	return !checker.IsModuleProgram(prog), declaresUMD
 }
 
 // sortByPosition orders a file's diagnostics by where they start, as tsc's

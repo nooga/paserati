@@ -91,6 +91,8 @@ func configureTscChecker(c *checker.Checker, opts Options) {
 	c.SetModuleKind(strings.ToLower(strings.TrimSpace(opts["module"])))
 	c.SetClassicModuleResolution(moduleResolutionKind(opts) == "classic")
 	arbitrary, _ := opts.boolOpt("allowarbitraryextensions")
+	umdAccess, _ := opts.boolOpt("allowumdglobalaccess")
+	c.SetAllowUMDGlobalAccess(umdAccess)
 	c.SetAllowArbitraryExtensions(arbitrary)
 	c.SetJSXOptions(checker.JSXOptions{
 		Mode:            strings.ToLower(strings.TrimSpace(opts["jsx"])),
