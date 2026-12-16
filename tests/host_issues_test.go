@@ -1,6 +1,8 @@
 package tests
 
 import (
+	"fmt"
+	"sort"
 	"testing"
 
 	"github.com/nooga/paserati/pkg/driver"
@@ -69,5 +71,74 @@ func TestNativeModuleImportDoesNotLeakGlobals(t *testing.T) {
 	}
 	if got := run(probe); got != "undefined undefined" {
 		t.Fatalf("after import: %q", got)
+	}
+}
+
+// #756: a Proxy (or another non-plain object) passed for a native map
+// parameter is read through its traps instead of panicking the VM, and a
+// throwing trap is a JS exception.
+func TestNativeMapParamAcceptsProxy(t *testing.T) {
+	p := driver.NewPaserati()
+	p.SetSkipTypeCheck(true)
+	p.DeclareModule("m", func(m *driver.ModuleBuilder) {
+		m.Function("f", func(opts map[string]interface{}) (string, error) {
+			keys := make([]string, 0, len(opts))
+			for k := range opts {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			out := ""
+			for _, k := range keys {
+				out += fmt.Sprintf("%s=%v;", k, opts[k])
+			}
+			return out, nil
+		})
+	})
+	v, errs := p.RunCode(`import { f } from "m";
+const seen = [];
+const px = new Proxy({ a: 1, b: "x" }, { get(t, k, r) { seen.push(String(k)); return Reflect.get(t, k, r); } });
+let threw = "no";
+try { f(new Proxy({}, { ownKeys() { throw new Error("trap"); } })); } catch (e) { threw = e.message; }
+[f(px), f([7]), seen.join(","), threw].join(" | ")`, driver.RunOptions{})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected error: %v", errs[0])
+	}
+	if got, want := v.ToString(), "a=1;b=x; | 0=7; | a,b | trap"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// #752: a host learns when a handler is attached to a promise after it was
+// reported as an unhandled rejection (Node's 'rejectionHandled').
+func TestRejectionHandledHook(t *testing.T) {
+	p := driver.NewPaserati()
+	p.SetSkipTypeCheck(true)
+	machine := p.GetVM()
+	var events []string
+	var reported vm.Value
+	machine.SetUnhandledRejectionHandler(func(reason, promise vm.Value) {
+		events = append(events, "unhandled")
+		reported = promise
+	})
+	machine.SetRejectionHandledHandler(func(promise vm.Value) {
+		same := promise.Type() == reported.Type() && promise.AsPromise() == reported.AsPromise()
+		events = append(events, fmt.Sprintf("handled same=%v", same))
+	})
+	run := func(src string) {
+		if _, errs := p.RunCode(src, driver.RunOptions{Script: true, Filename: "r.js"}); len(errs) > 0 {
+			t.Fatalf("unexpected error: %v", errs[0])
+		}
+		machine.DrainUntilIdle()
+	}
+	run(`globalThis.p = Promise.reject(new Error("x"));
+const q = Promise.reject(new Error("y")); q.catch(() => {}); // handled in time: no events`)
+	if got := fmt.Sprint(events); got != "[unhandled]" {
+		t.Fatalf("after first turn: events = %s", got)
+	}
+	// A later turn attaches handlers: reported once, however many.
+	run(`p.catch(() => {}); p.then(null, () => {});`)
+	run(`p.catch(() => {});`)
+	if got := fmt.Sprint(events); got != "[unhandled handled same=true]" {
+		t.Fatalf("events = %s", got)
 	}
 }

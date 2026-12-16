@@ -121,6 +121,10 @@ func (g *GlobalsInitializer) InitTypes(ctx *TypeContext) error {
 		}
 	}
 
+	if err := defineAnnexBEscapeTypes(ctx); err != nil {
+		return err
+	}
+
 	// Add globalThis (refers to the global object)
 	return ctx.DefineGlobal("globalThis", types.Any)
 }
@@ -981,6 +985,9 @@ func (g *GlobalsInitializer) InitRuntime(ctx *RuntimeContext) error {
 		return vm.NewString(result), nil
 	})
 	if err := ctx.DefineGlobal("encodeURIComponent", encodeURIComponentFunc); err != nil {
+		return err
+	}
+	if err := defineAnnexBEscape(ctx); err != nil {
 		return err
 	}
 
