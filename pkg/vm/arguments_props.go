@@ -281,6 +281,10 @@ func (vm *VM) ArgumentsDefineOwnProperty(
 		if !current.IsAccessor && becomingAccessor {
 			return vm.NewTypeError("Cannot redefine property: " + key)
 		}
+		// A non-configurable accessor keeps its get and set.
+		if current.IsAccessor && ((hasGetter && !sameValue(getter, current.Getter)) || (hasSetter && !sameValue(setter, current.Setter))) {
+			return vm.NewTypeError("Cannot redefine property: " + key)
+		}
 		if !current.IsAccessor && !becomingAccessor {
 			if !current.Writable && writablePtr != nil && *writablePtr {
 				return vm.NewTypeError("Cannot redefine property: " + key)
@@ -324,9 +328,16 @@ func (vm *VM) ArgumentsDefineOwnProperty(
 		Enumerable: enumerable, Configurable: configurable,
 	}
 
+	// A generic descriptor leaves an accessor an accessor.
+	if current.IsAccessor && !hasValue && writablePtr == nil {
+		becomingAccessor = true
+	}
+
 	index, isIndex := tryParseArgIndex(key)
 	existingOverride := a.argDescIfPresent(key)
-	wasLiveMapped := isIndex && a.isLiveMappedIndex(index, existingOverride)
+	// A deleted mapped index lost its map entry for good (10.4.4.5).
+	wasDeleted := a.deletedProps != nil && a.deletedProps[key]
+	wasLiveMapped := isIndex && !wasDeleted && a.isLiveMappedIndex(index, existingOverride)
 
 	// Once a mapped index's binding is severed it stays severed - this
 	// defineProperty call may not even touch writable/accessor-ness (e.g. a
@@ -338,7 +349,7 @@ func (vm *VM) ArgumentsDefineOwnProperty(
 		if existingOverride != nil {
 			newDesc.Unmapped = existingOverride.Unmapped
 		} else {
-			newDesc.Unmapped = !(index < a.numMapped && a.mapped != nil)
+			newDesc.Unmapped = wasDeleted || !(index < a.numMapped && a.mapped != nil)
 		}
 	}
 

@@ -39,6 +39,9 @@ func reflectHas(vmInstance *vm.VM, target vm.Value, key vm.Value) (bool, error) 
 
 	case vm.TypeObject:
 		obj := target.AsPlainObject()
+		if pv := vm.PlainChainProxyFor(obj, propKey); pv.Type() == vm.TypeProxy {
+			return proxyReflectHas(vmInstance, pv, key)
+		}
 		if isSym {
 			// Own-only for a symbol key on a plain object - pre-existing,
 			// not part of this fix (obj.Has's own prototype-aware walk

@@ -406,6 +406,9 @@ func (o *ObjectInitializer) InitRuntime(ctx *RuntimeContext) error {
 				}
 				return vm.BooleanValue(arrayIndexEnumerable(arr, propName)), nil
 			}
+			if _, _, e, _, ok := arr.GetOwnAccessor(propName); ok {
+				return vm.BooleanValue(e), nil
+			}
 			if _, enumerable, ok := arr.GetNamedPropertyDescriptor(propName); ok {
 				return vm.BooleanValue(enumerable), nil
 			}
@@ -807,6 +810,18 @@ func (o *ObjectInitializer) InitRuntime(ctx *RuntimeContext) error {
 		current := thisValue
 		for depth := 0; depth < 200 && current.Type() != vm.TypeNull && current.Type() != vm.TypeUndefined; depth++ {
 			switch current.Type() {
+			case vm.TypeProxy:
+				// O.[[GetOwnProperty]] / O.[[GetPrototypeOf]] run the traps.
+				found, fn, err := proxyLookupAccessor(vmInstance, current, keyVal, "get")
+				if err != nil || found {
+					return fn, err
+				}
+				proto, err := objectGetPrototypeOfWithVM(vmInstance, []vm.Value{current})
+				if err != nil {
+					return vm.Undefined, err
+				}
+				current = proto
+				continue
 			case vm.TypeObject:
 				po := current.AsPlainObject()
 				if getter, _, _, _, isAccessor := po.GetOwnAccessor(propName); isAccessor {
@@ -861,6 +876,18 @@ func (o *ObjectInitializer) InitRuntime(ctx *RuntimeContext) error {
 		current := thisValue
 		for depth := 0; depth < 200 && current.Type() != vm.TypeNull && current.Type() != vm.TypeUndefined; depth++ {
 			switch current.Type() {
+			case vm.TypeProxy:
+				// O.[[GetOwnProperty]] / O.[[GetPrototypeOf]] run the traps.
+				found, fn, err := proxyLookupAccessor(vmInstance, current, keyVal, "set")
+				if err != nil || found {
+					return fn, err
+				}
+				proto, err := objectGetPrototypeOfWithVM(vmInstance, []vm.Value{current})
+				if err != nil {
+					return vm.Undefined, err
+				}
+				current = proto
+				continue
 			case vm.TypeObject:
 				po := current.AsPlainObject()
 				if _, setter, _, _, isAccessor := po.GetOwnAccessor(propName); isAccessor {
@@ -2566,6 +2593,12 @@ func objectValuesWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 		obj = converted
 	}
 
+	// Getters, proxies: EnumerableOwnProperties re-checks every key's
+	// descriptor as it goes, so user code can change later keys.
+	if enumerationMayRunUserCode(obj) {
+		return enumerableOwnPropertiesGeneric(vmInstance, obj, "values")
+	}
+
 	values := vm.NewArray()
 	valuesArray := values.AsArray()
 
@@ -2732,6 +2765,12 @@ func objectEntriesWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 			return vm.NewArray(), nil
 		}
 		obj = converted
+	}
+
+	// Getters, proxies: EnumerableOwnProperties re-checks every key's
+	// descriptor as it goes, so user code can change later keys.
+	if enumerationMayRunUserCode(obj) {
+		return enumerableOwnPropertiesGeneric(vmInstance, obj, "entries")
 	}
 
 	entries := vm.NewArray()
@@ -7070,4 +7109,103 @@ func toPropertyKey(vmInstance *vm.VM, v vm.Value) (vm.Value, error) {
 		return vm.NewString(prim.ToString()), nil
 	}
 	return vm.NewString(v.ToString()), nil
+}
+
+// enumerationMayRunUserCode reports whether reading obj's own enumerable
+// properties can call into user code (an accessor or a proxy trap).
+func enumerationMayRunUserCode(obj vm.Value) bool {
+	switch obj.Type() {
+	case vm.TypeProxy:
+		return true
+	case vm.TypeObject:
+		return obj.AsPlainObject().HasAccessorProperty()
+	case vm.TypeArray:
+		return obj.AsArray().HasAccessors()
+	}
+	return false
+}
+
+// enumerableOwnPropertiesGeneric is EnumerableOwnProperties (ECMA-262
+// 7.3.23) through obj's internal methods: [[OwnPropertyKeys]] once, then
+// per string key [[GetOwnProperty]] and, if still enumerable, [[Get]].
+func enumerableOwnPropertiesGeneric(vmInstance *vm.VM, obj vm.Value, kind string) (vm.Value, error) {
+	var keys []vm.Value
+	if obj.Type() == vm.TypeProxy {
+		k, err := proxyOwnPropertyKeys(vmInstance, obj)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		keys = k
+	} else {
+		kv, err := reflectOwnKeysWithVM(vmInstance, obj)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if kv.Type() == vm.TypeArray {
+			ka := kv.AsArray()
+			for i := 0; i < ka.Length(); i++ {
+				keys = append(keys, ka.Get(i))
+			}
+		}
+	}
+	out := vm.NewArray()
+	outArr := out.AsArray()
+	for _, key := range keys {
+		if key.Type() != vm.TypeString {
+			continue
+		}
+		desc, err := objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{obj, key})
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if desc.IsUndefined() {
+			continue
+		}
+		en, err := vmInstance.GetProperty(desc, "enumerable")
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if !en.IsTruthy() {
+			continue
+		}
+		v, err := vmInstance.GetProperty(obj, key.ToString())
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if kind == "values" {
+			outArr.Append(v)
+			continue
+		}
+		entry := vm.NewArray()
+		entry.AsArray().Append(key)
+		entry.AsArray().Append(v)
+		outArr.Append(entry)
+	}
+	return out, nil
+}
+
+// proxyLookupAccessor is one step of B.2.2.4/B.2.2.5 on a Proxy: it asks the
+// proxy for its own descriptor of key and, if there is one, returns the
+// accessor's "get" or "set" (undefined for a data property).
+func proxyLookupAccessor(vmInstance *vm.VM, p vm.Value, key vm.Value, field string) (bool, vm.Value, error) {
+	desc, err := objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{p, key})
+	if err != nil {
+		return false, vm.Undefined, err
+	}
+	if vmInstance.IsUnwinding() {
+		return true, vm.Undefined, ErrVMUnwinding
+	}
+	if desc.Type() != vm.TypeObject {
+		return false, vm.Undefined, nil
+	}
+	po := desc.AsPlainObject()
+	if _, ok := po.GetOwn("get"); ok {
+		v, _ := po.GetOwn(field)
+		return true, v, nil
+	}
+	if _, ok := po.GetOwn("set"); ok {
+		v, _ := po.GetOwn(field)
+		return true, v, nil
+	}
+	return true, vm.Undefined, nil
 }

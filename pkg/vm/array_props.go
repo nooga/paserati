@@ -64,6 +64,13 @@ func (vm *VM) ArrayPrototypeSetterFor(receiver Value, idx int, val Value) (bool,
 	if !arrayIndexAccessorSeen.Load() || !vm.ArrayPrototype.IsObject() {
 		return false, nil
 	}
+	// An own property at idx (element or accessor) is the one [[Set]]
+	// uses; the prototype chain only matters without one.
+	if receiver.Type() == TypeArray {
+		if arr := receiver.AsArray(); arr.HasOwnIndexProperty(intToString(idx), idx) {
+			return false, nil
+		}
+	}
 	setterKey := "s:" + intToString(idx) // PropertyKey hash format for string keys
 	for cur := vm.ArrayPrototype.AsPlainObject(); cur != nil; {
 		if cur.setters != nil {
@@ -138,8 +145,10 @@ func (vm *VM) ArrayDefineOwnProperty(
 	// (numeric or named), a plain in-bounds element, a tracked named data
 	// property. Whichever matches (or none) sets exists/isAccessor/curX.
 	var exists, isAccessor, curWritable, curEnumerable, curConfigurable bool
-	if _, _, e, c, ok := a.GetOwnAccessor(key); ok {
+	var curGetter, curSetter Value
+	if g, st, e, c, ok := a.GetOwnAccessor(key); ok {
 		exists, isAccessor, curEnumerable, curConfigurable = true, true, e, c
+		curGetter, curSetter = g, st
 	} else if isIndex && a.HasIndex(idx) {
 		// A plain element - dense or sparse (paserati#178/#544/#546).
 		exists = true
@@ -162,6 +171,11 @@ func (vm *VM) ArrayDefineOwnProperty(
 			return vm.NewTypeError("Cannot redefine property: " + key)
 		}
 		if !isAccessor && becomingAccessor {
+			return vm.NewTypeError("Cannot redefine property: " + key)
+		}
+		// ValidateAndApplyPropertyDescriptor step 5.b: a non-configurable
+		// accessor keeps its get and set.
+		if isAccessor && ((hasGetter && !sameValue(getter, curGetter)) || (hasSetter && !sameValue(setter, curSetter))) {
 			return vm.NewTypeError("Cannot redefine property: " + key)
 		}
 		if !isAccessor && !becomingAccessor && !curWritable && writablePtr != nil && *writablePtr {
@@ -196,6 +210,12 @@ func (vm *VM) ArrayDefineOwnProperty(
 	}
 	if configurablePtr != nil {
 		configurable = *configurablePtr
+	}
+
+	// A generic descriptor (no value/writable/get/set) leaves an accessor an
+	// accessor, changing only its attributes.
+	if isAccessor && !hasValue && writablePtr == nil {
+		becomingAccessor = true
 	}
 
 	if becomingAccessor {

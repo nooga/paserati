@@ -513,6 +513,29 @@ func (vm *VM) opGetProp(frame *CallFrame, ip int, objVal *Value, propName string
 			return true, InterpretOK, *dest
 		}
 
+		// A Proxy reached through plain prototypes owns the rest of the
+		// lookup: OrdinaryGet calls parent.[[Get]](P, Receiver), which runs
+		// the proxy's get trap (or forwards to its target).
+		if pv := plainChainProxy(po); pv.Type() == TypeProxy {
+			v, err := vm.GetPropertyWithReceiver(pv, propName, *objVal)
+			if err != nil {
+				excVal := vm.errorValueFromGoError(err)
+				if ee, ok := err.(ExceptionError); ok {
+					excVal = ee.GetExceptionValue()
+				}
+				if frame != nil && !frameWasNil {
+					frame.ip = ip - 4
+				}
+				vm.throwException(excVal)
+				if !vm.unwinding {
+					return false, InterpretOK, Undefined
+				}
+				return false, InterpretRuntimeError, Undefined
+			}
+			*dest = v
+			return true, InterpretOK, *dest
+		}
+
 		// resolvePropertyMeta didn't find property - fall back to a full generic
 		// chain walk, which handles prototypes of any object kind (functions,
 		// arrays, etc. can all be used as prototypes in JavaScript)
