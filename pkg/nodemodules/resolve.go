@@ -193,6 +193,20 @@ func ResolveRelative(specifier, fromDir string, opts Options) (string, error) {
 	if path, ok := tryFile(opts.fs, "", base, Types); ok {
 		return opts.fs.canonicalPath(path)
 	}
+	// A directory with a package.json is entered through its "types" or
+	// "main" field ("exports" applies only to imports by package name).
+	if opts.fs.isDir(base) {
+		if pkg, err := ReadPackageJSON(base); err == nil && pkg != nil {
+			for _, target := range []string{pkg.Types, pkg.Main} {
+				if target == "" {
+					continue
+				}
+				if path, err := entryFile(opts.fs, base, target, Types); err == nil {
+					return opts.fs.canonicalPath(path)
+				}
+			}
+		}
+	}
 	return "", fmt.Errorf("cannot find %q from %s", specifier, fromDir)
 }
 

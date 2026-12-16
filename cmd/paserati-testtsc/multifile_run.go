@@ -89,6 +89,7 @@ func configureTscChecker(c *checker.Checker, opts Options) {
 	c.SetEmitStandardClassFields(useDefineForClassFieldsEnabled(opts) && targetLevel(opts) >= 2022)
 	c.SetNodeModuleResolution(nodeFormatResolution(opts), opts.moduleIs("node16", "node18"))
 	c.SetModuleKind(strings.ToLower(strings.TrimSpace(opts["module"])))
+	c.SetClassicModuleResolution(moduleResolutionKind(opts) == "classic")
 	experimental, _ := opts.boolOpt("experimentaldecorators")
 	c.SetExperimentalDecorators(experimental)
 	importHelpers, _ := opts.boolOpt("importhelpers")

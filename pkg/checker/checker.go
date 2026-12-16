@@ -573,6 +573,8 @@ type Checker struct {
 	// nodeModuleResolution applies node16/nodenext import rules.
 	nodeModuleResolution, nodeRequireESMError bool
 	pendingSelfImports                        []*parser.ImportDeclaration
+	// classicModuleResolution: --moduleResolution classic (TS2792).
+	classicModuleResolution bool
 	// currentClassAmbient: the class being checked is ambient (declare).
 	currentClassAmbient bool
 	// parameterProperties marks the properties synthesized from constructor
@@ -6631,7 +6633,7 @@ func (c *Checker) importTypeNamespace(node *parser.ImportTypeExpression) *types.
 		}
 	}
 	if ns == nil {
-		c.addErrorWithCode(node.Source, errors.TS2307, fmt.Sprintf("Cannot find module '%s' or its corresponding type declarations.", node.Specifier))
+		c.reportModuleNotFound(node.Source, node.Specifier)
 	}
 	if c.importTypeCache == nil {
 		c.importTypeCache = map[string]*types.NamespaceType{}
@@ -6823,7 +6825,7 @@ func (c *Checker) checkExportAllDeclaration(node *parser.ExportAllDeclaration) {
 			if c.moduleLoader != nil {
 				moduleRecord, err := c.moduleLoader.LoadModule(sourceModule, c.source.Path)
 				if err != nil {
-					c.addErrorWithCode(node, errors.TS2307, fmt.Sprintf("Cannot find module '%s' or its corresponding type declarations.", sourceModule))
+					c.reportModuleNotFound(node, sourceModule)
 					return
 				}
 
@@ -7204,7 +7206,7 @@ func (c *Checker) reportUnresolvedModule(source *parser.StringLiteral) {
 		if c.reportUntypedModule(source) {
 			return
 		}
-		c.addErrorWithCode(source, errors.TS2307, fmt.Sprintf("Cannot find module '%s' or its corresponding type declarations.", source.Value))
+		c.reportModuleNotFound(source, source.Value)
 		return
 	}
 	c.checkNodeImportFormat(source, loaded)

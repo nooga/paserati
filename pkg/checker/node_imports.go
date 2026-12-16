@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nooga/paserati/pkg/errors"
 	"github.com/nooga/paserati/pkg/modules"
 	"github.com/nooga/paserati/pkg/nodemodules"
 	"github.com/nooga/paserati/pkg/parser"
@@ -44,7 +43,7 @@ func (c *Checker) checkNodeImportExtension(source *parser.StringLiteral, dynamic
 		return false
 	}
 	if strings.HasSuffix(spec, "/") {
-		c.addErrorWithCode(source, errors.TS2307, fmt.Sprintf("Cannot find module '%s' or its corresponding type declarations.", spec))
+		c.reportModuleNotFound(source, spec)
 		return true
 	}
 	const msg = "Relative import paths need explicit file extensions in ECMAScript imports when '--moduleResolution' is 'node16' or 'nodenext'."
@@ -107,7 +106,7 @@ func (c *Checker) checkDynamicImportSpecifier(source *parser.StringLiteral) {
 		return
 	}
 	if _, err := c.moduleLoader.LoadModule(source.Value, c.currentFilePath()); err != nil && !c.reportUntypedModule(source) {
-		c.addErrorWithCode(source, errors.TS2307, fmt.Sprintf("Cannot find module '%s' or its corresponding type declarations.", source.Value))
+		c.reportModuleNotFound(source, source.Value)
 	}
 }
 
