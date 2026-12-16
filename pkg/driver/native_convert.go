@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sort"
 
+	"github.com/nooga/paserati/pkg/builtins"
 	"github.com/nooga/paserati/pkg/vm"
 )
 
@@ -207,7 +208,7 @@ func (c *goConverter) fromVM(vmVal vm.Value, targetType reflect.Type) reflect.Va
 		if targetType.Key().Kind() != reflect.String {
 			return reflect.Zero(targetType)
 		}
-		keys, get, ok := ownEntries(vmVal)
+		keys, get, ok := c.ownEntries(vmVal)
 		if !ok {
 			return reflect.Zero(targetType)
 		}
@@ -265,7 +266,7 @@ func (c *goConverter) fromVM(vmVal vm.Value, targetType reflect.Type) reflect.Va
 	case reflect.Struct:
 		// An object fills the exported fields named (by JSON name, as
 		// goTypeToTSType types them) by its own properties.
-		keys, get, ok := ownEntries(vmVal)
+		keys, get, ok := c.ownEntries(vmVal)
 		out := reflect.New(targetType).Elem()
 		if !ok {
 			return out
@@ -364,7 +365,7 @@ func (c *goConverter) toInterface(vmVal vm.Value) interface{} {
 		}
 		return out
 	}
-	keys, get, ok := ownEntries(vmVal)
+	keys, get, ok := c.ownEntries(vmVal)
 	if !ok {
 		return nil
 	}
@@ -377,18 +378,36 @@ func (c *goConverter) toInterface(vmVal vm.Value) interface{} {
 	return result
 }
 
-// ownEntries gives the own string keys and a getter of a plain or dict
-// object.
-func ownEntries(v vm.Value) ([]string, func(string) (vm.Value, bool), bool) {
-	switch {
-	case v.IsObject():
+// ownEntries gives the own enumerable string keys of an object and a getter
+// for them. A plain or dict object is read directly; any other object (a
+// Proxy, an array, a class instance with exotic storage) goes through
+// Object.keys and [[Get]], so a Proxy's traps run (#756). A trap that throws
+// unwinds as a jsCallbackPanic, which the native function wrapper rethrows
+// into JS.
+func (c *goConverter) ownEntries(v vm.Value) ([]string, func(string) (vm.Value, bool), bool) {
+	switch v.Type() {
+	case vm.TypeObject:
 		o := v.AsPlainObject()
 		return o.OwnKeys(), o.GetOwn, true
-	case v.IsDictObject():
+	case vm.TypeDictObject:
 		o := v.AsDictObject()
 		return o.OwnKeys(), o.GetOwn, true
 	}
-	return nil, nil, false
+	if !v.IsObject() || c.vm == nil {
+		return nil, nil, false
+	}
+	keys, err := builtins.EnumerableOwnKeys(c.vm, v)
+	if err != nil {
+		panic(jsCallbackPanic{err})
+	}
+	get := func(key string) (vm.Value, bool) {
+		val, err := c.vm.GetProperty(v, key)
+		if err != nil {
+			panic(jsCallbackPanic{err})
+		}
+		return val, true
+	}
+	return keys, get, true
 }
 
 // ToValue converts a Go value to a JS value on this session's VM, the way
@@ -402,6 +421,16 @@ func (p *Paserati) ToValue(v interface{}) vm.Value {
 // Export converts a JS value to its natural Go form: string, float64, bool,
 // nil (null/undefined), *big.Int, []interface{} for arrays and
 // map[string]interface{} for objects.
-func (p *Paserati) Export(v vm.Value) interface{} {
+//
+// If a Proxy trap throws while v is read, Export returns nil.
+func (p *Paserati) Export(v vm.Value) (out interface{}) {
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(jsCallbackPanic); !ok {
+				panic(r)
+			}
+			out = nil
+		}
+	}()
 	return (&goConverter{vm: p.vmInstance}).toInterface(v)
 }
