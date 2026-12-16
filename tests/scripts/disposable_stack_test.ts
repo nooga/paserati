@@ -12,7 +12,7 @@
 
 let log: string[] = [];
 
-function makeResource(name: string): { name: string } {
+function makeResource(name: string): { name: string } & Disposable {
     return {
         name: name,
         [Symbol.dispose]() {

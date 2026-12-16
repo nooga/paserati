@@ -2861,6 +2861,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	}
 
 	c.runDeferredHeritageChecks()
+	c.checkUsingInitializers(program)
 
 	// Emit TS2304/TS2552 for typeof expressions with identifiers that were never resolved
 	for i, node := range c.unresolvedTypeofNodes {
@@ -5420,6 +5421,30 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 		destructureType = expectedType
 	}
 	destructureType = c.destructurableObject(destructureType)
+
+	// A source that may be null or undefined (strictNullChecks) has none of
+	// the pattern's properties: each is TS2339 on the whole type, and an
+	// empty pattern is "possibly null" (tsc's checkDestructuringAssignment
+	// through getTypeOfDestructuredProperty).
+	if hasNull, hasUndefined, _ := nullishFacts(destructureType); c.strictNullChecks && (hasNull || hasUndefined) && node.Value != nil {
+		if len(node.Properties) == 0 && node.RestProperty == nil {
+			c.reportBadObjectDestructure(node, destructureType)
+		} else {
+			for _, prop := range node.Properties {
+				if prop == nil || prop.Key == nil {
+					continue
+				}
+				if name, ok := literalPatternKey(prop.Key); ok {
+					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", name, destructureType.String()))
+				}
+			}
+		}
+		if stripped := types.RemoveNullUndefined(destructureType); stripped != types.Never {
+			destructureType = c.destructurableObject(stripped)
+		} else {
+			destructureType = types.Any
+		}
+	}
 
 	// Check if the value is an object-like type (arrays are also objects in JavaScript)
 	var objType *types.ObjectType
