@@ -28,6 +28,10 @@ type ForwardReferenceType struct {
 // TypeAliasForwardReference represents a forward reference to a type alias being defined
 type TypeAliasForwardReference struct {
 	AliasName string
+	// Resolve, when set, gives the alias's type where the reference was
+	// written (a recursive alias's reference to itself), for relating two
+	// references to different aliases structurally.
+	Resolve func() Type
 }
 
 // GenericTypeAliasForwardReference represents a forward reference to a generic type alias being defined

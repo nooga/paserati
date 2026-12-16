@@ -903,6 +903,7 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 	c.rel.ApparentMapped = c.apparentMappedType
 	c.rel.IndexedConstraint = c.indexedAccessConstraint
 	c.rel.ResolveClassRef = c.resolveParameterizedForwardReference
+	c.rel.ResolveAliasRef = c.instantiateAliasReference
 	c.rel.ResolveTypeof = func(q *types.TypeofType) types.Type { return c.resolveTypeofTypeIfNeeded(q) }
 	return c
 }
@@ -5457,6 +5458,14 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 					propType = pt
 				} else {
 					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propName, primitiveApparentName(destructureType)))
+				}
+			} else if destructureType == types.NonPrimitive {
+				// `object` is destructured through its apparent type, {}.
+				if methodType := c.env.GetPrimitivePrototypeMethodType("object", propName); methodType != nil {
+					propType = methodType
+				} else if prop.Default == nil {
+					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '{}'.", propName))
+					propType = types.Any
 				}
 			} else if destructureType == types.Any {
 				propType = types.Any

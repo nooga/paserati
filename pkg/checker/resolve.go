@@ -455,8 +455,13 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 			debugPrintf("// [Checker resolveTypeAnno Ident] Detected recursive reference to '%s', creating placeholder\n", node.Value)
 			// Create a placeholder type for forward reference
 			// This will be resolved later when the full type is available
+			env, name := c.env, node.Value
 			return &types.TypeAliasForwardReference{
-				AliasName: node.Value,
+				AliasName: name,
+				Resolve: func() types.Type {
+					t, _ := env.ResolveType(name)
+					return t
+				},
 			}
 		}
 
