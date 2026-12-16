@@ -38,12 +38,6 @@ func (i *Int8ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	ctor := vm.NewConstructorWithProps(3, true, "Int8Array", NumericTypedArrayCtorBody(vmx, int8EK))
 	// Set up constructor properties with correct descriptors (BYTES_PER_ELEMENT, prototype)
 	SetupTypedArrayConstructorProperties(ctor, proto, 1)
-	ctor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("from", vm.NewNativeFunction(1, false, "from", func(args []vm.Value) (vm.Value, error) {
-		return TypedArrayFromArrayLike(int8EK, args), nil
-	}))
-	ctor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("of", vm.NewNativeFunction(0, true, "of", func(args []vm.Value) (vm.Value, error) {
-		return TypedArrayOfValues(int8EK, args), nil
-	}))
 
 	proto.SetOwnNonEnumerable("constructor", ctor)
 

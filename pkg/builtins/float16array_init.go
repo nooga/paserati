@@ -39,12 +39,6 @@ func (f *Float16ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	ctor := vm.NewConstructorWithProps(3, true, "Float16Array", NumericTypedArrayCtorBody(vmInstance, ek))
 	SetupTypedArrayConstructorProperties(ctor, proto, 2)
 
-	ctor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("from", vm.NewNativeFunction(1, false, "from", func(args []vm.Value) (vm.Value, error) {
-		return TypedArrayFromArrayLike(ek, args), nil
-	}))
-	ctor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("of", vm.NewNativeFunction(0, true, "of", func(args []vm.Value) (vm.Value, error) {
-		return TypedArrayOfValues(ek, args), nil
-	}))
 
 	proto.SetOwnNonEnumerable("constructor", ctor)
 	ctor.AsNativeFunctionWithProps().Properties.SetPrototype(vmInstance.TypedArrayConstructor)

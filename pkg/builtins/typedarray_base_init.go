@@ -40,7 +40,7 @@ func (i *TypedArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	typedArrayProto := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
 
 	// Set up all the common TypedArray prototype methods with proper error checking
-	setupTypedArrayPrototypeWithErrors(typedArrayProto, vmInstance)
+	convertElement := setupTypedArrayPrototypeWithErrors(typedArrayProto, vmInstance)
 
 	// Add Symbol.iterator to TypedArray.prototype (must point to values method)
 	// Per ECMAScript spec, %TypedArray%.prototype[@@iterator] is the same function as %TypedArray%.prototype.values
@@ -137,17 +137,9 @@ func (i *TypedArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	// Add prototype property
 	typedArrayCtor.AsNativeFunctionWithProps().Properties.DefineFixedProperty("prototype", vm.NewValueFromPlainObject(typedArrayProto))
 
-	// Add TypedArray.from() static method
-	typedArrayCtor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("from", vm.NewNativeFunction(1, false, "from", func(args []vm.Value) (vm.Value, error) {
-		// TypedArray.from() when called on the abstract TypedArray should throw
-		return vm.Undefined, vmInstance.NewTypeError("TypedArray.from requires a valid TypedArray constructor")
-	}))
-
-	// Add TypedArray.of() static method
-	typedArrayCtor.AsNativeFunctionWithProps().Properties.SetOwnNonEnumerable("of", vm.NewNativeFunction(0, true, "of", func(args []vm.Value) (vm.Value, error) {
-		// TypedArray.of() when called on the abstract TypedArray should throw
-		return vm.Undefined, vmInstance.NewTypeError("TypedArray.of requires a valid TypedArray constructor")
-	}))
+	// %TypedArray%.from and %TypedArray%.of (ES 23.2.2.1-2): inherited by
+	// every concrete constructor, using `this` as the constructor.
+	installTypedArrayFromOf(vmInstance, typedArrayCtor.AsNativeFunctionWithProps().Properties, convertElement)
 
 	// Set constructor property on prototype
 	typedArrayProto.SetOwnNonEnumerable("constructor", typedArrayCtor)
@@ -162,7 +154,9 @@ func (i *TypedArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 }
 
 // setupTypedArrayPrototypeWithErrors adds common TypedArray prototype methods with proper error checking.
-func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM) {
+// It returns the element-value conversion (ToBigInt or ToNumber by content
+// type) for %TypedArray%.from and .of.
+func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM) typedArrayElementConverter {
 	// Helper function to validate TypedArray 'this' value
 	validateTypedArray := func(thisVal vm.Value, methodName string) (*vm.TypedArrayObject, error) {
 		ta := thisVal.AsTypedArray()
@@ -1840,4 +1834,6 @@ func setupTypedArrayPrototypeWithErrors(proto *vm.PlainObject, vmInstance *vm.VM
 
 		return newArray, nil
 	}))
+
+	return convertFillValue
 }

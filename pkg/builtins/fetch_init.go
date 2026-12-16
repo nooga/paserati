@@ -862,12 +862,12 @@ func createHeadersObject(vmInstance *vm.VM, h *FetchHeaders) vm.Value {
 			idx := int(idxVal.ToInteger())
 			result := vm.NewObject(vm.Undefined).AsPlainObject()
 			if idx >= dataArray.Length() {
-				result.SetOwnNonEnumerable("value", vm.Undefined)
-				result.SetOwnNonEnumerable("done", vm.True)
+				result.SetOwn("value", vm.Undefined)
+				result.SetOwn("done", vm.True)
 				return vm.NewValueFromPlainObject(result), nil
 			}
-			result.SetOwnNonEnumerable("value", dataArray.Get(idx))
-			result.SetOwnNonEnumerable("done", vm.False)
+			result.SetOwn("value", dataArray.Get(idx))
+			result.SetOwn("done", vm.False)
 			self.SetOwnNonEnumerable("__index__", vm.IntegerValue(int32(idx+1)))
 			return vm.NewValueFromPlainObject(result), nil
 		}))
@@ -899,12 +899,12 @@ func createHeadersObject(vmInstance *vm.VM, h *FetchHeaders) vm.Value {
 			idx := int(idxVal.ToInteger())
 			result := vm.NewObject(vm.Undefined).AsPlainObject()
 			if idx >= dataArray.Length() {
-				result.SetOwnNonEnumerable("value", vm.Undefined)
-				result.SetOwnNonEnumerable("done", vm.True)
+				result.SetOwn("value", vm.Undefined)
+				result.SetOwn("done", vm.True)
 				return vm.NewValueFromPlainObject(result), nil
 			}
-			result.SetOwnNonEnumerable("value", dataArray.Get(idx))
-			result.SetOwnNonEnumerable("done", vm.False)
+			result.SetOwn("value", dataArray.Get(idx))
+			result.SetOwn("done", vm.False)
 			self.SetOwnNonEnumerable("__index__", vm.IntegerValue(int32(idx+1)))
 			return vm.NewValueFromPlainObject(result), nil
 		}))
@@ -937,12 +937,12 @@ func createHeadersObject(vmInstance *vm.VM, h *FetchHeaders) vm.Value {
 			idx := int(idxVal.ToInteger())
 			result := vm.NewObject(vm.Undefined).AsPlainObject()
 			if idx >= dataArray.Length() {
-				result.SetOwnNonEnumerable("value", vm.Undefined)
-				result.SetOwnNonEnumerable("done", vm.True)
+				result.SetOwn("value", vm.Undefined)
+				result.SetOwn("done", vm.True)
 				return vm.NewValueFromPlainObject(result), nil
 			}
-			result.SetOwnNonEnumerable("value", dataArray.Get(idx))
-			result.SetOwnNonEnumerable("done", vm.False)
+			result.SetOwn("value", dataArray.Get(idx))
+			result.SetOwn("done", vm.False)
 			self.SetOwnNonEnumerable("__index__", vm.IntegerValue(int32(idx+1)))
 			return vm.NewValueFromPlainObject(result), nil
 		}))

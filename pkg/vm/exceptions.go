@@ -505,7 +505,7 @@ func (vm *VM) handleUncaughtException() {
 
 				// Try to get stack trace from Error object
 				if stackVal, hasStack := obj.GetOwn("stack"); hasStack {
-					stackTrace = stackVal.ToString()
+					stackTrace = StackFramesOnly(stackVal.ToString())
 				}
 			} else {
 				displayStr = vm.currentException.ToString()
@@ -598,7 +598,7 @@ func (vm *VM) FormatUncaughtCallError(err error) string {
 	msg := "Uncaught exception: " + vm.formatExceptionDisplay(exception)
 	if exception.IsObject() && exception.Type() == TypeObject {
 		if stackVal, hasStack := exception.AsPlainObject().GetOwn("stack"); hasStack {
-			if stackTrace := stackVal.ToString(); stackTrace != "" {
+			if stackTrace := StackFramesOnly(stackVal.ToString()); stackTrace != "" {
 				msg += "\n" + stackTrace
 			}
 		}

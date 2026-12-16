@@ -83,7 +83,7 @@ func (vm *VM) FormatUnhandledRejection(reason Value) string {
 	msg := "Uncaught (in promise): " + vm.formatExceptionDisplay(reason)
 	if reason.Type() == TypeObject {
 		if stackVal, ok := reason.AsPlainObject().GetOwn("stack"); ok {
-			if stack := stackVal.ToString(); stack != "" {
+			if stack := StackFramesOnly(stackVal.ToString()); stack != "" {
 				msg += "\n" + stack
 			}
 		}

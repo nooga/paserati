@@ -3002,6 +3002,13 @@ func (c *Compiler) compileTaggedTemplate(node *parser.TaggedTemplateExpression, 
 
 // compileSpreadCallExpression handles function calls that contain spread syntax
 func (c *Compiler) compileSpreadCallExpression(node *parser.CallExpression, hint Register, tempRegs *[]Register) (Register, errors.PaseratiError) {
+	// There is no spread tail call, and nothing inside a spread call (callee,
+	// receiver, arguments) is in tail position: without this, the single
+	// spread method path compiled `return o.m(...mk())`'s inner mk() as an
+	// OpTailCall, which returned mk's array from the enclosing function.
+	oldTailPos := c.inTailPosition
+	c.inTailPosition = false
+	defer func() { c.inTailPosition = oldTailPos }()
 	// Check if this is the simple case: single spread argument with no regular args
 	isSingleSpread := len(node.Arguments) == 1
 	if isSingleSpread {

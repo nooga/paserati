@@ -107,8 +107,19 @@ func reflectGetOwnDataDescriptorGeneric(v vm.Value, propKey string) (value vm.Va
 		return vm.Undefined, false, false
 	default:
 		if props := vm.OwnPropertiesTable(v); props != nil {
-			val, w, _, _, ok := props.GetOwnDescriptor(propKey)
-			return val, w, ok
+			if val, w, _, _, ok := props.GetOwnDescriptor(propKey); ok {
+				return val, w, ok
+			}
+		}
+		// A function's synthesized own name/length (non-writable) and
+		// prototype (writable except on a class) live outside its side table.
+		if v.IsCallable() && vm.HasOwnFunctionIntrinsic(v, propKey) {
+			writable := false
+			if propKey == "prototype" {
+				writable = !(v.Type() == vm.TypeClosure && v.AsClosure().Fn.IsClassConstructor) &&
+					!(v.Type() == vm.TypeFunction && v.AsFunction().IsClassConstructor)
+			}
+			return vm.Undefined, writable, true
 		}
 		return vm.Undefined, false, false
 	}
@@ -776,7 +787,9 @@ func reflectSetDispatch(vmInstance *vm.VM, target vm.Value, propKey string, valu
 	}
 	// Map, Set, Promise, buffers, DataView, the weak kinds, generators:
 	// ordinary [[Set]] over their side table (paserati#528/#529).
-	if vm.IsPlainSideTableKind(target) {
+	// Functions of every kind: ordinary [[Set]] over their side table, so an
+	// accessor defined on a function with defineProperty runs its setter.
+	if vm.IsPlainSideTableKind(target) || target.IsCallable() {
 		return reflectOrdinarySet(vmInstance, target, propKey, value, receiver)
 	}
 	// arguments: its own [[Set]] when it is also the receiver (paserati#535).
@@ -824,7 +837,7 @@ func reflectSetDispatchByKey(vmInstance *vm.VM, target vm.Value, sym vm.Value, v
 	case vm.TypeObject, vm.TypeDictObject, vm.TypeArray, vm.TypeTypedArray:
 		return reflectOrdinarySetByKey(vmInstance, target, sym, value, receiver)
 	}
-	if vm.IsPlainSideTableKind(target) {
+	if vm.IsPlainSideTableKind(target) || target.IsCallable() {
 		return reflectOrdinarySetByKey(vmInstance, target, sym, value, receiver)
 	}
 	if target.Type() == vm.TypeArguments && receiver == target {

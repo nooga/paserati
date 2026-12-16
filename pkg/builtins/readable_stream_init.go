@@ -131,8 +131,8 @@ func newReadableStreamState(vmInstance *vm.VM) *readableStreamState {
 // goroutine does the same).
 func iterResultValue(vmInstance *vm.VM, value vm.Value, done bool) vm.Value {
 	obj := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-	obj.SetOwnNonEnumerable("value", value)
-	obj.SetOwnNonEnumerable("done", vm.BooleanValue(done))
+	obj.SetOwn("value", value)
+	obj.SetOwn("done", vm.BooleanValue(done))
 	return vm.NewValueFromPlainObject(obj)
 }
 

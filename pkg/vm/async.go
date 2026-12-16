@@ -255,7 +255,9 @@ func (vm *VM) executeAsyncFunctionBody(calleeVal Value, thisValue Value, args []
 	}
 
 	// Execute the VM run loop - it will return when the async function yields or completes
+	callerPending := vm.enterAsyncBody(promiseObj)
 	status, result := vm.run()
+	vm.leaveAsyncBody(callerPending)
 
 	// CRITICAL: Clean up frames only if OpAwait suspended execution
 	// When the async function completes normally via OpReturn, the sentinel frame
@@ -284,4 +286,30 @@ func (vm *VM) executeAsyncFunctionBody(calleeVal Value, thisValue Value, args []
 	}
 
 	return result, nil
+}
+
+// The pending completion (vm.pendingAction/pendingValue) and vm.finallyDepth
+// describe the innermost finally block being run, but they are VM-wide. An
+// async body suspended at an await inside its own finally block must take
+// that state with it - otherwise whatever runs next sees (and consumes or
+// clobbers) it, and `try { throw e } finally { await x }` resolved instead of
+// rejecting. Async generators do the same around each step (agRun).
+
+// enterAsyncBody saves the caller's pending completion and installs the async
+// body's own (none on its first entry). Pair with leaveAsyncBody.
+func (vm *VM) enterAsyncBody(p *PromiseObject) asyncGenPending {
+	caller := asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
+	own := p.asyncPending
+	p.asyncPending = asyncGenPending{}
+	vm.pendingAction, vm.pendingValue, vm.finallyDepth = own.action, own.value, own.finallyDepth
+	if vm.pendingValue.Type() == 0 {
+		vm.pendingValue = Undefined
+	}
+	return caller
+}
+
+// leaveAsyncBody restores the caller's pending completion once the body has
+// completed or suspended (OpAwait stashed its own state first).
+func (vm *VM) leaveAsyncBody(caller asyncGenPending) {
+	vm.pendingAction, vm.pendingValue, vm.finallyDepth = caller.action, caller.value, caller.finallyDepth
 }

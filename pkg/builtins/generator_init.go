@@ -114,8 +114,8 @@ func (g *GeneratorInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// If generator is completed, return { value: undefined, done: true }
 		if thisGen.Done || thisGen.State == vm.GeneratorCompleted {
 			result := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-			result.SetOwnNonEnumerable("value", vm.Undefined)
-			result.SetOwnNonEnumerable("done", vm.BooleanValue(true))
+			result.SetOwn("value", vm.Undefined)
+			result.SetOwn("done", vm.BooleanValue(true))
 			return vm.NewValueFromPlainObject(result), nil
 		}
 
@@ -239,8 +239,8 @@ func (g *GeneratorInitializer) InitRuntime(ctx *RuntimeContext) error {
 			thisGen.Frame = nil
 
 			result := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-			result.SetOwnNonEnumerable("value", returnValue)
-			result.SetOwnNonEnumerable("done", vm.BooleanValue(true))
+			result.SetOwn("value", returnValue)
+			result.SetOwn("done", vm.BooleanValue(true))
 			return vm.NewValueFromPlainObject(result), nil
 		}
 
