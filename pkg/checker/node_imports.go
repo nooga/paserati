@@ -22,13 +22,6 @@ func (c *Checker) SetNodeModuleResolution(on, requireESMError bool) {
 	c.nodeModuleResolution, c.nodeRequireESMError = on, requireESMError
 }
 
-// relativeExtensions are the extensions that count as explicit in an
-// ECMAScript module's relative import.
-var relativeExtensions = map[string]bool{
-	".js": true, ".mjs": true, ".cjs": true, ".jsx": true, ".json": true,
-	".ts": true, ".mts": true, ".cts": true, ".tsx": true,
-}
-
 // checkNodeImportExtension reports a relative import without a file
 // extension in an ECMAScript file (or a dynamic import, which always uses the
 // ECMAScript resolver), which does not resolve under node16 rules. It
@@ -39,7 +32,9 @@ func (c *Checker) checkNodeImportExtension(source *parser.StringLiteral, dynamic
 		return false
 	}
 	from := c.currentFilePath()
-	if from == "" || !(dynamic || nodemodules.IsESMFile(from)) || relativeExtensions[strings.ToLower(filepath.Ext(spec))] {
+	// Any extension counts as explicit (tsc's hasExtension): "./styles.css"
+	// may name a declaration file "styles.d.css.ts".
+	if from == "" || !(dynamic || nodemodules.IsESMFile(from)) || filepath.Ext(spec) != "" && !strings.HasSuffix(spec, "/") {
 		return false
 	}
 	if strings.HasSuffix(spec, "/") {

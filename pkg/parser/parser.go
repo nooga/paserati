@@ -1731,7 +1731,28 @@ func (p *Parser) parseDeclareStatement() Statement {
 
 // IsDeclarationFile reports whether path names a TypeScript declaration file.
 func IsDeclarationFile(path string) bool {
-	return strings.HasSuffix(path, ".d.ts") || strings.HasSuffix(path, ".d.mts") || strings.HasSuffix(path, ".d.cts")
+	if strings.HasSuffix(path, ".d.ts") || strings.HasSuffix(path, ".d.mts") || strings.HasSuffix(path, ".d.cts") {
+		return true
+	}
+	return ArbitraryDeclarationExtension(path) != ""
+}
+
+// ArbitraryDeclarationExtension is ".html" for a declaration file of a
+// file with an arbitrary extension ("component.d.html.ts"), or "".
+func ArbitraryDeclarationExtension(path string) string {
+	base, ok := strings.CutSuffix(path, ".ts")
+	if !ok {
+		return ""
+	}
+	i := strings.LastIndex(base, ".d.")
+	if i < 0 {
+		return ""
+	}
+	ext := base[i+2:]
+	if len(ext) < 2 || strings.ContainsAny(ext[1:], "./\\") {
+		return ""
+	}
+	return ext
 }
 
 // parseAmbientInitializer parses the initializer an ambient constant may

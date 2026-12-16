@@ -312,6 +312,24 @@ func resolveInPackage(pkgDir, subpath string, opts Options) (string, error) {
 		if path, ok := tryFile(opts.fs, pkgDir, subpath, opts.Mode); ok {
 			return path, nil
 		}
+		// A subpath directory may have a package.json of its own
+		// redirecting to the files ("main": "../cjs/x.js").
+		if sub := filepath.Join(pkgDir, filepath.FromSlash(subpath)); opts.fs.isDir(sub) {
+			if pkg, err := ReadPackageJSON(sub); err == nil && pkg != nil {
+				targets := []string{pkg.Main}
+				if opts.Mode == Types {
+					targets = []string{pkg.Types, pkg.Main}
+				}
+				for _, target := range targets {
+					if target == "" {
+						continue
+					}
+					if path, err := entryFile(opts.fs, sub, target, opts.Mode); err == nil {
+						return path, nil
+					}
+				}
+			}
+		}
 		return "", fmt.Errorf("subpath %q not found in %s", subpath, pkgDir)
 	}
 	if pkg != nil {
@@ -414,6 +432,10 @@ func tryFileOpt(c *fsCache, pkgDir, rel string, mode Mode, exact exactMode) (str
 				src = ".cts"
 			}
 			candidates = append(candidates, dts, base+src)
+		} else if ext := filepath.Ext(rel); ext != "" && ext != ".json" && !strings.Contains(ext, "/") {
+			// An arbitrary extension ("./styles.css") maps to the
+			// declaration file "styles.d.css.ts" (allowArbitraryExtensions).
+			candidates = append(candidates, strings.TrimSuffix(rel, ext)+".d"+ext+".ts")
 		}
 		if exact != probe {
 			if strings.HasSuffix(rel, ".json") || exact == exactJS && isJSFile(rel) {
@@ -580,6 +602,11 @@ func resolveTarget(raw json.RawMessage, star string, opts Options) (string, bool
 		for _, k := range keys {
 			if !opts.active(k) {
 				continue
+			}
+			if string(bytes.TrimSpace(m[k])) == "null" {
+				// A matching condition mapped to null excludes the subpath:
+				// later conditions are not tried.
+				return "", false, nil
 			}
 			t, ok, err := resolveTarget(m[k], star, opts)
 			if err != nil {

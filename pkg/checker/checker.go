@@ -350,10 +350,10 @@ type Checker struct {
 	// jsxOptions are the JSX compiler options; jsxState the file's JSX
 	// pragmas (see jsx_options.go).
 	jsxOptions JSXOptions
+	jsxState   *jsxFileState
 	// reportedImplicitAnyVars are the ambient declarators TS7005 was
 	// reported for (Pass 2 and the visitor both see top-level ones).
 	reportedImplicitAnyVars map[*parser.VarDeclarator]bool
-	jsxState   *jsxFileState
 	// jsxAttributes maps the attributes object of each JSX element checked to
 	// the element's tag name, where a mismatch is reported.
 	jsxAttributes map[parser.Expression]parser.Node
@@ -582,6 +582,8 @@ type Checker struct {
 	pendingSelfImports                        []*parser.ImportDeclaration
 	// classicModuleResolution: --moduleResolution classic (TS2792).
 	classicModuleResolution bool
+	// allowArbitraryExtensions: --allowArbitraryExtensions (TS6263).
+	allowArbitraryExtensions bool
 	// currentClassAmbient: the class being checked is ambient (declare).
 	currentClassAmbient bool
 	// parameterProperties marks the properties synthesized from constructor
@@ -6412,6 +6414,11 @@ func (c *Checker) checkImportDeclaration(node *parser.ImportDeclaration) {
 
 	// Handle bare imports (side-effect only)
 	if len(node.Specifiers) == 0 {
+		if node.ClauseToken != nil && node.Source.Token != nil && node.ClauseToken.StartPos != node.Source.Token.StartPos && !c.isSelfModule(sourceModulePath) {
+			// `import {} from "m"` has an (empty) import clause: unlike a
+			// side-effect import, its module must resolve.
+			c.reportUnresolvedModule(node.Source)
+		}
 		debugPrintf("// [Checker] Bare import (side effects only): %s\n", sourceModulePath)
 		// For bare imports, we just need to ensure the module can be resolved
 		// No bindings are created in the local environment
@@ -7216,6 +7223,9 @@ func (c *Checker) reportUnresolvedModule(source *parser.StringLiteral) {
 		}
 		c.reportModuleNotFound(source, source.Value)
 		return
+	}
+	if rec, ok := loaded.(*modules.ModuleRecord); ok {
+		c.checkArbitraryExtension(source, rec.ResolvedPath)
 	}
 	c.checkNodeImportFormat(source, loaded)
 }
