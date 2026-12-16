@@ -5251,7 +5251,25 @@ func objectDefinePropertyImpl(vmInstance *vm.VM, args []vm.Value) (vm.Value, err
 		// through defineProperty remains a pre-existing, untouched gap
 		// (still the same no-op it already was, not a new regression).
 		if obj.Type() == vm.TypeRegExp && !keyIsSymbol && propName == "lastIndex" {
-			// no-op - see comment above.
+			// lastIndex is {writable, !enumerable, !configurable}: apply
+			// ValidateAndApplyPropertyDescriptor for a non-configurable data
+			// property directly to the RegExpObject's own fields.
+			re := obj.AsRegExpObject()
+			writable := re.LastIndexWritable()
+			reject := hasGetter || hasSetter ||
+				(configurablePtr != nil && *configurablePtr) ||
+				(enumerablePtr != nil && *enumerablePtr) ||
+				(!writable && writablePtr != nil && *writablePtr) ||
+				(!writable && hasValue && !sameValue(value, re.LastIndexValue()))
+			if reject {
+				return vm.Undefined, definePropertyRejected(vmInstance, propName, propSym, keyIsSymbol)
+			}
+			if hasValue {
+				re.SetLastIndexValue(value)
+			}
+			if writablePtr != nil && !*writablePtr {
+				re.SetLastIndexWritable(false)
+			}
 		} else if props := vm.EnsureOwnPropertiesTable(obj); props != nil {
 			isAccessor0 := false
 			if keyIsSymbol {
@@ -6148,8 +6166,8 @@ func objectGetOwnPropertyDescriptorWithVM(vmInstance *vm.VM, args []vm.Value) (v
 		if propName == "lastIndex" {
 			regexObj := obj.AsRegExpObject()
 			descriptor := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-			descriptor.SetOwn("value", vm.Number(float64(regexObj.GetLastIndex())))
-			descriptor.SetOwn("writable", vm.BooleanValue(true))
+			descriptor.SetOwn("value", regexObj.LastIndexValue())
+			descriptor.SetOwn("writable", vm.BooleanValue(regexObj.LastIndexWritable()))
 			descriptor.SetOwn("enumerable", vm.BooleanValue(false))
 			descriptor.SetOwn("configurable", vm.BooleanValue(false))
 			return vm.NewValueFromPlainObject(descriptor), nil
@@ -6718,6 +6736,9 @@ func objectFreezeWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 		vm.MaterializeIntrinsicOwnProperties(vmInstance, obj)
 		props.SetExtensible(false)
 		props.FreezeAllProperties()
+		if obj.Type() == vm.TypeRegExp {
+			obj.AsRegExpObject().SetLastIndexWritable(false)
+		}
 	}
 
 	return obj, nil
@@ -6812,6 +6833,9 @@ func objectIsFrozenWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) 
 	// extensible flag - in a side table. No table means nothing has ever made
 	// the value non-extensible, so it isn't frozen.
 	if props := vm.OwnPropertiesTable(obj); props != nil {
+		if obj.Type() == vm.TypeRegExp && obj.AsRegExpObject().LastIndexWritable() {
+			return vm.BooleanValue(false), nil
+		}
 		return vm.BooleanValue(!props.IsExtensible() && props.IsFrozenProperties()), nil
 	}
 

@@ -37,7 +37,9 @@ type RegExpObject struct {
 	multiline      bool            // Cached multiline flag
 	dotAll         bool            // Cached dotAll flag
 	sticky         bool            // Cached sticky flag for performance
-	lastIndex      int             // For global regex stateful matching
+	lastIndex      Value           // JS-visible lastIndex: any value, ToLength'd by exec (zero Value = never set = 0)
+	lastIndexSet   bool            // lastIndex holds a real value; false means the initial 0
+	lastIndexRO    bool            // lastIndex made non-writable via defineProperty/freeze
 	Properties     *PlainObject    // Storage for user-defined properties
 	compileError   string          // If non-empty, regex couldn't be compiled by either engine
 	prototype      Value           // Per-instance [[Prototype]] override for subclassing; Undefined = intrinsic
@@ -56,20 +58,6 @@ func NewRegExp(pattern, flags string) (Value, error) {
 	if err := jsregex.Validate(pattern, flags); err != nil {
 		return Undefined, err
 	}
-	// ECMAScript forbids line terminators (U+2028, U+2029) in regex patterns
-	if strings.ContainsRune(pattern, '\u2028') || strings.ContainsRune(pattern, '\u2029') {
-		return Undefined, fmt.Errorf("Invalid regular expression: line terminator in pattern")
-	}
-
-	// ECMAScript forbids lone surrogates in regex patterns
-	// In UTF-8, surrogates are encoded as: ED [A0-BF] [80-BF]
-	patternBytes := []byte(pattern)
-	for i := 0; i < len(patternBytes)-2; i++ {
-		if patternBytes[i] == 0xED && patternBytes[i+1] >= 0xA0 && patternBytes[i+1] <= 0xBF {
-			return Undefined, fmt.Errorf("Invalid regular expression: lone surrogate in pattern")
-		}
-	}
-
 	// The engines are only ever handed a pattern jsregex has accepted, so
 	// the constructor and regex literals (validated by the parser) agree on
 	// every SyntaxError, and either engine may run any valid pattern.
@@ -97,7 +85,6 @@ func NewRegExp(pattern, flags string) (Value, error) {
 		multiline:      multiline,
 		dotAll:         dotAll,
 		sticky:         sticky,
-		lastIndex:      0,
 		groupNames:     cached.groupNames,
 		captureCount:   cached.captureCount,
 	}
@@ -249,7 +236,6 @@ func (vm *VM) NewRegExpDeferred(pattern, flags string) Value {
 		multiline:      multiline,
 		dotAll:         dotAll,
 		sticky:         sticky,
-		lastIndex:      0,                   // Fresh per instance
 		compileError:   cached.compileError, // Shared from cache
 		groupNames:     cached.groupNames,
 		captureCount:   cached.captureCount,
@@ -944,13 +930,51 @@ func (r *RegExpObject) IsUnicodeSets() bool {
 	return strings.Contains(r.flags, "v")
 }
 
+// GetLastIndex returns lastIndex as a clamped integer without running any
+// user code (ToLength over a primitive; objects read as 0). Callers that
+// must honour valueOf go through LastIndexValue and the VM's ToLength.
 func (r *RegExpObject) GetLastIndex() int {
-	return r.lastIndex
+	if !r.lastIndexSet {
+		return 0
+	}
+	n := r.lastIndex.ToFloat()
+	if n != n || n <= 0 {
+		return 0
+	}
+	if n > 9007199254740991 {
+		n = 9007199254740991
+	}
+	return int(n)
 }
 
+// SetLastIndex stores an integer lastIndex. It ignores writability: callers
+// that implement the spec's Set(R, "lastIndex", v, true) check
+// LastIndexWritable first.
 func (r *RegExpObject) SetLastIndex(index int) {
 	if index < 0 {
 		index = 0
 	}
-	r.lastIndex = index
+	r.lastIndex = NumberValue(float64(index))
+	r.lastIndexSet = true
 }
+
+// LastIndexValue is the JS-visible lastIndex, exactly as last assigned.
+func (r *RegExpObject) LastIndexValue() Value {
+	if !r.lastIndexSet {
+		return NumberValue(0)
+	}
+	return r.lastIndex
+}
+
+// SetLastIndexValue stores v as lastIndex without coercion (the spec's
+// lastIndex is an ordinary data property holding any value).
+func (r *RegExpObject) SetLastIndexValue(v Value) {
+	r.lastIndex = v
+	r.lastIndexSet = true
+}
+
+// LastIndexWritable reports the [[Writable]] attribute of lastIndex.
+func (r *RegExpObject) LastIndexWritable() bool { return !r.lastIndexRO }
+
+// SetLastIndexWritable sets the [[Writable]] attribute of lastIndex.
+func (r *RegExpObject) SetLastIndexWritable(w bool) { r.lastIndexRO = !w }

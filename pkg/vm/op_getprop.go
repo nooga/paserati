@@ -695,10 +695,9 @@ func (vm *VM) opGetProp(frame *CallFrame, ip int, objVal *Value, propName string
 	if objVal.Type() == TypeRegExp {
 		regex := objVal.AsRegExpObject()
 		if regex != nil && regex.Properties != nil {
-			// Check for user-defined properties on the regexp
-			if v, ok := regex.Properties.GetOwn(propName); ok {
-				*dest = v
-				return true, InterpretOK, *dest
+			// User-defined own properties, accessors included.
+			if handled, ok, status, val := vm.getSideTableOwn(frame, ip, frameWasNil, regex.Properties, keyFromString(propName), *objVal, dest); handled {
+				return ok, status, val
 			}
 		}
 		// The instance's own [[Prototype]] rather than the hardcoded

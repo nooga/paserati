@@ -956,6 +956,17 @@ func (vm *VM) handlePrimitiveMethod(objVal Value, propName string) (Value, bool)
 	// `p.constructor = C; p.constructor` answer the intrinsic (and left
 	// test262's built-ins/Promise/prototype/then/ctor-custom.js unreachable
 	// even with correct SpeciesConstructor support).
+	//
+	// A RegExp's own accessor is left to opGetProp's RegExp step, which can
+	// propagate a throwing getter; this helper has no error channel and would
+	// otherwise swallow the throw and fall through to the prototype.
+	if objVal.Type() == TypeRegExp {
+		if props := OwnPropertiesTable(objVal); props != nil {
+			if _, _, _, _, isAcc := props.GetOwnAccessor(propName); isAcc {
+				return Undefined, false
+			}
+		}
+	}
 	if v, ok := vm.getOwnInstanceProperty(objVal, propName); ok {
 		return v, true
 	}
@@ -1243,7 +1254,7 @@ func (vm *VM) handleSpecialProperties(objVal Value, propName string) (Value, boo
 		regexObj := objVal.AsRegExpObject()
 		if regexObj != nil {
 			if propName == "lastIndex" {
-				return Number(float64(regexObj.GetLastIndex())), true
+				return regexObj.LastIndexValue(), true
 			}
 		}
 	}

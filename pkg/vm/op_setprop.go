@@ -905,7 +905,14 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 		if regex != nil {
 			// Handle lastIndex specially - it's stored on the internal RegExpObject
 			if propName == "lastIndex" {
-				regex.SetLastIndex(int(valueToSet.ToFloat()))
+				if !regex.LastIndexWritable() {
+					if vm.IsInStrictMode() {
+						vm.ThrowTypeError("Cannot assign to read only property 'lastIndex'")
+						return false, InterpretRuntimeError, Undefined
+					}
+					return true, InterpretOK, *valueToSet
+				}
+				regex.SetLastIndexValue(*valueToSet)
 				return true, InterpretOK, *valueToSet
 			}
 			// An inherited accessor on the [[Prototype]] chain wins over
@@ -915,8 +922,11 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 			// verifyNotWritable checks reject. TypeObject's set path has
 			// always done this walk; the side-table kinds went straight to
 			// setOwnChecked, whose only accessor awareness is the OWN table's.
-			if handled, ok, status, val := vm.checkCustomProtoChainAccessorSetter(vm.PrototypeOf(*objVal), propName, objVal, valueToSet); handled {
-				return ok, status, val
+			ownExists := regex.Properties != nil && regex.Properties.HasOwn(propName)
+			if !ownExists {
+				if handled, ok, status, val := vm.checkCustomProtoChainAccessorSetter(vm.PrototypeOf(*objVal), propName, objVal, valueToSet); handled {
+					return ok, status, val
+				}
 			}
 			if regex.Properties == nil {
 				regex.Properties = newPropertiesTable()
