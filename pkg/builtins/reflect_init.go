@@ -36,6 +36,9 @@ func isConstructor(v vm.Value) bool {
 		// Bound functions inherit constructor status from original
 		bf := v.AsBoundFunction()
 		return isConstructor(bf.OriginalFunction)
+	case vm.TypeProxy:
+		// A proxy has [[Construct]] iff its target does (ProxyCreate).
+		return isConstructor(v.AsProxy().Target())
 	default:
 		return false
 	}
@@ -928,13 +931,13 @@ func (r *ReflectInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Set @@toStringTag to "Reflect" so Object.prototype.toString.call(Reflect) returns "[object Reflect]"
 	if vmInstance.SymbolToStringTag.Type() == vm.TypeSymbol {
-		falseVal := false
+		falseVal, trueVal := false, true
 		reflectObj.DefineOwnPropertyByKey(
 			vm.NewSymbolKey(vmInstance.SymbolToStringTag),
 			vm.NewString("Reflect"),
 			&falseVal, // writable: false
 			&falseVal, // enumerable: false
-			&falseVal, // configurable: false (per ECMAScript spec 28.1)
+			&trueVal, // configurable: true (ECMA-262 28.1.14)
 		)
 	}
 
@@ -961,6 +964,10 @@ func (r *ReflectInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		if !target.IsObject() && !target.IsCallable() {
 			return vm.Undefined, vmInstance.NewTypeError("Reflect.get called on non-object")
+		}
+		key, err := toPropertyKey(vmInstance, key)
+		if err != nil {
+			return vm.Undefined, err
 		}
 
 		// Receiver defaults to target if not provided (ECMA-262 28.1.7).
@@ -998,6 +1005,10 @@ func (r *ReflectInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 		if !target.IsObject() && !target.IsCallable() {
 			return vm.BooleanValue(false), vmInstance.NewTypeError("Reflect.set called on non-object")
+		}
+		key, err := toPropertyKey(vmInstance, key)
+		if err != nil {
+			return vm.Undefined, err
 		}
 
 		// The actual algorithm - ECMA-262 10.1.9/10.1.9.2 OrdinarySet(WithOwnDescriptor)
@@ -1055,6 +1066,10 @@ func (r *ReflectInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// In ECMAScript, Reflect.has works with any object, including functions
 		if !target.IsObject() && !target.IsCallable() {
 			return vm.BooleanValue(false), vmInstance.NewTypeError("Reflect.has called on non-object")
+		}
+		propKeyArg, err := toPropertyKey(vmInstance, propKeyArg)
+		if err != nil {
+			return vm.Undefined, err
 		}
 
 		hasProperty, err := reflectHas(vmInstance, target, propKeyArg)
@@ -1213,7 +1228,7 @@ func (r *ReflectInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// 1. If Type(obj) is not Object, throw TypeError
 		// 2. Get length from obj.length (may throw)
 		// 3. Iterate indexed properties
-		if !argsList.IsObject() && argsList.Type() != vm.TypeArray {
+		if !argsList.IsObject() && !argsList.IsCallable() {
 			return vm.Undefined, vmInstance.NewTypeError("Reflect.apply: argumentsList is not an object")
 		}
 
@@ -1294,7 +1309,7 @@ func (r *ReflectInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// 1. If Type(obj) is not Object, throw TypeError
 		// 2. Get length from obj.length (may throw)
 		// 3. Iterate indexed properties
-		if !argsList.IsObject() && argsList.Type() != vm.TypeArray {
+		if !argsList.IsObject() && !argsList.IsCallable() {
 			return vm.Undefined, vmInstance.NewTypeError("Reflect.construct: argumentsList is not an object")
 		}
 

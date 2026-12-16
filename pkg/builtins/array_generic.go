@@ -345,6 +345,14 @@ func arrayLikeGet(vmInstance *vm.VM, thisVal vm.Value, i int) (vm.Value, bool, e
 			return v, ok, err
 		}
 		return protoChainGet(vmInstance, po.GetPrototype(), thisVal, key)
+	case vm.TypeTypedArray:
+		// Integer-indexed [[HasProperty]]: an index past the current
+		// length (a shrunk resizable buffer, a detached one) is absent.
+		ta := thisVal.AsTypedArray()
+		if i >= ta.GetLength() {
+			return vm.Undefined, false, nil
+		}
+		return ta.GetElement(i), true, nil
 	case vm.TypeProxy:
 		// Proxy needs a real HasProperty check (invoking the "has" trap
 		// when present) before Get - unlike the default branch below,
@@ -572,11 +580,11 @@ func isConcatSpreadable(vmInstance *vm.VM, v vm.Value) (bool, error) {
 	if !v.IsObject() && !v.IsCallable() {
 		return false, nil
 	}
-	spreadable, found, err := vmInstance.GetSymbolPropertyWithGetter(v, vmInstance.SymbolIsConcatSpreadable)
+	spreadable, err := vmInstance.ReflectGetSymbolProperty(v, vmInstance.SymbolIsConcatSpreadable)
 	if err != nil {
 		return false, err
 	}
-	if found && !spreadable.IsUndefined() {
+	if !spreadable.IsUndefined() {
 		return spreadable.IsTruthy(), nil
 	}
 	// Fallback is IsArray(v), not a bare Type() check - a Proxy wrapping a

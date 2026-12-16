@@ -4358,8 +4358,12 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 }
 
 func objectDefinePropertyImpl(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
+	// Missing arguments are undefined: the key is converted (and may throw)
+	// before an undefined descriptor is rejected.
 	if len(args) < 3 {
-		return vm.Undefined, vmInstance.NewTypeError("Object.defineProperty requires 3 arguments")
+		padded := []vm.Value{vm.Undefined, vm.Undefined, vm.Undefined}
+		copy(padded, args)
+		args = padded
 	}
 
 	obj := args[0]
@@ -4374,7 +4378,10 @@ func objectDefinePropertyImpl(vmInstance *vm.VM, args []vm.Value) (vm.Value, err
 	} else {
 		// ToPropertyKey: for objects, call ToPrimitive with "string" hint first
 		if keyArg.IsObject() || keyArg.IsCallable() {
-			primKey := vmInstance.ToPrimitive(keyArg, "string")
+			primKey, err := toPropertyKey(vmInstance, keyArg)
+			if err != nil {
+				return vm.Undefined, err
+			}
 			if primKey.Type() == vm.TypeSymbol {
 				keyIsSymbol = true
 				propSym = primKey
@@ -5294,10 +5301,9 @@ func objectGetOwnPropertyDescriptorWithVM(vmInstance *vm.VM, args []vm.Value) (v
 		propSym = keyArg
 	} else if keyArg.IsObject() || keyArg.IsCallable() {
 		// ToPropertyKey: call ToPrimitive with "string" hint first
-		primKey := vmInstance.ToPrimitive(keyArg, "string")
-		// Check if ToPrimitive threw an exception
-		if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot convert object to primitive value")
+		primKey, err := toPropertyKey(vmInstance, keyArg)
+		if err != nil {
+			return vm.Undefined, err
 		}
 		if primKey.Type() == vm.TypeSymbol {
 			keyIsSymbol = true
@@ -7042,4 +7048,26 @@ func proxyTestIntegrityLevel(vmInstance *vm.VM, obj vm.Value, frozen bool) (vm.V
 		}
 	}
 	return vm.BooleanValue(true), nil
+}
+
+// toPropertyKey is ToPropertyKey (ECMA-262 7.1.19): a symbol, or the string
+// form of ToPrimitive(v, string), with a throwing toString/valueOf/
+// @@toPrimitive propagated.
+func toPropertyKey(vmInstance *vm.VM, v vm.Value) (vm.Value, error) {
+	if v.Type() == vm.TypeSymbol {
+		return v, nil
+	}
+	if v.IsObject() || v.IsCallable() {
+		vmInstance.EnterHelperCall()
+		prim := vmInstance.ToPrimitive(v, "string")
+		vmInstance.ExitHelperCall()
+		if vmInstance.IsUnwinding() || vmInstance.IsHandlerFound() {
+			return vm.Undefined, ErrVMUnwinding
+		}
+		if prim.Type() == vm.TypeSymbol {
+			return prim, nil
+		}
+		return vm.NewString(prim.ToString()), nil
+	}
+	return vm.NewString(v.ToString()), nil
 }

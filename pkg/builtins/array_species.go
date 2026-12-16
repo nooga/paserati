@@ -52,7 +52,7 @@ func arraySpeciesCreate(vmi *vm.VM, original vm.Value, length int) (vm.Value, er
 		}
 	}
 	if c.IsObject() || c.IsCallable() {
-		species, _, err := vmi.GetSymbolPropertyWithGetter(c, vmi.SymbolSpecies)
+		species, err := vmi.ReflectGetSymbolProperty(c, vmi.SymbolSpecies)
 		if err != nil {
 			return vm.Undefined, err
 		}
