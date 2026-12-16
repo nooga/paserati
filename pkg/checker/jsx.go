@@ -130,6 +130,7 @@ func (c *Checker) checkJSXElement(node *parser.JSXElement) {
 	}
 	if node.Checked == nil {
 		node.Checked = c.jsxCall(node, ns)
+		c.checkJSXClosingTag(node, ns)
 	}
 	if node.Checked == nil {
 		// The tag is `any` or has no signatures: check the attributes alone.
@@ -190,7 +191,7 @@ func (c *Checker) jsxCall(node *parser.JSXElement, ns *jsxNamespace) parser.Expr
 		if tagType == nil || tagType == types.Any {
 			return nil
 		}
-		sigs = c.jsxSignatures(tagType, ns, ret)
+		sigs = c.jsxSignatures(tagType, ns, ret, node)
 		if len(sigs) == 0 {
 			c.addErrorWithCode(node.TagName, "TS2604", fmt.Sprintf("JSX element type '%s' does not have any construct or call signatures.", parserTagText(node.TagName)))
 			return nil
@@ -212,6 +213,29 @@ func (c *Checker) jsxCall(node *parser.JSXElement, ns *jsxNamespace) parser.Expr
 		Function:      tag,
 		TypeArguments: node.TypeArguments,
 		Arguments:     []parser.Expression{attrs},
+	}
+}
+
+// checkJSXClosingTag resolves the closing tag as tsc does (for go to
+// definition), which reports a missing JSX.IntrinsicElements or intrinsic
+// element, or an unresolved component name, a second time there.
+func (c *Checker) checkJSXClosingTag(node *parser.JSXElement, ns *jsxNamespace) {
+	if node.ClosingName == nil {
+		return
+	}
+	if !isIntrinsicJSXTag(node.ClosingName) {
+		c.visit(node.ClosingName)
+		return
+	}
+	if ns.intrinsicElements == nil {
+		if c.noImplicitAny {
+			c.addErrorWithCode(node.ClosingName, "TS7026", "JSX element implicitly has type 'any' because no interface 'JSX.IntrinsicElements' exists.")
+		}
+		return
+	}
+	name := parserTagText(node.ClosingName)
+	if c.memberType(ns.intrinsicElements, name) == nil {
+		c.addErrorWithCode(node.ClosingName, "TS2339", fmt.Sprintf("Property '%s' does not exist on type 'JSX.IntrinsicElements'.", name))
 	}
 }
 
@@ -237,14 +261,31 @@ func (c *Checker) jsxWithIntrinsicAttributes(props types.Type, ns *jsxNamespace)
 // jsxSignatures are the signatures a component of type t is called with:
 // a function component's, taking its props (and the intrinsic attributes),
 // and a class component's, taking its instance's props member.
-func (c *Checker) jsxSignatures(t types.Type, ns *jsxNamespace, ret types.Type) []*types.Signature {
+func (c *Checker) jsxSignatures(t types.Type, ns *jsxNamespace, ret types.Type, at parser.Node) []*types.Signature {
 	t = types.GetEffectiveType(t)
+	// A string-typed tag is an intrinsic element: any one for `string`, the
+	// named one for a string literal type.
+	if t == types.String {
+		return []*types.Signature{jsxSignature(nil, types.Any, ret)}
+	}
+	if lit, ok := t.(*types.LiteralType); ok && lit.Value.IsString() {
+		if ns.intrinsicElements == nil {
+			return []*types.Signature{jsxSignature(nil, types.Any, ret)}
+		}
+		name := lit.Value.ToString()
+		props := c.memberType(ns.intrinsicElements, name)
+		if props == nil {
+			c.addErrorWithCode(at, "TS2339", fmt.Sprintf("Property '%s' does not exist on type 'JSX.IntrinsicElements'.", name))
+			return nil
+		}
+		return []*types.Signature{jsxSignature(nil, c.jsxWithIntrinsicAttributes(props, ns), ret)}
+	}
 	if u, ok := t.(*types.UnionType); ok {
 		// A union of components (React.ComponentType<P>) takes props every
 		// member accepts.
 		var props []types.Type
 		for _, m := range u.Types {
-			ms := c.jsxSignatures(m, ns, ret)
+			ms := c.jsxSignatures(m, ns, ret, at)
 			if len(ms) == 0 {
 				return nil
 			}
@@ -261,7 +302,7 @@ func (c *Checker) jsxSignatures(t types.Type, ns *jsxNamespace, ret types.Type) 
 		// the members that are components.
 		var out []*types.Signature
 		for _, m := range inter.Types {
-			out = append(out, c.jsxSignatures(m, ns, ret)...)
+			out = append(out, c.jsxSignatures(m, ns, ret, at)...)
 		}
 		return out
 	}
