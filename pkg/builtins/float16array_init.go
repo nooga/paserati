@@ -22,8 +22,8 @@ func (f *Float16ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		WithSimpleCallSignature([]types.Type{types.Any}, protoType).
 		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, protoType).
 		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewSimpleFunction([]types.Type{types.Any}, protoType)).
-		WithProperty("of", types.NewSimpleFunction([]types.Type{}, protoType)).
+		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, protoType, []bool{false, true, true})).
+		WithProperty("of", types.NewVariadicFunction([]types.Type{}, protoType, &types.ArrayType{ElementType: types.Any})).
 		WithProperty("prototype", protoType)
 
 	return ctx.DefineGlobal("Float16Array", ctorType)
@@ -38,7 +38,6 @@ func (f *Float16ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 	ek := TypedArrayElementKind{Kind: vm.TypedArrayFloat16, ElementSize: 2}
 	ctor := vm.NewConstructorWithProps(3, true, "Float16Array", NumericTypedArrayCtorBody(vmInstance, ek))
 	SetupTypedArrayConstructorProperties(ctor, proto, 2)
-
 
 	proto.SetOwnNonEnumerable("constructor", ctor)
 	ctor.AsNativeFunctionWithProps().Properties.SetPrototype(vmInstance.TypedArrayConstructor)

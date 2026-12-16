@@ -375,6 +375,13 @@ func computeBufferViewOffsetLength(vmInstance *vm.VM, buf *vm.ArrayBufferObject,
 		return 0, 0, vmInstance.NewTypeError("Cannot perform operation on a detached ArrayBuffer")
 	}
 	if length == -1 {
+		if buf.IsResizable() {
+			// Length-tracking view: only the offset must fit (23.2.5.1.3 step 9).
+			if off > len(buf.GetData()) {
+				return 0, 0, vmInstance.NewRangeError("Start offset is outside the bounds of the buffer")
+			}
+			return off, -1, nil
+		}
 		if err := ValidateTypedArrayBufferAlignment(vmInstance, buf, off, elementSize); err != nil {
 			return 0, 0, err
 		}
@@ -406,6 +413,12 @@ func computeSharedBufferViewOffsetLength(vmInstance *vm.VM, sab *vm.SharedArrayB
 		}
 	}
 	if length == -1 {
+		if sab.IsGrowable() {
+			if off > len(sab.GetData()) {
+				return 0, 0, vmInstance.NewRangeError("Start offset is outside the bounds of the buffer")
+			}
+			return off, -1, nil
+		}
 		if err := ValidateTypedArrayBufferAlignmentShared(vmInstance, sab, off, elementSize); err != nil {
 			return 0, 0, err
 		}
@@ -440,124 +453,6 @@ func (ek TypedArrayElementKind) coerceElement(v vm.Value) vm.Value {
 		return vm.NewBigInt(big.NewInt(int64(v.ToFloat())))
 	}
 	return v
-}
-
-// NumericTypedArrayCtorBody returns the native constructor function body
-// shared by every numeric/BigInt %TypedArray% subclass, dispatching on the
-// first argument per ECMAScript 23.2.5 %TypedArray%(...): no args, a length,
-// an ArrayBuffer/SharedArrayBuffer (with optional byteOffset/length), an
-// array-like, or a coercible primitive.
-func NumericTypedArrayCtorBody(vmInstance *vm.VM, ek TypedArrayElementKind) func(args []vm.Value) (vm.Value, error) {
-	kind := ek.Kind
-	elementSize := ek.ElementSize
-	protoName := typedArrayIntrinsicProtoName(kind)
-	return func(args []vm.Value) (vm.Value, error) {
-		// Step 1: NewTarget undefined check, before any argument processing.
-		if err := TypedArrayRequireNewTarget(vmInstance); err != nil {
-			return vm.Undefined, err
-		}
-		if len(args) == 0 {
-			proto, err := TypedArrayGPFC(vmInstance, protoName)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			return applyGPFCPrototype(vm.NewTypedArray(kind, 0, 0, 0), proto), nil
-		}
-		arg := args[0]
-		if arg.IsNumber() {
-			// ToIndex(length) (step 3) before GPFC's prototype lookup: that
-			// lookup can run a user-observable getter and per spec
-			// (AllocateTypedArray) happens after argument processing, not
-			// before it. NewTarget-undefined was already checked above.
-			l, err := TypedArrayToIndex(vmInstance, arg)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			proto, err := TypedArrayGPFC(vmInstance, protoName)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			return applyGPFCPrototype(vm.NewTypedArray(kind, l, 0, 0), proto), nil
-		}
-		if buf := arg.AsArrayBuffer(); buf != nil {
-			proto, err := TypedArrayGPFC(vmInstance, protoName)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			off, ln, err := computeBufferViewOffsetLength(vmInstance, buf, args, elementSize)
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-			return applyGPFCPrototype(vm.NewTypedArray(kind, buf, off, ln), proto), nil
-		}
-		if sab := arg.AsSharedArrayBuffer(); sab != nil {
-			proto, err := TypedArrayGPFC(vmInstance, protoName)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			off, ln, err := computeSharedBufferViewOffsetLength(vmInstance, sab, args, elementSize)
-			if err != nil {
-				if err == ErrVMUnwinding {
-					return vm.Undefined, nil
-				}
-				return vm.Undefined, err
-			}
-			return applyGPFCPrototype(vm.NewTypedArray(kind, sab, off, ln), proto), nil
-		}
-		if arg.Type() == vm.TypeArray {
-			arr := arg.AsArray()
-			proto, err := TypedArrayGPFC(vmInstance, protoName)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			vals := make([]vm.Value, arr.Length())
-			for i := 0; i < arr.Length(); i++ {
-				vals[i] = ek.coerceElement(arr.Get(i))
-			}
-			return applyGPFCPrototype(vm.NewTypedArray(kind, vals, 0, 0), proto), nil
-		}
-		if srcTA := arg.AsTypedArray(); srcTA != nil {
-			// %TypedArray%(typedArray): copy/reinterpret the source's
-			// elements into a freshly allocated typed array of this kind.
-			// Per InitializeTypedArrayFromTypedArray: source and target must
-			// agree on BigInt-ness (Number and BigInt content types never mix).
-			srcIsBigInt := srcTA.GetElementType() == vm.TypedArrayBigInt64 || srcTA.GetElementType() == vm.TypedArrayBigUint64
-			if srcIsBigInt != ek.IsBigInt {
-				return vm.Undefined, vmInstance.NewTypeError("Cannot mix BigInt and other types, use explicit conversions")
-			}
-			proto, err := TypedArrayGPFC(vmInstance, protoName)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			srcLen := srcTA.GetLength()
-			vals := make([]vm.Value, srcLen)
-			for i := 0; i < srcLen; i++ {
-				vals[i] = ek.coerceElement(srcTA.GetElement(i))
-			}
-			return applyGPFCPrototype(vm.NewTypedArray(kind, vals, 0, 0), proto), nil
-		}
-		if arg.IsObject() {
-			proto, err := TypedArrayGPFC(vmInstance, protoName)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			return applyGPFCPrototype(vm.NewTypedArray(kind, 0, 0, 0), proto), nil
-		}
-		// Non-number, non-object (e.g. string, Symbol, BigInt): ToIndex
-		// before GPFC's prototype lookup, matching the number branch above.
-		l, err := TypedArrayToIndex(vmInstance, arg)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		proto, err := TypedArrayGPFC(vmInstance, protoName)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		return applyGPFCPrototype(vm.NewTypedArray(kind, l, 0, 0), proto), nil
-	}
 }
 
 // SetupTypedArrayConstructorProperties sets up the constructor properties with correct descriptors.

@@ -473,9 +473,13 @@ func (ta *TypedArrayObject) GetElement(index int) Value {
 	}
 
 	offset := ta.byteOffset + index*ta.elementType.BytesPerElement()
-	data := ta.buffer.GetData()[offset:]
+	return DecodeElement(ta.elementType, ta.buffer.GetData()[offset:])
+}
 
-	switch ta.elementType {
+// DecodeElement reads one element of the given kind from data
+// (little-endian), as RawBytesToNumeric does.
+func DecodeElement(kind TypedArrayKind, data []byte) Value {
+	switch kind {
 	case TypedArrayInt8:
 		return Number(float64(int8(data[0])))
 	case TypedArrayUint8:
@@ -561,64 +565,36 @@ func JSWrapInt(num float64, bits uint) uint64 {
 // DataView.prototype.setFloat16 so the rounding behavior (and its edge
 // cases: subnormals, overflow to infinity, NaN payload) lives in one place.
 func Float64ToFloat16Bits(x float64) uint16 {
-	bits := math.Float64bits(x)
-	sign := bits >> 63
-	exp := int((bits >> 52) & 0x7FF)
-	frac := bits & 0xFFFFFFFFFFFFF
-
-	const f16ExpBias = 15
-	const f64ExpBias = 1023
-
-	unbiasedExp := exp - f64ExpBias
-
-	if exp == 0x7FF {
-		// Infinity or NaN
-		if frac == 0 {
-			return uint16(sign<<15) | 0x7C00
-		}
-		return uint16(sign<<15) | 0x7E00
+	// roundTiesToEven from the exact float64 value (no double rounding):
+	// scaling by a power of two is exact, so RoundToEven on the scaled
+	// value rounds the binary16 significand correctly.
+	var sign uint16
+	if math.Signbit(x) {
+		sign = 0x8000
 	}
-	if exp == 0 {
-		// Denormal or zero in float64 - becomes zero in float16
-		return uint16(sign << 15)
+	if math.IsNaN(x) {
+		return 0x7E00
 	}
-	if unbiasedExp > 15 {
-		// Overflow to infinity
-		return uint16(sign<<15) | 0x7C00
+	a := math.Abs(x)
+	if math.IsInf(a, 0) {
+		return sign | 0x7C00
 	}
-	if unbiasedExp < -24 {
-		// Underflow to zero
-		return uint16(sign << 15)
+	if a < 0x1p-14 {
+		// Subnormal (or zero): units of 2^-24. A result of 1024 is the
+		// smallest normal, whose encoding 0x0400 is exactly that.
+		return sign | uint16(math.RoundToEven(a*0x1p24))
 	}
-	if unbiasedExp < -14 {
-		// Denormal in float16: shift the mantissa right to create a denormal
-		shift := uint(-14 - unbiasedExp)
-		frac16 := (frac >> 42) | 0x400 // top 10 bits + implicit 1
-		frac16 = frac16 >> shift
-		// Round to nearest even
-		if (frac>>(42+shift-1))&1 == 1 {
-			frac16++
-		}
-		return uint16(sign<<15) | uint16(frac16&0x3FF)
+	frac, e := math.Frexp(a) // a = frac * 2^e, frac in [0.5, 1)
+	exp := e - 1             // a = (2*frac) * 2^exp, 2*frac in [1, 2)
+	m := math.RoundToEven((frac*2 - 1) * 1024)
+	if m == 1024 {
+		m = 0
+		exp++
 	}
-
-	// Normal number: take the top 10 bits of the mantissa, round to nearest even
-	f16Exp := uint16(unbiasedExp + f16ExpBias)
-	frac16 := frac >> 42
-	if (frac>>41)&1 == 1 { // 11th bit: round?
-		lowerBits := frac & 0x1FFFFFFFFFF // bits 0-40
-		if lowerBits != 0 || (frac16&1) == 1 {
-			frac16++
-			if frac16 > 0x3FF {
-				frac16 = 0
-				f16Exp++
-				if f16Exp > 30 {
-					return uint16(sign<<15) | 0x7C00 // overflow to infinity
-				}
-			}
-		}
+	if exp > 15 {
+		return sign | 0x7C00
 	}
-	return uint16(sign<<15) | (f16Exp << 10) | uint16(frac16&0x3FF)
+	return sign | uint16(exp+15)<<10 | uint16(m)
 }
 
 // Float16BitsToFloat64 converts an IEEE 754 binary16 bit pattern to float64.
@@ -659,22 +635,27 @@ func (ta *TypedArrayObject) SetElement(index int, value Value) {
 		return
 	}
 
-	// Convert value to number
-	num := value.ToFloat()
 	offset := ta.byteOffset + index*ta.elementType.BytesPerElement()
-	data := ta.buffer.GetData()[offset:]
+	EncodeElement(ta.elementType, ta.buffer.GetData()[offset:], value)
+}
 
-	switch ta.elementType {
+// EncodeElement writes value, already converted with ToNumber (or ToBigInt
+// for a BigInt kind), into data as one element of the given kind
+// (little-endian), as NumericToRawBytes does.
+func EncodeElement(kind TypedArrayKind, data []byte, value Value) {
+	num := value.ToFloat()
+
+	switch kind {
 	case TypedArrayInt8, TypedArrayUint8:
 		data[0] = byte(JSWrapInt(num, 8))
 	case TypedArrayUint8Clamped:
-		// Clamp between 0 and 255
-		if num < 0 {
+		// ToUint8Clamp: NaN -> 0, clamp to [0, 255], round half to even.
+		if !(num > 0) {
 			data[0] = 0
-		} else if num > 255 {
+		} else if num >= 255 {
 			data[0] = 255
 		} else {
-			data[0] = byte(num)
+			data[0] = byte(math.RoundToEven(num))
 		}
 	case TypedArrayInt16, TypedArrayUint16:
 		binary.LittleEndian.PutUint16(data, uint16(JSWrapInt(num, 16)))
@@ -763,6 +744,14 @@ func NewGrowableSharedArrayBuffer(size, maxByteLength int) Value {
 		data:          make([]byte, size, maxByteLength),
 		maxByteLength: maxByteLength,
 	}
+	return Value{typ: TypeSharedArrayBuffer, obj: unsafe.Pointer(buffer)}
+}
+
+// NewSharedArrayBufferSharing creates a new SharedArrayBuffer object over
+// the same data block as src, for handing a shared buffer to another agent
+// (VM). The objects are distinct; the memory is the same.
+func NewSharedArrayBufferSharing(src *SharedArrayBufferObject) Value {
+	buffer := &SharedArrayBufferObject{data: src.data, maxByteLength: src.maxByteLength}
 	return Value{typ: TypeSharedArrayBuffer, obj: unsafe.Pointer(buffer)}
 }
 

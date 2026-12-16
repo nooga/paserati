@@ -216,6 +216,11 @@ func reflectGetOwnDataDescriptorGenericByKey(v vm.Value, sym vm.Value) (value vm
 func reflectOrdinarySet(vmInstance *vm.VM, target vm.Value, propKey string, value vm.Value, receiver vm.Value) (bool, error) {
 	current := target
 	for i := 0; i < 200 && current.Type() != vm.TypeNull && current.Type() != vm.TypeUndefined; i++ {
+		if i > 0 && current.Type() == vm.TypeTypedArray {
+			// OrdinarySet step 2.b: parent.[[Set]](P, V, Receiver) - a
+			// typed array parent has its own [[Set]] (10.4.5.5).
+			return reflectSetDispatch(vmInstance, current, propKey, value, receiver)
+		}
 		if _, setter, isAccessor := reflectGetOwnAccessorGeneric(current, propKey); isAccessor {
 			// Per 10.1.9.2 step 3: an accessor descriptor with no setter
 			// means the property is effectively read-only - Set fails
@@ -299,6 +304,21 @@ func reflectCreateOrUpdateDataProperty(vmInstance *vm.VM, receiver vm.Value, pro
 	// throw.
 	if !receiver.IsObject() && !receiver.IsCallable() {
 		return false, nil
+	}
+	// A typed array receiver's canonical numeric key: its element is a
+	// writable data property when the index is valid, so the update is
+	// [[DefineOwnProperty]](P, {[[Value]]: V}) -> TypedArraySetElement; an
+	// invalid index has no own property and cannot be created.
+	if ta := receiver.AsTypedArray(); ta != nil {
+		if idx, numeric := vm.CanonicalNumericIndexString(propKey); numeric {
+			if !ta.IsValidIntegerIndex(idx) {
+				return false, nil
+			}
+			if err := vmInstance.TypedArraySetElement(ta, idx, value); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 	}
 
 	if _, _, isAccessor := reflectGetOwnAccessorGeneric(receiver, propKey); isAccessor {
@@ -773,18 +793,22 @@ func reflectSetDispatch(vmInstance *vm.VM, target vm.Value, propKey string, valu
 		// Integer-indexed [[Set]] (10.4.5.5): a canonical numeric key writes
 		// an element (a no-op for an invalid index) when the receiver is the
 		// typed array itself; otherwise ordinary [[Set]] (paserati#528).
-		if idx, numeric := canonicalNumericIndex(propKey); numeric {
+		if idx, numeric := vm.CanonicalNumericIndexString(propKey); numeric {
 			ta := target.AsTypedArray()
-			valid := idx >= 0 && idx < ta.GetLength()
 			if receiver == target {
-				if valid {
-					ta.SetElement(idx, value)
+				// TypedArraySetElement: value conversion is observable
+				// and may throw; the write is dropped for an invalid index.
+				if err := vmInstance.TypedArraySetElement(ta, idx, value); err != nil {
+					return false, err
 				}
 				return true, nil
 			}
-			if !valid {
+			if !ta.IsValidIntegerIndex(idx) {
 				return true, nil
 			}
+			// OrdinarySet with the element's own writable data
+			// descriptor: the write lands on Receiver (10.1.9.2 step 2).
+			return reflectCreateOrUpdateDataProperty(vmInstance, receiver, propKey, value)
 		}
 		return reflectOrdinarySet(vmInstance, target, propKey, value, receiver)
 	}
@@ -1048,7 +1072,7 @@ func (r *ReflectInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.BooleanValue(ok), err
 		}
 		ok, err := reflectSetDispatch(vmInstance, target, key.ToString(), value, receiver)
-		return vm.BooleanValue(ok), err
+		return finishNative(vm.BooleanValue(ok), err)
 	}))
 
 	// Reflect.has(target, propertyKey)

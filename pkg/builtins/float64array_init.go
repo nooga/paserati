@@ -25,8 +25,8 @@ func (u *Float64ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		WithSimpleCallSignature([]types.Type{types.Any}, float64ArrayProtoType).                                   // Float64Array(buffer, byteOffset?, length?)
 		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, float64ArrayProtoType). // Float64Array(array)
 		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewSimpleFunction([]types.Type{types.Any}, float64ArrayProtoType)).
-		WithProperty("of", types.NewSimpleFunction([]types.Type{}, float64ArrayProtoType)).
+		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, float64ArrayProtoType, []bool{false, true, true})).
+		WithProperty("of", types.NewVariadicFunction([]types.Type{}, float64ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
 		WithProperty("prototype", float64ArrayProtoType)
 
 	return ctx.DefineGlobal("Float64Array", float64ArrayCtorType)
@@ -48,8 +48,6 @@ func (u *Float64ArrayInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Set up constructor properties with correct descriptors (BYTES_PER_ELEMENT, prototype)
 	SetupTypedArrayConstructorProperties(ctorWithProps, float64ArrayProto, 8)
-
-
 
 	// Set constructor property on prototype
 	float64ArrayProto.SetOwnNonEnumerable("constructor", ctorWithProps)

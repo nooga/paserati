@@ -2,8 +2,6 @@ package vm
 
 import (
 	"fmt"
-	"strconv"
-	"unsafe"
 )
 
 // VMInitCallback is a function that initializes VM-specific functionality
@@ -607,32 +605,20 @@ func (vm *VM) getPropertyWithReceiver(obj Value, propName string, receiver Value
 		return Undefined, nil
 
 	case TypeTypedArray:
-		// TypedArray: check own properties first, then built-in properties, then prototype
+		// TypedArray [[Get]] (10.4.5.4): a canonical numeric key is an
+		// element read (undefined for an invalid index, never the
+		// prototype); otherwise OrdinaryGet - own side-table property (an
+		// accessor's getter runs with the receiver), then the prototype.
 		ta := obj.AsTypedArray()
 		if ta != nil {
-			// Check own properties first (e.g., overridden constructor)
-			if v, ok := ta.GetOwnProperty(propName); ok {
-				return v, nil
-			}
-			// Check built-in properties
-			switch propName {
-			case "length":
-				return NumberValue(float64(ta.GetLength())), nil
-			case "byteLength":
-				return NumberValue(float64(ta.GetByteLength())), nil
-			case "byteOffset":
-				return NumberValue(float64(ta.GetByteOffset())), nil
-			case "buffer":
-				if ta.GetBuffer() != nil {
-					return Value{typ: TypeArrayBuffer, obj: unsafe.Pointer(ta.GetBuffer())}, nil
+			if idx, ok := CanonicalNumericIndexString(propName); ok {
+				if ta.IsValidIntegerIndex(idx) {
+					return ta.GetElement(int(idx)), nil
 				}
 				return Undefined, nil
-			case "BYTES_PER_ELEMENT":
-				return NumberValue(float64(ta.GetBytesPerElement())), nil
 			}
-			// Check numeric index access
-			if idx, err := strconv.Atoi(propName); err == nil && idx >= 0 && idx < ta.GetLength() {
-				return ta.GetElement(idx), nil
+			if v, found, err := vm.getOwnFromTableByKey(OwnPropertiesTable(obj), keyFromString(propName), receiver); found || err != nil {
+				return v, err
 			}
 			// vm.PrototypeOf, not a local element-type switch: a typed array
 			// built by a subclass constructor (`class Foo extends Uint8Array {}`)

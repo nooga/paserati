@@ -159,6 +159,11 @@ func (o *ObjectInitializer) InitRuntime(ctx *RuntimeContext) error {
 				}
 				return vm.BooleanValue(false), nil
 			default:
+				// Side-table kinds (TypedArray, Map, Set, buffers, ...)
+				// keep own symbol properties in OwnPropertiesTable.
+				if props := vm.OwnPropertiesTable(thisValue); props != nil {
+					return vm.BooleanValue(props.HasOwnByKey(key)), nil
+				}
 				return vm.BooleanValue(false), nil
 			}
 		}
@@ -452,8 +457,10 @@ func (o *ObjectInitializer) InitRuntime(ctx *RuntimeContext) error {
 			// assuming the CreateMappedArgumentsObject default of true.
 			own := argsObj.ArgumentsOwnProperty(propName)
 			return vm.BooleanValue(own.Exists && own.Enumerable), nil
-		case vm.TypeProxy:
-			// Per spec, propertyIsEnumerable uses [[GetOwnProperty]] which goes through the proxy protocol
+		case vm.TypeProxy, vm.TypeTypedArray:
+			// Per spec, propertyIsEnumerable uses [[GetOwnProperty]]: the
+			// proxy protocol, or a typed array's integer-indexed elements
+			// plus its side-table properties.
 			desc, err := objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{thisValue, keyVal})
 			if err != nil {
 				return vm.Undefined, err
@@ -5230,7 +5237,11 @@ func objectDefinePropertyImpl(vmInstance *vm.VM, args []vm.Value) (vm.Value, err
 			return vm.Undefined, definePropertyRejected(vmInstance, propName, propSym, keyIsSymbol)
 		}
 		if hasValue {
-			ta.SetElement(idx, value)
+			// TypedArraySetElement: observable ToNumber/ToBigInt (may throw,
+			// may detach the buffer, after which the write is dropped).
+			if err := vmInstance.TypedArraySetElement(ta, float64(idx), value); err != nil {
+				return finishNative(vm.Undefined, err)
+			}
 		}
 	} else if obj.Type() == vm.TypeRegExp || obj.Type() == vm.TypeTypedArray || vm.IsPlainSideTableKind(obj) {
 		// These exotic kinds keep their ordinary own properties in the same

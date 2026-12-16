@@ -52,6 +52,30 @@ func (vm *VM) opGetProp(frame *CallFrame, ip int, objVal *Value, propName string
 		}
 	}
 
+	// 0. TypedArray [[Get]] (10.4.5.4): a canonical numeric index string is
+	// an element read (undefined when not a valid integer index, never the
+	// prototype chain); anything else is OrdinaryGet - own side-table
+	// property (accessor getters run, and may throw), then the instance's
+	// [[Prototype]] chain.
+	if objVal.Type() == TypeTypedArray {
+		if ta := objVal.AsTypedArray(); ta != nil {
+			if idx, ok := CanonicalNumericIndexString(propName); ok {
+				if ta.IsValidIntegerIndex(idx) {
+					*dest = ta.GetElement(int(idx))
+				} else {
+					*dest = Undefined
+				}
+				return true, InterpretOK, *dest
+			}
+			if props := OwnPropertiesTable(*objVal); props != nil {
+				if handled, ok, status, val := vm.getSideTableOwn(frame, ip, frameWasNil, props, keyFromString(propName), *objVal, dest); handled {
+					return ok, status, val
+				}
+			}
+			return vm.finishProtoChainGet(frame, ip, frameWasNil, propName, *objVal, dest)
+		}
+	}
+
 	// 1. Special properties (.length, etc.)
 	if result, handled := vm.handleSpecialProperties(*objVal, propName); handled {
 		*dest = result
@@ -97,6 +121,19 @@ func (vm *VM) opGetProp(frame *CallFrame, ip int, objVal *Value, propName string
 					return true, InterpretOK, *dest
 				}
 				proto = proto.AsPlainObject().GetPrototype()
+			} else if proto.Type() == TypeNativeFunctionWithProps {
+				// A constructor whose [[Prototype]] is another native
+				// constructor (Float64Array -> %TypedArray%) inherits its
+				// static data properties (from, of).
+				pp := proto.AsNativeFunctionWithProps().Properties
+				if _, _, _, _, isAcc := pp.GetOwnAccessor(propName); isAcc {
+					break
+				}
+				if prop, exists := pp.GetOwn(propName); exists {
+					*dest = prop
+					return true, InterpretOK, *dest
+				}
+				proto = pp.GetPrototype()
 			} else {
 				break
 			}
