@@ -1075,6 +1075,11 @@ func (c *Compiler) injectFieldInitializers(node *parser.ClassDeclaration, functi
 		if property.IsStatic {
 			continue
 		}
+		// A `declare` field (including the ones a JS class gets for its
+		// `this.name = value` assignments) is type-only: it defines nothing.
+		if property.IsDeclare {
+			continue
+		}
 
 		// Per ECMAScript: class fields without initializers are initialized to undefined
 		initValue := property.Value
@@ -1347,7 +1352,7 @@ func (c *Compiler) setupStaticMembers(node *parser.ClassDeclaration, constructor
 	// Add static properties
 	// Note: We pass the property index so we can use pre-computed keys from computedFieldKeyVars
 	for i, property := range node.Body.Properties {
-		if property.IsStatic {
+		if property.IsStatic && !property.IsDeclare {
 			err := c.addStaticProperty(property, constructorReg, i)
 			if err != nil {
 				return err

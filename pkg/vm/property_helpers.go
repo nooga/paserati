@@ -108,7 +108,21 @@ func (vm *VM) handleCallableProperty(objVal Value, propName string) (Value, bool
 	}
 
 	// Special handling for "prototype" property (not available on bound functions)
-	if fn != nil && propName == "prototype" {
+	// Only constructors and generators have an intrinsic one; for an arrow,
+	// an async function or a method it is an ordinary property that exists
+	// only once something defines it.
+	if fn != nil && propName == "prototype" && !fn.hasIntrinsicPrototype() {
+		if closure != nil && closure.Properties != nil {
+			if p, ok := closure.Properties.GetOwn("prototype"); ok {
+				return p, true
+			}
+		}
+		if fn.Properties != nil {
+			if p, ok := fn.Properties.GetOwn("prototype"); ok {
+				return p, true
+			}
+		}
+	} else if fn != nil && propName == "prototype" {
 		if closure != nil {
 			// For closures, use GetPrototypeWithVM which checks closure.Properties first
 			result := closure.GetPrototypeWithVM(vm)

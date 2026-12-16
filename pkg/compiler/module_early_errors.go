@@ -27,15 +27,36 @@ func (c *Compiler) isModuleGoal() bool {
 // declaration in Script code: the Script goal symbol has no production for
 // either (ECMA-262 16.1), so they are SyntaxErrors there.
 func (c *Compiler) checkScriptGoalEarlyErrors(program *parser.Program) []errors.PaseratiError {
+	// A type-only import or export is erased before the code runs, so it is
+	// not part of the Script's runtime syntax. That is also what a JSDoc
+	// `@import` tag in a CommonJS file becomes (#736): a comment cannot
+	// change the goal symbol.
 	for _, stmt := range program.Statements {
-		switch stmt.(type) {
+		switch s := stmt.(type) {
 		case *parser.ImportDeclaration:
+			if s.IsTypeOnly {
+				continue
+			}
 			return []errors.PaseratiError{NewCompileError(stmt, "SyntaxError: Cannot use import statement outside a module")}
 		case parser.ExportDeclaration:
+			if isTypeOnlyExport(s) {
+				continue
+			}
 			return []errors.PaseratiError{NewCompileError(stmt, "SyntaxError: Cannot use export statement outside a module")}
 		}
 	}
 	return nil
+}
+
+// isTypeOnlyExport reports whether an export declaration is `export type`.
+func isTypeOnlyExport(s parser.ExportDeclaration) bool {
+	switch e := s.(type) {
+	case *parser.ExportNamedDeclaration:
+		return e.IsTypeOnly
+	case *parser.ExportAllDeclaration:
+		return e.IsTypeOnly
+	}
+	return false
 }
 
 // checkModuleEarlyErrors reports the first module early error in program.
