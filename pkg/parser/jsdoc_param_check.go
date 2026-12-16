@@ -311,3 +311,63 @@ func (p *Parser) checkJSDocFunctionTypes() {
 		}
 	}
 }
+
+// checkJSDocAugments is tsc's checkJSDocAugmentsTag: an @augments/@extends
+// tag must document a class (TS8022), and name the class its extends clause
+// names (TS8023).
+func (p *Parser) checkJSDocAugments(stmt Statement, rng [2]int) {
+	raw := p.l.Input()[rng[0]:rng[1]]
+	if !strings.Contains(raw, "@augments") && !strings.Contains(raw, "@extends") {
+		return
+	}
+	for _, t := range p.docTags(rng) {
+		if t.name != "augments" && t.name != "extends" {
+			continue
+		}
+		var super Expression
+		isClass := false
+		var hostTok *lexer.Token
+		switch n := stmt.(type) {
+		case *ClassDeclaration:
+			isClass, super = n != nil, n.SuperClass
+		case *ExportNamedDeclaration:
+			if c, ok := n.Declaration.(*ClassDeclaration); ok && c != nil {
+				isClass, super = true, c.SuperClass
+			}
+		case *ExpressionStatement:
+			if fl, ok := n.Expression.(*FunctionLiteral); ok && fl != nil && fl.Name != nil {
+				hostTok = fl.Name.Token
+			}
+			if c, ok := n.Expression.(*ClassExpression); ok && c != nil {
+				isClass, super = true, c.SuperClass
+			}
+		}
+		if !isClass {
+			if hostTok != nil {
+				p.addJSDocDiag(hostTok.StartPos, len(hostTok.Literal), "TS8022", fmt.Sprintf("JSDoc '@%s' is not attached to a class.", t.name))
+			}
+			return
+		}
+		ext, ok := super.(*Identifier)
+		if !ok || ext == nil {
+			return
+		}
+		name, off := "", 0
+		if t.typOff >= 0 {
+			name = strings.TrimSpace(t.typ)
+			off = t.typOff + len(p.l.Input()[t.typOff:t.typOff+len(t.typ)]) - len(strings.TrimLeft(p.l.Input()[t.typOff:t.typOff+len(t.typ)], " "))
+		} else {
+			name, off = jsdocWord.FindString(t.rest), t.restOff
+		}
+		if g := strings.IndexByte(name, '<'); g >= 0 {
+			name = name[:g]
+		}
+		if name == "" || !jsdocWord.MatchString(name) || len(jsdocWord.FindString(name)) != len(name) {
+			return
+		}
+		if name != ext.Value {
+			p.addJSDocDiag(off, len(name), "TS8023", fmt.Sprintf("JSDoc '@%s %s' does not match the 'extends %s' clause.", t.name, name, ext.Value))
+		}
+		return
+	}
+}

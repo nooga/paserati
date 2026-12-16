@@ -684,7 +684,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 		}
 		c.visitWithContext(exprBody, &ContextualType{ExpectedType: contextType})
 	} else {
-		c.visit(ctx.Body)
+		c.visitFunctionBody(ctx.Body)
 	}
 	if block, ok := ctx.Body.(*parser.BlockStatement); ok && !c.uncheckedReturns {
 		c.checkMissingReturn(ctx.ReturnTypeAnnotation, expectedReturnType, block, ctx.IsAsync, ctx.IsGenerator)

@@ -1,6 +1,8 @@
 package checker
 
 import (
+	"strings"
+
 	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
 )
@@ -11,6 +13,13 @@ import (
 // inside the function and its prototype methods is the instance.
 type jsCtor struct {
 	inst *types.ObjectType
+	// assigned collects the widened types of the constructor body's own
+	// `this.x = v` assignments; declared holds `@type`-tagged ones. Once the
+	// body is checked they type the instance's properties (tsc's
+	// getWidenedTypeForAssignmentDeclaration).
+	assigned map[string][]types.Type
+	declared map[string]types.Type
+	order    []string
 }
 
 // collectJSConstructors finds the constructor functions of a JavaScript
@@ -20,6 +29,7 @@ func (c *Checker) collectJSConstructors(program *parser.Program) {
 	c.jsCtors = nil
 	c.jsFuncThis = nil
 	c.jsLiteralThis = nil
+	c.jsCtorBodies = nil
 	fns := map[string]*parser.FunctionLiteral{}
 	props := map[string][]string{}
 	protoFns := map[string][]*parser.FunctionLiteral{}
@@ -61,6 +71,9 @@ func (c *Checker) collectJSConstructors(program *parser.Program) {
 										add(o.Value, k.Value)
 										if fl, ok := pr.Value.(*parser.FunctionLiteral); ok {
 											protoFns[o.Value] = append(protoFns[o.Value], fl)
+										}
+										if md, ok := pr.Value.(*parser.MethodDefinition); ok && md.Value != nil {
+											protoFns[o.Value] = append(protoFns[o.Value], md.Value)
 										}
 									}
 								}
@@ -114,8 +127,17 @@ func (c *Checker) collectJSConstructors(program *parser.Program) {
 			c.jsCtors = map[string]*jsCtor{}
 			c.jsFuncThis = map[*parser.FunctionLiteral]types.Type{}
 		}
-		c.jsCtors[name] = &jsCtor{inst: inst}
+		ctor := &jsCtor{inst: inst}
+		c.jsCtors[name] = ctor
 		c.jsFuncThis[fn] = inst
+		if fn.Body != nil && len(fn.TypeParameters) == 0 {
+			// FIXME: a generic constructor function's instances are not
+			// instantiated, so its property types are left any.
+			if c.jsCtorBodies == nil {
+				c.jsCtorBodies = map[*parser.BlockStatement]*jsCtor{}
+			}
+			c.jsCtorBodies[fn.Body] = ctor
+		}
 		for _, fl := range protoFns[name] {
 			c.jsFuncThis[fl] = inst
 		}
@@ -173,5 +195,100 @@ func (c *Checker) reportJSDocDiagnostics(program *parser.Program) {
 			continue
 		}
 		c.addErrorWithCode(&parser.Identifier{Token: d.Token, Value: ""}, d.Code, d.Msg)
+	}
+}
+
+// visitFunctionBody checks a function body; the body of a JS constructor
+// function types its instance's properties from the `this.x = v`
+// assignments it makes.
+func (c *Checker) visitFunctionBody(body parser.Node) {
+	block, _ := body.(*parser.BlockStatement)
+	ctor := c.jsCtorBodies[block]
+	if ctor == nil {
+		c.visit(body)
+		return
+	}
+	outer := c.jsCtorActive
+	c.jsCtorActive = ctor
+	c.visit(body)
+	c.jsCtorActive = outer
+	c.finishJSCtor(ctor)
+}
+
+// jsCtorThisAssignment handles `this.x = v` in the body of the constructor
+// function being checked: it declares x rather than writing to it. It
+// reports whether the assignment was handled.
+func (c *Checker) jsCtorThisAssignment(node *parser.AssignmentExpression) bool {
+	ctor := c.jsCtorActive
+	if ctor == nil || node.Operator != "=" || c.currentThisType != types.Type(ctor.inst) {
+		return false
+	}
+	m, ok := node.Left.(*parser.MemberExpression)
+	if !ok {
+		return false
+	}
+	if _, ok := m.Object.(*parser.ThisExpression); !ok {
+		return false
+	}
+	prop, ok := m.Property.(*parser.Identifier)
+	if !ok || strings.HasPrefix(prop.Value, "#") {
+		return false
+	}
+	name := prop.Value
+	if ctor.assigned == nil {
+		ctor.assigned = map[string][]types.Type{}
+		ctor.declared = map[string]types.Type{}
+	}
+	if _, seen := ctor.assigned[name]; !seen {
+		if _, decl := ctor.declared[name]; !decl {
+			ctor.order = append(ctor.order, name)
+		}
+	}
+	declared := ctor.declared[name]
+	if node.JSDocType != nil && declared == nil {
+		declared = c.resolveTypeAnnotation(node.JSDocType)
+		if declared != nil {
+			ctor.declared[name] = declared
+		}
+	}
+	c.visit(node.Left)
+	if declared != nil {
+		c.visitWithContext(node.Value, &ContextualType{ExpectedType: declared})
+	} else {
+		c.visit(node.Value)
+	}
+	rhs := node.Value.GetComputedType()
+	if rhs == nil {
+		rhs = types.Any
+	}
+	if declared != nil {
+		if !c.rel.IsAssignable(rhs, declared) {
+			c.reportNotAssignable(node.Left, node.Value, rhs, declared, headAssign)
+		}
+	} else {
+		ctor.assigned[name] = append(ctor.assigned[name], c.rel.DeeplyWidenType(rhs))
+	}
+	node.SetComputedType(rhs)
+	return true
+}
+
+// finishJSCtor types the instance properties the constructor body declared.
+func (c *Checker) finishJSCtor(ctor *jsCtor) {
+	for _, name := range ctor.order {
+		if t := ctor.declared[name]; t != nil {
+			ctor.inst.WithProperty(name, t)
+			continue
+		}
+		var parts []types.Type
+		for _, t := range ctor.assigned[name] {
+			if t == types.Undefined || t == types.Null {
+				continue
+			}
+			parts = append(parts, t)
+		}
+		if len(parts) == 0 {
+			continue // only undefined/null: any, as tsc's JS widening
+		}
+		ctor.inst.WithProperty(name, types.NewUnionType(parts...))
 	}
 }
