@@ -1909,175 +1909,32 @@ func objectKeysWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 	keys := vm.NewArray()
 	keysArray := keys.AsArray()
 
-	// Handle Proxy objects per ECMAScript spec
+	// Proxy: EnumerableOwnProperties(O, key) - O.[[OwnPropertyKeys]](),
+	// then O.[[GetOwnProperty]](key) for each string key, both through the
+	// proxy's traps and invariant checks.
 	if obj.Type() == vm.TypeProxy {
-		proxy := obj.AsProxy()
-		if proxy.Revoked {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot get keys of revoked Proxy")
-		}
-
-		handler := proxy.Handler()
-		target := proxy.Target()
-
-		// === [[OwnPropertyKeys]] proxy internal method ===
-		// Step 1: GetMethod(handler, "ownKeys") - uses [[Get]] which is observable
-		ownKeysTrap, err := vmInstance.GetProperty(handler, "ownKeys")
+		ownKeysList, err := proxyOwnPropertyKeys(vmInstance, obj)
 		if err != nil {
 			return vm.Undefined, err
 		}
-
-		var ownKeysList []vm.Value
-		// GetMethod semantics: undefined/null → no trap; non-callable → TypeError
-		if !ownKeysTrap.IsUndefined() && ownKeysTrap.Type() != vm.TypeNull && !ownKeysTrap.IsCallable() {
-			return vm.Undefined, vmInstance.NewTypeError("'ownKeys' on proxy: trap is not a function")
-		}
-		if !ownKeysTrap.IsUndefined() && ownKeysTrap.Type() != vm.TypeNull && ownKeysTrap.IsCallable() {
-			// Call handler.ownKeys(target)
-			result, cerr := vmInstance.Call(ownKeysTrap, handler, []vm.Value{target})
-			if cerr != nil {
-				return vm.Undefined, cerr
-			}
-			// CreateListFromArrayLike(trapResultArray, « String, Symbol ») - step 8
-			if !result.IsObject() {
-				return vm.Undefined, vmInstance.NewTypeError("CreateListFromArrayLike called on non-object")
-			}
-			if result.Type() == vm.TypeArray {
-				arr := result.AsArray()
-				for i := 0; i < arr.Length(); i++ {
-					elem := arr.Get(i)
-					if elem.Type() != vm.TypeString && !elem.IsSymbol() {
-						return vm.Undefined, vmInstance.NewTypeError("'ownKeys' on proxy: trap result included a non-string, non-symbol key")
-					}
-					ownKeysList = append(ownKeysList, elem)
-				}
-			} else {
-				lenVal, lerr := vmInstance.GetProperty(result, "length")
-				if lerr != nil {
-					return vm.Undefined, lerr
-				}
-				length := int(lenVal.ToFloat())
-				for i := 0; i < length; i++ {
-					val, gerr := vmInstance.GetProperty(result, strconv.Itoa(i))
-					if gerr != nil {
-						return vm.Undefined, gerr
-					}
-					if val.Type() != vm.TypeString && !val.IsSymbol() {
-						return vm.Undefined, vmInstance.NewTypeError("'ownKeys' on proxy: trap result included a non-string, non-symbol key")
-					}
-					ownKeysList = append(ownKeysList, val)
-				}
-			}
-
-			// Step 9: Check for duplicate entries in trapResult
-			seen := make(map[string]bool)
-			for _, k := range ownKeysList {
-				var keyStr string
-				if k.Type() == vm.TypeString {
-					keyStr = "s:" + vm.AsString(k)
-				} else {
-					keyStr = "y:" + k.ToString()
-				}
-				if seen[keyStr] {
-					return vm.Undefined, vmInstance.NewTypeError("'ownKeys' on proxy: trap returned duplicate entries")
-				}
-				seen[keyStr] = true
-			}
-
-			// [[OwnPropertyKeys]] invariant validation (spec steps 11-22)
-			targetKeys := getTargetOwnKeys(vmInstance, target)
-			extensible := isTargetExtensible(target)
-
-			// Build set of trap result string keys for lookup
-			trapResultSet := make(map[string]bool)
-			for _, k := range ownKeysList {
-				if k.Type() == vm.TypeString {
-					trapResultSet[vm.AsString(k)] = true
-				}
-			}
-
-			// Build set of target keys for reverse lookup
-			targetKeySet := make(map[string]bool)
-			var targetNonconfigurableKeys []string
-			var targetConfigurableKeys []string
-			for _, tk := range targetKeys {
-				tkStr := vm.AsString(tk)
-				targetKeySet[tkStr] = true
-				if isTargetKeyNonConfigurable(target, tkStr) {
-					targetNonconfigurableKeys = append(targetNonconfigurableKeys, tkStr)
-				} else {
-					targetConfigurableKeys = append(targetConfigurableKeys, tkStr)
-				}
-			}
-
-			// Step 19: All non-configurable target keys must be in trapResult
-			for _, key := range targetNonconfigurableKeys {
-				if !trapResultSet[key] {
-					return vm.Undefined, vmInstance.NewTypeError("'ownKeys' on proxy: trap result did not include '" + key + "'")
-				}
-			}
-
-			// Steps 20-22: If target is not extensible, trapResult can't have extra keys
-			if !extensible {
-				// All target configurable keys must be in trapResult
-				for _, key := range targetConfigurableKeys {
-					if !trapResultSet[key] {
-						return vm.Undefined, vmInstance.NewTypeError("'ownKeys' on proxy: trap result did not include '" + key + "'")
-					}
-				}
-				// No extra keys allowed: all trap result keys must be in target
-				for _, k := range ownKeysList {
-					if k.Type() == vm.TypeString {
-						if !targetKeySet[vm.AsString(k)] {
-							return vm.Undefined, vmInstance.NewTypeError("'ownKeys' on proxy: trap returned extra keys for non-extensible target")
-						}
-					}
-				}
-			}
-		} else {
-			// No ownKeys trap: fall through to target.[[OwnPropertyKeys]]()
-			targetKeys := getTargetOwnKeys(vmInstance, target)
-			ownKeysList = targetKeys
-		}
-
-		// === EnumerableOwnPropertyNames - filter by enumerability ===
-		// Per spec, each key goes through O.[[GetOwnProperty]](key) which is
-		// the proxy [[GetOwnProperty]] internal method - this calls
-		// GetMethod(handler, "getOwnPropertyDescriptor") on EACH key (observable)
 		for _, key := range ownKeysList {
 			if key.Type() != vm.TypeString {
 				continue
 			}
-
-			// Proxy [[GetOwnProperty]]: GetMethod(handler, "getOwnPropertyDescriptor")
-			getOwnPropDescTrap, gerr := vmInstance.GetProperty(handler, "getOwnPropertyDescriptor")
-			if gerr != nil {
-				return vm.Undefined, gerr
+			desc, err := objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{obj, key})
+			if err != nil {
+				return vm.Undefined, err
 			}
-
-			if !getOwnPropDescTrap.IsUndefined() && getOwnPropDescTrap.IsCallable() {
-				descResult, derr := vmInstance.CallArgs2(getOwnPropDescTrap, handler, target, key)
-				if derr != nil {
-					return vm.Undefined, derr
-				}
-				if descResult.IsUndefined() {
-					continue
-				}
-				enumVal, eerr := vmInstance.GetProperty(descResult, "enumerable")
-				if eerr != nil {
-					return vm.Undefined, eerr
-				}
-				if !enumVal.IsTruthy() {
-					continue
-				}
-			} else {
-				// No getOwnPropertyDescriptor trap: check target's own property
-				enumerable := isTargetKeyEnumerable(vmInstance, target, vm.AsString(key))
-				if !enumerable {
-					continue
-				}
+			if desc.IsUndefined() {
+				continue
 			}
-
-			keysArray.Append(key)
+			enumVal, err := vmInstance.GetProperty(desc, "enumerable")
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if enumVal.IsTruthy() {
+				keysArray.Append(key)
+			}
 		}
 		return keys, nil
 	}
@@ -2200,7 +2057,7 @@ func objectKeysWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 
 func objectGetPrototypeOfWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 	if len(args) == 0 {
-		return vm.Undefined, nil
+		return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 	}
 
 	obj := args[0]
@@ -2323,9 +2180,13 @@ func objectGetPrototypeOfWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 		// an own one - vmInstance.ProxyGetTrap (not a bare
 		// proxy.Handler().AsPlainObject().GetOwn("getPrototypeOf")) for
 		// the same reason documented on its pkg/vm definition.
-		if trap, ok := vmInstance.ProxyGetTrap(proxy.Handler(), "getPrototypeOf"); ok && !trap.IsUndefined() && trap.Type() != vm.TypeNull {
+		trap, terr := proxyGetMethod(vmInstance, proxy.Handler(), "getPrototypeOf")
+		if terr != nil {
+			return vm.Undefined, terr
+		}
+		if !trap.IsUndefined() {
 			// Validate trap is callable
-			if !trap.IsFunction() {
+			if !trap.IsCallable() {
 				return vm.Undefined, vmInstance.NewTypeError("'getPrototypeOf' on proxy: trap is not a function")
 			}
 
@@ -2462,6 +2323,11 @@ func objectSetPrototypeOfWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 	obj := args[0]
 	proto := args[1]
 
+	// Step 1: RequireObjectCoercible(O).
+	if obj.Type() == vm.TypeNull || obj.Type() == vm.TypeUndefined {
+		return vm.Undefined, vmInstance.NewTypeError("Object.setPrototypeOf called on null or undefined")
+	}
+
 	// Second argument must be an object or null
 	// In JavaScript, any object-like value can be a prototype (functions, arrays, generators, etc.)
 	// Use IsObject() which checks for PlainObject/DictObject/Array/etc., or callable check for functions
@@ -2486,9 +2352,13 @@ func objectSetPrototypeOfWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 		// vmInstance.ProxyGetTrap (not a bare
 		// proxy.Handler().AsPlainObject().GetOwn("setPrototypeOf")) for
 		// the same reason documented on its pkg/vm definition.
-		if setProtoTrap, ok := vmInstance.ProxyGetTrap(proxy.Handler(), "setPrototypeOf"); ok && !setProtoTrap.IsUndefined() && setProtoTrap.Type() != vm.TypeNull {
+		setProtoTrap, terr := proxyGetMethod(vmInstance, proxy.Handler(), "setPrototypeOf")
+		if terr != nil {
+			return vm.Undefined, terr
+		}
+		if !setProtoTrap.IsUndefined() {
 			// Validate trap is callable
-			if !setProtoTrap.IsFunction() {
+			if !setProtoTrap.IsCallable() {
 				return vm.Undefined, vmInstance.NewTypeError("'setPrototypeOf' on proxy: trap is not a function")
 			}
 
@@ -2518,9 +2388,17 @@ func objectSetPrototypeOfWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 	// omitted the typed-array family entirely, so Object.setPrototypeOf
 	// rejected every Uint8Array/DataView/ArrayBuffer value as non-object
 	// even though typeof/instanceof correctly treated them as objects (#418).
+	// Step 3: a primitive is returned unchanged.
 	objIsObject := obj.IsObject() || obj.IsCallable()
 	if !objIsObject {
-		return vm.Undefined, vmInstance.NewTypeError("Object.setPrototypeOf called on non-object")
+		return obj, nil
+	}
+
+	// %Object.prototype% is an immutable prototype exotic object (10.4.7):
+	// its [[SetPrototypeOf]] only succeeds for its current prototype, null.
+	if obj.Type() == vm.TypeObject && vmInstance.ObjectPrototype.Type() == vm.TypeObject &&
+		obj.AsPlainObject() == vmInstance.ObjectPrototype.AsPlainObject() && proto.Type() != vm.TypeNull {
+		return vm.Undefined, vmInstance.NewTypeError("Cannot set prototype of immutable prototype object Object.prototype")
 	}
 
 	// Module Namespace Exotic Object [[SetPrototypeOf]] behavior (ECMAScript 10.4.6.3)
@@ -3458,15 +3336,11 @@ func proxyOwnPropertyKeys(vmInstance *vm.VM, proxyVal vm.Value) ([]vm.Value, err
 	// reflect_init.go's reflectProxySet/reflectProxyDefineDataProperty,
 	// since proxyGetTrap (pkg/vm) is unexported and unreachable from this
 	// package.
-	var trap vm.Value
-	var hasTrap bool
-	switch handler.Type() {
-	case vm.TypeObject:
-		trap, hasTrap = handler.AsPlainObject().Get("ownKeys")
-	case vm.TypeDictObject:
-		trap, hasTrap = handler.AsDictObject().Get("ownKeys")
+	trap, err := vmInstance.GetProperty(handler, "ownKeys")
+	if err != nil {
+		return nil, err
 	}
-	if !hasTrap || trap.Type() == vm.TypeUndefined || trap.Type() == vm.TypeNull {
+	if trap.Type() == vm.TypeUndefined || trap.Type() == vm.TypeNull {
 		// No trap: delegate to target.[[OwnPropertyKeys]]() - concatenate
 		// the string-key and symbol-key halves, which for a plain
 		// (non-Proxy) target is exactly ECMA-262 10.1.11
@@ -3569,6 +3443,71 @@ func proxyOwnPropertyKeys(vmInstance *vm.VM, proxyVal vm.Value) ([]vm.Value, err
 		trapResult = append(trapResult, el)
 	}
 
+	// Steps 10-23: the invariants against the target.
+	extVal, err := objectIsExtensibleWithVM(vmInstance, []vm.Value{target})
+	if err != nil {
+		return nil, err
+	}
+	extensible := extVal.IsTruthy()
+	targetKeysVal, err := reflectOwnKeysWithVM(vmInstance, target)
+	if err != nil {
+		return nil, err
+	}
+	var nonconfigurable, configurable []vm.Value
+	if targetKeysVal.Type() == vm.TypeArray {
+		tk := targetKeysVal.AsArray()
+		for i := 0; i < tk.Length(); i++ {
+			key := tk.Get(i)
+			desc, err := objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{target, key})
+			if err != nil {
+				return nil, err
+			}
+			isNonConfigurable := false
+			if !desc.IsUndefined() {
+				c, err := vmInstance.GetProperty(desc, "configurable")
+				if err != nil {
+					return nil, err
+				}
+				isNonConfigurable = !c.IsTruthy()
+			}
+			if isNonConfigurable {
+				nonconfigurable = append(nonconfigurable, key)
+			} else {
+				configurable = append(configurable, key)
+			}
+		}
+	}
+	if extensible && len(nonconfigurable) == 0 {
+		return trapResult, nil
+	}
+	keyOf := func(v vm.Value) ownKeyDedupKey {
+		if v.Type() == vm.TypeSymbol {
+			return ownKeyDedupKey{sym: v.AsSymbolObject()}
+		}
+		return ownKeyDedupKey{str: v.ToString()}
+	}
+	unchecked := make(map[ownKeyDedupKey]bool, len(trapResult))
+	for _, el := range trapResult {
+		unchecked[keyOf(el)] = true
+	}
+	for _, key := range nonconfigurable {
+		if !unchecked[keyOf(key)] {
+			return nil, vmInstance.NewTypeError("'ownKeys' on proxy: trap result did not include '" + key.ToString() + "'")
+		}
+		delete(unchecked, keyOf(key))
+	}
+	if extensible {
+		return trapResult, nil
+	}
+	for _, key := range configurable {
+		if !unchecked[keyOf(key)] {
+			return nil, vmInstance.NewTypeError("'ownKeys' on proxy: trap result did not include '" + key.ToString() + "'")
+		}
+		delete(unchecked, keyOf(key))
+	}
+	if len(unchecked) > 0 {
+		return nil, vmInstance.NewTypeError("'ownKeys' on proxy: trap returned extra keys but proxy target is non-extensible")
+	}
 	return trapResult, nil
 }
 
@@ -4346,10 +4285,36 @@ func definePropertyRejected(vmInstance *vm.VM, propName string, propSym vm.Value
 	if keyIsSymbol {
 		key = propSym.ToString()
 	}
-	return vmInstance.NewTypeError("Cannot redefine property: " + key)
+	return rejectDefine(vmInstance.NewTypeError("Cannot redefine property: " + key))
 }
 
+// definePropertyRejection marks the TypeError DefinePropertyOrThrow raises
+// because [[DefineOwnProperty]] returned false, as opposed to an abrupt
+// completion along the way (a throwing getter in the descriptor, ToNumber
+// on a length value, a proxy invariant violation). Reflect.defineProperty
+// turns only the former into a false return.
+type definePropertyRejection struct{ err error }
+
+func (r definePropertyRejection) Error() string { return r.err.Error() }
+
+func rejectDefine(err error) error {
+	if err == nil {
+		return nil
+	}
+	return definePropertyRejection{err}
+}
+
+// objectDefinePropertyWithVM is Object.defineProperty: objectDefinePropertyImpl
+// with a rejection thrown as its TypeError.
 func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
+	v, err := objectDefinePropertyImpl(vmInstance, args)
+	if r, ok := err.(definePropertyRejection); ok {
+		return v, r.err
+	}
+	return v, err
+}
+
+func objectDefinePropertyImpl(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 	if len(args) < 3 {
 		return vm.Undefined, vmInstance.NewTypeError("Object.defineProperty requires 3 arguments")
 	}
@@ -4383,7 +4348,7 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 	if obj.Type() == vm.TypeProxy {
 		proxy := obj.AsProxy()
 		if proxy.Revoked {
-			return vm.Undefined, vmInstance.NewTypeError("Cannot define property on revoked Proxy")
+			return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot define property on revoked Proxy"))
 		}
 
 		// Check for defineProperty trap. GetMethod(handler, "defineProperty")
@@ -4391,9 +4356,13 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 		// vmInstance.ProxyGetTrap (not a bare
 		// proxy.Handler().AsPlainObject().GetOwn("defineProperty")) for
 		// the same reason documented on its pkg/vm definition.
-		if defineTrap, ok := vmInstance.ProxyGetTrap(proxy.Handler(), "defineProperty"); ok && !defineTrap.IsUndefined() && defineTrap.Type() != vm.TypeNull {
+		defineTrap, terr := proxyGetMethod(vmInstance, proxy.Handler(), "defineProperty")
+		if terr != nil {
+			return vm.Undefined, terr
+		}
+		if !defineTrap.IsUndefined() {
 			// Validate trap is callable
-			if !defineTrap.IsFunction() {
+			if !defineTrap.IsCallable() {
 				return vm.Undefined, vmInstance.NewTypeError("'defineProperty' on proxy: trap is not a function")
 			}
 
@@ -4414,7 +4383,7 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 
 			// Result should be truthy to indicate success
 			if result.IsFalsey() {
-				return vm.Undefined, vmInstance.NewTypeError("'defineProperty' on proxy: trap returned falsish")
+				return vm.Undefined, rejectDefine(vmInstance.NewTypeError("'defineProperty' on proxy: trap returned falsish"))
 			}
 
 			// ECMAScript 10.5.6 steps 14-20: Validate invariants
@@ -4506,7 +4475,7 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 		}
 
 		// No trap, delegate to target
-		return objectDefinePropertyWithVM(vmInstance, []vm.Value{proxy.Target(), args[1], descriptor})
+		return objectDefinePropertyImpl(vmInstance, []vm.Value{proxy.Target(), args[1], descriptor})
 	}
 
 	// First argument must be an object (including functions, which are objects in JS)
@@ -4540,7 +4509,7 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 
 			// If property doesn't exist, fail
 			if currentDesc.Type() == vm.TypeUndefined {
-				return vm.Undefined, vmInstance.NewTypeError("Cannot define property " + propName + " on a module namespace object")
+				return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot define property " + propName + " on a module namespace object"))
 			}
 
 			// Property exists - check if descriptor requests any changes
@@ -4552,13 +4521,13 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 					if keyIsSymbol {
 						if currentVal, ok := plainObj.GetOwnByKey(vm.NewSymbolKey(propSym)); ok {
 							if !val.StrictlyEquals(currentVal) {
-								return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property " + propName + " on a module namespace object")
+								return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot redefine property " + propName + " on a module namespace object"))
 							}
 						}
 					} else {
 						if currentVal, ok := plainObj.GetOwn(propName); ok {
 							if !val.StrictlyEquals(currentVal) {
-								return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property " + propName + " on a module namespace object")
+								return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot redefine property " + propName + " on a module namespace object"))
 							}
 						}
 					}
@@ -4566,7 +4535,7 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 				// Check for configurable change (namespace props are always non-configurable)
 				if conf, hasConf := descObj.GetOwn("configurable"); hasConf {
 					if conf.IsTruthy() {
-						return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property " + propName + " on a module namespace object")
+						return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot redefine property " + propName + " on a module namespace object"))
 					}
 				}
 			}
@@ -4821,7 +4790,7 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 			if keyIsSymbol {
 				keyStr = propSym.ToString()
 			}
-			return vm.Undefined, vmInstance.NewTypeError("Cannot define property " + keyStr + ", object is not extensible")
+			return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot define property " + keyStr + ", object is not extensible"))
 		}
 	}
 
@@ -4863,7 +4832,7 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 		// indices used to, so defining a named property did nothing.
 		argsObj := obj.AsArguments()
 		if err := vmInstance.ArgumentsDefineOwnProperty(argsObj, propName, hasValue, value, writablePtr, enumerablePtr, configurablePtr, hasGetter, getter, hasSetter, setter); err != nil {
-			return vm.Undefined, err
+			return vm.Undefined, rejectDefine(err)
 		}
 		return obj, nil
 	}
@@ -4907,7 +4876,7 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 		arr := obj.AsArray()
 		if arr != nil {
 			if err := vmInstance.ArrayDefineOwnProperty(arr, propName, hasValue, value, writablePtr, enumerablePtr, configurablePtr, hasGetter, getter, hasSetter, setter); err != nil {
-				return vm.Undefined, err
+				return vm.Undefined, rejectDefine(err)
 			}
 			return obj, nil
 		}
@@ -4927,7 +4896,7 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 		arr := obj.AsArray()
 		if arr != nil && propSym.AsSymbolObject() != nil {
 			if err := vmInstance.ArrayDefineOwnSymbolProperty(arr, propSym.AsSymbolObject(), hasValue, value, writablePtr, enumerablePtr, configurablePtr, hasGetter, getter, hasSetter, setter); err != nil {
-				return vm.Undefined, err
+				return vm.Undefined, rejectDefine(err)
 			}
 			return obj, nil
 		}
@@ -4993,7 +4962,7 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 					if keyIsSymbol {
 						keyStr = propSym.ToString()
 					}
-					return vm.Undefined, vmInstance.NewTypeError("Cannot define property " + keyStr + ", object is not extensible")
+					return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot define property " + keyStr + ", object is not extensible"))
 				}
 				// New property: default missing attributes to false
 				if !(hasGetter || hasSetter) {
@@ -5015,22 +4984,22 @@ func objectDefinePropertyWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, e
 			if exists && !c0 {
 				// Non-configurable property validation - throw TypeError per DefinePropertyOrThrow
 				if configurablePtr != nil && *configurablePtr != c0 {
-					return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property: " + propName)
+					return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot redefine property: " + propName))
 				}
 				if enumerablePtr != nil && *enumerablePtr != e0 {
-					return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property: " + propName)
+					return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot redefine property: " + propName))
 				}
 				// If data non-writable cannot make writable true
 				if !isAccessor0 && !w0 && writablePtr != nil && *writablePtr {
-					return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property: " + propName)
+					return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot redefine property: " + propName))
 				}
 				// Disallow converting kind when not configurable (step 7c)
 				// A generic descriptor (no value/writable/get/set) does NOT trigger kind conversion
 				if isAccessor0 && (hasValue || hasWritable) {
-					return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property: " + propName)
+					return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot redefine property: " + propName))
 				}
 				if !isAccessor0 && (hasGetter || hasSetter) {
-					return vm.Undefined, vmInstance.NewTypeError("Cannot redefine property: " + propName)
+					return vm.Undefined, rejectDefine(vmInstance.NewTypeError("Cannot redefine property: " + propName))
 				}
 			}
 			// A generic descriptor (no value/writable/get/set - e.g. just
@@ -5334,9 +5303,13 @@ func objectGetOwnPropertyDescriptorWithVM(vmInstance *vm.VM, args []vm.Value) (v
 		// not just an own one - vmInstance.ProxyGetTrap (not a bare
 		// proxy.Handler().AsPlainObject().GetOwn("getOwnPropertyDescriptor"))
 		// for the same reason documented on its pkg/vm definition.
-		if getTrap, ok := vmInstance.ProxyGetTrap(proxy.Handler(), "getOwnPropertyDescriptor"); ok && !getTrap.IsUndefined() && getTrap.Type() != vm.TypeNull {
+		getTrap, terr := proxyGetMethod(vmInstance, proxy.Handler(), "getOwnPropertyDescriptor")
+		if terr != nil {
+			return vm.Undefined, terr
+		}
+		if !getTrap.IsUndefined() {
 			// Validate trap is callable
-			if !getTrap.IsFunction() {
+			if !getTrap.IsCallable() {
 				return vm.Undefined, vmInstance.NewTypeError("'getOwnPropertyDescriptor' on proxy: trap is not a function")
 			}
 
@@ -6442,9 +6415,13 @@ func objectIsExtensibleWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, err
 		// vmInstance.ProxyGetTrap (not a bare
 		// proxy.Handler().AsPlainObject().GetOwn("isExtensible")) for the
 		// same reason documented on its pkg/vm definition.
-		if extTrap, ok := vmInstance.ProxyGetTrap(proxy.Handler(), "isExtensible"); ok && !extTrap.IsUndefined() && extTrap.Type() != vm.TypeNull {
+		extTrap, terr := proxyGetMethod(vmInstance, proxy.Handler(), "isExtensible")
+		if terr != nil {
+			return vm.Undefined, terr
+		}
+		if !extTrap.IsUndefined() {
 			// Validate trap is callable
-			if !extTrap.IsFunction() {
+			if !extTrap.IsCallable() {
 				return vm.Undefined, vmInstance.NewTypeError("'isExtensible' on proxy: trap is not a function")
 			}
 
@@ -6539,9 +6516,13 @@ func objectPreventExtensionsWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value
 		// just an own one - vmInstance.ProxyGetTrap (not a bare
 		// proxy.Handler().AsPlainObject().GetOwn("preventExtensions")) for
 		// the same reason documented on its pkg/vm definition.
-		if prevTrap, ok := vmInstance.ProxyGetTrap(proxy.Handler(), "preventExtensions"); ok && !prevTrap.IsUndefined() && prevTrap.Type() != vm.TypeNull {
+		prevTrap, terr := proxyGetMethod(vmInstance, proxy.Handler(), "preventExtensions")
+		if terr != nil {
+			return vm.Undefined, terr
+		}
+		if !prevTrap.IsUndefined() {
 			// Validate trap is callable
-			if !prevTrap.IsFunction() {
+			if !prevTrap.IsCallable() {
 				return vm.Undefined, vmInstance.NewTypeError("'preventExtensions' on proxy: trap is not a function")
 			}
 
@@ -6615,6 +6596,9 @@ func objectFreezeWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 	}
 
 	obj := args[0]
+	if obj.Type() == vm.TypeProxy {
+		return proxySetIntegrityLevel(vmInstance, obj, true)
+	}
 	if obj.Type() == vm.TypeArguments {
 		// SetIntegrityLevel frozen (paserati#535).
 		if err := vmInstance.ArgumentsSetIntegrity(obj.AsArguments(), true); err != nil {
@@ -6671,6 +6655,9 @@ func objectSealWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 	}
 
 	obj := args[0]
+	if obj.Type() == vm.TypeProxy {
+		return proxySetIntegrityLevel(vmInstance, obj, false)
+	}
 	if obj.Type() == vm.TypeArguments {
 		// SetIntegrityLevel sealed (paserati#535).
 		if err := vmInstance.ArgumentsSetIntegrity(obj.AsArguments(), false); err != nil {
@@ -6714,6 +6701,9 @@ func objectIsFrozenWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) 
 	}
 
 	obj := args[0]
+	if obj.Type() == vm.TypeProxy {
+		return proxyTestIntegrityLevel(vmInstance, obj, true)
+	}
 	if obj.Type() == vm.TypeArguments {
 		return vm.BooleanValue(obj.AsArguments().ArgumentsTestIntegrity(true)), nil
 	}
@@ -6760,6 +6750,9 @@ func objectIsSealedWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) 
 	}
 
 	obj := args[0]
+	if obj.Type() == vm.TypeProxy {
+		return proxyTestIntegrityLevel(vmInstance, obj, false)
+	}
 	if obj.Type() == vm.TypeArguments {
 		return vm.BooleanValue(obj.AsArguments().ArgumentsTestIntegrity(false)), nil
 	}
@@ -6908,4 +6901,102 @@ func objectAssignFromGenericSource(vmInstance *vm.VM, target, source vm.Value) e
 		}
 	}
 	return nil
+}
+
+// proxySetIntegrityLevel is SetIntegrityLevel (ECMA-262 7.3.15) for a Proxy:
+// every step goes through the proxy's internal methods, so each trap runs
+// (and a false preventExtensions or defineProperty throws).
+func proxySetIntegrityLevel(vmInstance *vm.VM, obj vm.Value, frozen bool) (vm.Value, error) {
+	if _, err := objectPreventExtensionsWithVM(vmInstance, []vm.Value{obj}); err != nil {
+		return vm.Undefined, err
+	}
+	keys, err := proxyOwnPropertyKeys(vmInstance, obj)
+	if err != nil {
+		return vm.Undefined, err
+	}
+	for _, key := range keys {
+		desc := vm.NewObject(vmInstance.ObjectPrototype)
+		descObj := desc.AsPlainObject()
+		if frozen {
+			cur, err := objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{obj, key})
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if cur.IsUndefined() {
+				continue
+			}
+			isAccessor := false
+			if cur.Type() == vm.TypeObject {
+				_, hasGet := cur.AsPlainObject().GetOwn("get")
+				_, hasSet := cur.AsPlainObject().GetOwn("set")
+				isAccessor = hasGet || hasSet
+			}
+			descObj.SetOwn("configurable", vm.BooleanValue(false))
+			if !isAccessor {
+				descObj.SetOwn("writable", vm.BooleanValue(false))
+			}
+		} else {
+			descObj.SetOwn("configurable", vm.BooleanValue(false))
+		}
+		if _, err := objectDefinePropertyWithVM(vmInstance, []vm.Value{obj, key, desc}); err != nil {
+			return vm.Undefined, err
+		}
+	}
+	return obj, nil
+}
+
+// proxyGetMethod is GetMethod(handler, name) (ECMA-262 7.3.11) for a proxy
+// trap: an observable [[Get]] (so an accessor or a Proxy handler runs and
+// can throw), undefined/null meaning "no trap", and a non-callable trap a
+// TypeError.
+func proxyGetMethod(vmInstance *vm.VM, handler vm.Value, name string) (vm.Value, error) {
+	trap, err := vmInstance.GetProperty(handler, name)
+	if err != nil {
+		return vm.Undefined, err
+	}
+	if trap.Type() == vm.TypeUndefined || trap.Type() == vm.TypeNull {
+		return vm.Undefined, nil
+	}
+	if !trap.IsCallable() {
+		return vm.Undefined, vmInstance.NewTypeError("'" + name + "' on proxy: trap is not a function")
+	}
+	return trap, nil
+}
+
+// proxyTestIntegrityLevel is TestIntegrityLevel (ECMA-262 7.3.16) for a
+// Proxy, every step through the proxy's internal methods.
+func proxyTestIntegrityLevel(vmInstance *vm.VM, obj vm.Value, frozen bool) (vm.Value, error) {
+	ext, err := objectIsExtensibleWithVM(vmInstance, []vm.Value{obj})
+	if err != nil {
+		return vm.Undefined, err
+	}
+	if ext.IsTruthy() {
+		return vm.BooleanValue(false), nil
+	}
+	keys, err := proxyOwnPropertyKeys(vmInstance, obj)
+	if err != nil {
+		return vm.Undefined, err
+	}
+	for _, key := range keys {
+		desc, err := objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{obj, key})
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if desc.IsUndefined() {
+			continue
+		}
+		c, err := vmInstance.GetProperty(desc, "configurable")
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if c.IsTruthy() {
+			return vm.BooleanValue(false), nil
+		}
+		if frozen && desc.Type() == vm.TypeObject {
+			if w, ok := desc.AsPlainObject().GetOwn("writable"); ok && w.IsTruthy() {
+				return vm.BooleanValue(false), nil
+			}
+		}
+	}
+	return vm.BooleanValue(true), nil
 }

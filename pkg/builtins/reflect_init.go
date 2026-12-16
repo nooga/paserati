@@ -1093,6 +1093,9 @@ func (r *ReflectInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 	// Reflect.setPrototypeOf(target, prototype)
 	reflectObj.SetOwnNonEnumerable("setPrototypeOf", vm.NewNativeFunction(2, false, "setPrototypeOf", func(args []vm.Value) (vm.Value, error) {
+		if err := requireObject("setPrototypeOf", args); err != nil {
+			return vm.BooleanValue(false), err
+		}
 		result, err := objectSetPrototypeOfWithVM(vmInstance, args)
 		if err != nil {
 			// Reflect.setPrototypeOf returns false (instead of throwing) for:
@@ -1126,27 +1129,14 @@ func (r *ReflectInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.BooleanValue(false), err
 		}
 
-		result, err := objectDefinePropertyWithVM(vmInstance, args)
+		result, err := objectDefinePropertyImpl(vmInstance, args)
 		if err != nil {
-			// Per spec: Proxy invariant violations must throw through Reflect.defineProperty.
-			// "trap returned falsish" is NOT an invariant violation — it means the trap said no.
-			// Only invariant violations (trap returned true but invariants violated) propagate.
-			if args[0].Type() == vm.TypeProxy {
-				// Extract the error message from the exception value
-				isTrapFalsish := false
-				if ee, ok := err.(vm.ExceptionError); ok {
-					excVal := ee.GetExceptionValue()
-					if msgVal, _ := vmInstance.GetProperty(excVal, "message"); msgVal.Type() == vm.TypeString {
-						if strings.Contains(msgVal.ToString(), "trap returned falsish") {
-							isTrapFalsish = true
-						}
-					}
-				}
-				if !isTrapFalsish {
-					return vm.Undefined, err
-				}
+			// Only [[DefineOwnProperty]] returning false becomes false;
+			// every abrupt completion propagates.
+			if _, rejected := err.(definePropertyRejection); rejected {
+				return vm.BooleanValue(false), nil
 			}
-			return vm.BooleanValue(false), nil
+			return vm.Undefined, err
 		}
 		// defineProperty returns the object on success
 		return vm.BooleanValue(result.Type() != vm.TypeUndefined), nil
