@@ -1188,8 +1188,12 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 	// Third pass: visit function properties with 'this' context set to the complete preliminary type
 	outerThisType := c.currentThisType      // Save outer this context
 	outerInObjectMethod := c.inObjectMethod // Save outer object method context
-	c.currentThisType = preliminaryObjType  // Set this context to the object being constructed
-	c.inObjectMethod = true                 // Mark that we're in an object method (for super support)
+	var litThis types.Type = preliminaryObjType
+	if t := c.jsLiteralThis[node]; t != nil {
+		litThis = t
+	}
+	c.currentThisType = litThis // Set this context to the object being constructed
+	c.inObjectMethod = true     // Mark that we're in an object method (for super support)
 	if checkerDebug {
 		debugPrintf("// [Checker ObjectLit] Set this context to: %s\n", preliminaryObjType.String())
 	}
@@ -1277,7 +1281,7 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 			debugPrintf("// [Checker ObjectLit] Visiting arrow function property '%s' with outer this context\n", keyName)
 			c.currentThisType = outerThisType
 			c.visit(prop.Value)
-			c.currentThisType = preliminaryObjType
+			c.currentThisType = litThis
 			valueType := prop.Value.GetComputedType()
 			if valueType == nil {
 				valueType = types.Any

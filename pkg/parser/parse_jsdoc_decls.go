@@ -46,8 +46,9 @@ func blankDocStars(raw string) []byte {
 				continue
 			}
 			if c == '*' {
+				// only the first `*` of a line is decoration (tsc's
+				// skipWhitespaceOrAsterisk): `* * y` keeps the second
 				b[i] = ' '
-				continue
 			}
 			lineStart = false
 		}
@@ -78,6 +79,11 @@ func scanDocTags(src string, start, end int) []jsdocRawTag {
 				for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
 					i++
 				}
+				// the braced type may start on a following line (tsc skips
+				// whitespace and the `*` decoration before it)
+				if k := skipDocSpace(text, i); k < len(text) && text[k] == '{' && jsdocTypedTag[tag.name] {
+					i = k
+				}
 				if i < len(text) && text[i] == '{' {
 					depth, j := 0, i
 					for ; j < len(text); j++ {
@@ -94,6 +100,12 @@ func scanDocTags(src string, start, end int) []jsdocRawTag {
 						tag.typ = strings.TrimSpace(text[i+1 : j])
 						tag.typOff = start + i + 1
 						i = j + 1
+					}
+				}
+				if tag.typOff >= 0 && strings.TrimSpace(text[i:i+max(0, strings.IndexByte(text[i:]+"\n", '\n'))]) == "" {
+					// `@param {T}` with the name on the next line
+					if k := skipDocSpace(text, i); k < len(text) && text[k] != '@' {
+						i = k
 					}
 				}
 				restEnd := strings.IndexByte(text[i:], '\n')
@@ -120,6 +132,21 @@ func scanDocTags(src string, start, end int) []jsdocRawTag {
 }
 
 var jsdocWord = regexp.MustCompile(`^[A-Za-z_$][\w$]*`)
+
+// jsdocTypedTag are the tags whose braced type tsc reads even when it starts
+// on a line after the tag name.
+var jsdocTypedTag = map[string]bool{
+	"param": true, "arg": true, "argument": true, "returns": true, "return": true,
+	"type": true, "this": true, "satisfies": true, "property": true, "prop": true,
+}
+
+// skipDocSpace skips the spaces and line breaks of star-blanked doc text.
+func skipDocSpace(text string, i int) int {
+	for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n') {
+		i++
+	}
+	return i
+}
 
 // docPad returns spaces (newlines kept) covering src[:off], so a snippet that
 // follows it lexes at its original line and column.
@@ -203,6 +230,12 @@ func tpNames(tps []*TypeParameter) map[string]bool {
 
 // jsdocParamName reads `name`, `[name]` or `[name=default]` of a param tag.
 func jsdocParamName(rest string) (name string, optional bool) {
+	if strings.HasPrefix(rest, "`") {
+		// a backquoted name: @param {T} `name`
+		if end := strings.IndexByte(rest[1:], '`'); end > 0 {
+			rest = rest[1:end+1] + rest[end+2:]
+		}
+	}
 	if strings.HasPrefix(rest, "[") {
 		optional = true
 		rest = rest[1:]

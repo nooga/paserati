@@ -65,12 +65,15 @@ func jsdocTypeToTS(s string) (out string, optional, rest bool) {
 func jsdocClosureFns(s string) string {
 	var out strings.Builder
 	for i := 0; i < len(s); {
-		if !strings.HasPrefix(s[i:], "function(") || i > 0 && isIdentByte(s[i-1]) {
+		if !jsdocFunctionAt(s, i) {
 			out.WriteByte(s[i])
 			i++
 			continue
 		}
 		open := i + len("function")
+		for open < len(s) && s[open] == ' ' {
+			open++
+		}
 		end := matchParen(s, open)
 		if end < 0 {
 			out.WriteString(s[i:])
@@ -133,6 +136,18 @@ func jsdocClosureFns(s string) string {
 		i = j
 	}
 	return out.String()
+}
+
+// jsdocFunctionAt reports a Closure `function(` / `function (` type at i.
+func jsdocFunctionAt(s string, i int) bool {
+	if !strings.HasPrefix(s[i:], "function") || i > 0 && (isIdentByte(s[i-1]) || s[i-1] == '.') {
+		return false
+	}
+	j := i + len("function")
+	for j < len(s) && s[j] == ' ' {
+		j++
+	}
+	return j < len(s) && s[j] == '('
 }
 
 // jsdocObjectGenerics rewrites `Object<K, V>` / `Object.<K, V>` into the index
@@ -552,6 +567,29 @@ func (p *Parser) applyJSDocToStatement(stmt Statement, rng [2]int) {
 				p.applyJSDocToFunction(rng, &fl.Parameters, &fl.ReturnTypeAnnotation, &fl.TypeParameters)
 				p.applyJSDocTypeSignature(rng, fl)
 			}
+			// `/** @param {T} n */ C.prototype.m = function (n) {}`: the tags
+			// of an assignment declaration describe the function assigned,
+			// through a chain `a = b = function () {}` too.
+			if ae, ok := n.Expression.(*AssignmentExpression); ok && ae != nil && ae.Operator == "=" {
+				v := ae.Value
+				for {
+					inner, ok := v.(*AssignmentExpression)
+					if !ok || inner == nil || inner.Operator != "=" {
+						break
+					}
+					v = inner.Value
+				}
+				switch fn := v.(type) {
+				case *FunctionLiteral:
+					if fn != nil {
+						p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &fn.TypeParameters)
+					}
+				case *ArrowFunctionLiteral:
+					if fn != nil {
+						p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &fn.TypeParameters)
+					}
+				}
+			}
 		}
 	case *VarStatement:
 		if n != nil && len(n.Declarations) == 1 {
@@ -601,3 +639,37 @@ func (p *Parser) applyJSDocToVarDeclarator(rng [2]int, d *VarDeclarator) {
 
 // IsJavaScriptName reports whether a source name is a JavaScript file.
 func IsJavaScriptName(name string) bool { return isJSFileName(name) }
+
+// applyJSDocToObjectMember types the function an object literal member of a
+// JS file holds (`m(n) {}`, `m: function (n) {}`, `m: (n) => n`) from the
+// @param/@returns tags of the member's doc comment.
+func (p *Parser) applyJSDocToObjectMember(start int, prop *ObjectProperty) {
+	if prop == nil {
+		return
+	}
+	ds, de, ok := p.l.DocRangeBefore(start)
+	if !ok {
+		return
+	}
+	rng := [2]int{ds, de}
+	switch fn := prop.Value.(type) {
+	case *MethodDefinition:
+		if fn != nil && fn.Value != nil {
+			fl := fn.Value
+			p.applyJSDocToFunction(rng, &fl.Parameters, &fl.ReturnTypeAnnotation, &fl.TypeParameters)
+		}
+	case *ShorthandMethod:
+		if fn != nil {
+			var tps []*TypeParameter
+			p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &tps)
+		}
+	case *FunctionLiteral:
+		if fn != nil {
+			p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &fn.TypeParameters)
+		}
+	case *ArrowFunctionLiteral:
+		if fn != nil {
+			p.applyJSDocToFunction(rng, &fn.Parameters, &fn.ReturnTypeAnnotation, &fn.TypeParameters)
+		}
+	}
+}

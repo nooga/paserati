@@ -19,9 +19,11 @@ type jsCtor struct {
 func (c *Checker) collectJSConstructors(program *parser.Program) {
 	c.jsCtors = nil
 	c.jsFuncThis = nil
+	c.jsLiteralThis = nil
 	fns := map[string]*parser.FunctionLiteral{}
 	props := map[string][]string{}
 	protoFns := map[string][]*parser.FunctionLiteral{}
+	protoLits := map[string][]*parser.ObjectLiteral{}
 	has := map[string]bool{}
 	add := func(name, prop string) {
 		key := name + "\x00" + prop
@@ -53,6 +55,7 @@ func (c *Checker) collectJSConstructors(program *parser.Program) {
 					} else if o, ok := m.Object.(*parser.Identifier); ok {
 						if id, ok := m.Property.(*parser.Identifier); ok && id.Value == "prototype" {
 							if lit, ok := as.Value.(*parser.ObjectLiteral); ok {
+								protoLits[o.Value] = append(protoLits[o.Value], lit)
 								for _, pr := range lit.Properties {
 									if k, ok := pr.Key.(*parser.Identifier); ok {
 										add(o.Value, k.Value)
@@ -115,6 +118,13 @@ func (c *Checker) collectJSConstructors(program *parser.Program) {
 		c.jsFuncThis[fn] = inst
 		for _, fl := range protoFns[name] {
 			c.jsFuncThis[fl] = inst
+		}
+		// the methods of `F.prototype = { m() {} }` see an instance as `this`
+		for _, lit := range protoLits[name] {
+			if c.jsLiteralThis == nil {
+				c.jsLiteralThis = map[*parser.ObjectLiteral]types.Type{}
+			}
+			c.jsLiteralThis[lit] = inst
 		}
 	}
 }
