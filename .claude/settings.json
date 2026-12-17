@@ -68,5 +68,19 @@
       "WebFetch(domain:developer.mozilla.org)",
       "WebFetch(domain:raw.githubusercontent.com)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x \"$HOME/.claude/scripts/memwatch.sh\" ] && \"$HOME/.claude/scripts/memwatch.sh\" ensure; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
   }
 }
