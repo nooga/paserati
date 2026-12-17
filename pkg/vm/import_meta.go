@@ -63,3 +63,42 @@ func pathToFileURL(absPath string) string {
 	u := url.URL{Scheme: "file", Path: slashPath}
 	return u.String()
 }
+
+// ImportMetaHook lets an embedder populate a module's import.meta object. It
+// is the engine's HostGetImportMetaProperties/HostFinalizeImportMeta: called
+// once per module, with the module's path as the loader knows it and the
+// freshly created object (which already carries `url`), before any module code
+// can observe it. Node's `dirname`, `filename` and `resolve` go here.
+type ImportMetaHook func(modulePath string, meta *DictObject)
+
+// SetImportMetaHook installs (or, with nil, clears) the import.meta hook. It
+// applies to objects created after the call; existing ones are not revisited.
+func (vm *VM) SetImportMetaHook(hook ImportMetaHook) {
+	vm.importMetaHook = hook
+}
+
+// importMetaFor returns the import.meta object of modulePath, creating it (and
+// running the host hook) on first use so every evaluation of `import.meta` in
+// that module yields the same object.
+func (vm *VM) importMetaFor(modulePath string) Value {
+	if meta, ok := vm.importMetas[modulePath]; ok {
+		return meta
+	}
+	metaValue := NewDictObject(vm.ObjectPrototype)
+	metaObj := metaValue.AsDictObject()
+	if url := ImportMetaURLWithBase(modulePath, vm.importMetaBaseDir); url != "" {
+		metaObj.SetOwn("url", NewString(url))
+	} else {
+		metaObj.SetOwn("url", Undefined)
+	}
+	if vm.importMetas == nil {
+		vm.importMetas = make(map[string]Value)
+	}
+	// Registered before the hook runs so a hook that evaluates module code
+	// touching import.meta sees this object rather than recursing.
+	vm.importMetas[modulePath] = metaValue
+	if vm.importMetaHook != nil {
+		vm.importMetaHook(modulePath, metaObj)
+	}
+	return metaValue
+}
