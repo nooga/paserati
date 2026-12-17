@@ -454,3 +454,54 @@ func plainChainProxyFor(po *PlainObject, key PropertyKey) Value {
 
 // PlainChainProxyFor exports plainChainProxyFor for the builtins.
 func PlainChainProxyFor(po *PlainObject, key PropertyKey) Value { return plainChainProxyFor(po, key) }
+
+// getPrototypeOfObservable is [[GetPrototypeOf]] as the spec defines it for
+// every object kind, including a Proxy: the handler's getPrototypeOf trap (or
+// the target's [[GetPrototypeOf]] when there is none) is run, and its result
+// is validated. Non-proxy values defer to prototypeOf. It can throw, so it is
+// only for the observable operations (instanceof, isPrototypeOf), not the
+// internal walks that must stay side-effect free.
+func (vm *VM) getPrototypeOfObservable(v Value) (Value, error) {
+	for depth := 0; v.typ == TypeProxy && depth < 1000; depth++ {
+		proxy := v.AsProxy()
+		if proxy == nil || proxy.Revoked {
+			return Undefined, vm.NewTypeError("Cannot perform 'getPrototypeOf' on a proxy that has been revoked")
+		}
+		handler := proxy.Handler()
+		trap, ok := proxyGetTrap(handler, "getPrototypeOf")
+		if ok && trap.IsCallable() {
+			result, err := vm.Call(trap, handler, []Value{proxy.Target()})
+			if err != nil {
+				return Undefined, err
+			}
+			if result.typ != TypeNull && !result.IsObject() && !result.IsFunction() {
+				return Undefined, vm.NewTypeError("'getPrototypeOf' on proxy: trap returned neither object nor null")
+			}
+			return result, nil
+		}
+		v = proxy.Target()
+	}
+	return vm.prototypeOf(v), nil
+}
+
+// protoChainContains reports whether proto occurs on the [[Prototype]] chain
+// of start, beginning with start itself (OrdinaryHasInstance steps 6-7 once
+// the first link has been read). Each link is read observably so a Proxy
+// anywhere in the chain has its getPrototypeOf trap consulted.
+func (vm *VM) protoChainContains(proto, start Value) (bool, error) {
+	current := start
+	for i := 0; i < 1000 && current.typ != TypeNull && current.typ != TypeUndefined; i++ {
+		if current.Equals(proto) {
+			return true, nil
+		}
+		next, err := vm.getPrototypeOfObservable(current)
+		if err != nil {
+			return false, err
+		}
+		if next.Equals(current) {
+			break
+		}
+		current = next
+	}
+	return false, nil
+}

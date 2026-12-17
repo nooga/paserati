@@ -2617,6 +2617,11 @@ func (vm *VM) executeUserFunctionWithNewTarget(fn Value, thisValue Value, args [
 	}
 
 	shouldSwitch, err := vm.prepareCall(fn, effectiveThis, args, destReg, callerRegisters, callerIP)
+	// The flag exists only so prepareCall accepts a class constructor. It must
+	// not stay set while the constructor's bytecode runs: the interpreter's
+	// plain-call path never clears it, so every Number()/String()/Boolean()
+	// the body (or anything it calls) made would act like `new` (#765).
+	vm.inConstructorCall = prevInConstructorCall
 	if err != nil {
 		// No vm.regDir.popTo(entryRegMark) needed here (unlike the exception
 		// paths below): prepareCall only ever returns a non-nil err before it

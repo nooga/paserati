@@ -565,9 +565,11 @@ type VM struct {
 	// sharedModuleChunkFallbacks counts module chunks that could not be
 	// instantiated per realm (see InstantiateChunk) and run shared.
 	sharedModuleChunkFallbacks int
-	moduleLoader       ModuleLoader // Reference to module loader for loading modules
-	currentModulePath  string       // Currently executing module path (for module-scoped globals)
-	importMetaBaseDir  string       // FS resolver base dir; relative module paths Abs against this
+	moduleLoader               ModuleLoader     // Reference to module loader for loading modules
+	currentModulePath          string           // Currently executing module path (for module-scoped globals)
+	importMetaBaseDir          string           // FS resolver base dir; relative module paths Abs against this
+	importMetas                map[string]Value // module path -> its one import.meta object (created on first use)
+	importMetaHook             ImportMetaHook   // optional host hook run once per import.meta object
 
 	// Async runtime (Phase 6 - Async/Await)
 	asyncRuntime runtime.AsyncRuntime
@@ -4423,6 +4425,28 @@ startExecution:
 				if ok, _, _ := vm.opGetProp(nil, 0, &constructorVal, "prototype", &constructorPrototype); !ok {
 					constructorPrototype = Undefined
 				}
+			} else if constructorVal.Type() == TypeProxy {
+				// OrdinaryHasInstance step 4: Get(C, "prototype") goes through
+				// the proxy's get trap (or the target when there is none).
+				frame.ip = ip
+				p, perr := vm.GetProperty(constructorVal, "prototype")
+				if perr != nil {
+					if ee, ok := perr.(ExceptionError); ok {
+						vm.throwException(ee.GetExceptionValue())
+					}
+					if vm.frameCount == 0 || vm.unwindingCrossedNative {
+						return InterpretRuntimeError, vm.currentException
+					}
+					frame = &vm.frames[vm.frameCount-1]
+					closure = frame.closure
+					function = closure.Fn
+					code = function.Chunk.Code
+					constants = function.Chunk.Constants
+					registers = frame.registers
+					ip = frame.ip
+					continue
+				}
+				constructorPrototype = p
 			}
 
 			// Walk prototype chain of object
@@ -4465,28 +4489,30 @@ startExecution:
 				// place that knows every object kind's intrinsic prototype; a local
 				// type switch here previously omitted ArrayBuffer/SharedArrayBuffer/
 				// DataView/TypedArray/WeakMap/WeakSet and answered false for them.
-				current := vm.prototypeOf(objVal)
-
-				// Walk the prototype chain. Each step goes through
-				// vm.prototypeOf, the same helper that produced the first
-				// link, rather than a local per-kind switch: the switch this
-				// replaces stepped a NativeFunctionWithProps via
-				// nfp.Properties.GetPrototype() directly, which reports the
-				// default object prototype for a built-in that never had one
-				// installed and so lost the chain - `Uint8Array instanceof
-				// Function` (Uint8Array -> %TypedArray% -> Function.prototype)
-				// answered false. The bound also guards against a prototype
-				// cycle installed via Object.setPrototypeOf.
-				for i := 0; i < 1000 && current.typ != TypeNull && current.typ != TypeUndefined; i++ {
-					if current.Equals(constructorPrototype) {
-						result = true
-						break
+				frame.ip = ip
+				current, perr := vm.getPrototypeOfObservable(objVal)
+				if perr == nil {
+					// Each further link is read the same way, so a Proxy
+					// anywhere on the chain has its getPrototypeOf trap run.
+					// The helper also bounds the walk against prototype
+					// cycles installed via Object.setPrototypeOf.
+					result, perr = vm.protoChainContains(constructorPrototype, current)
+				}
+				if perr != nil {
+					if ee, ok := perr.(ExceptionError); ok {
+						vm.throwException(ee.GetExceptionValue())
 					}
-					next := vm.prototypeOf(current)
-					if next.Equals(current) {
-						break
+					if vm.frameCount == 0 || vm.unwindingCrossedNative {
+						return InterpretRuntimeError, vm.currentException
 					}
-					current = next
+					frame = &vm.frames[vm.frameCount-1]
+					closure = frame.closure
+					function = closure.Fn
+					code = function.Chunk.Code
+					constants = function.Chunk.Constants
+					registers = frame.registers
+					ip = frame.ip
+					continue
 				}
 			}
 
@@ -4630,6 +4656,11 @@ startExecution:
 					frame.promiseObj = nil
 					frame.argCount = argCount
 					frame.args = args // Already copied above
+					// The reused frame must not keep the caller's materialised
+					// arguments object (or its callee): the callee builds its own
+					// from frame.args on first access (#758).
+					frame.argumentsObject = Undefined
+					frame.calleeValue = calleeVal
 
 					// Allocate spill slots if this function needs them (for register overflow)
 					if calleeFunc.Chunk.NumSpillSlots > 0 {
@@ -8326,6 +8357,28 @@ startExecution:
 					if ok, _, _ := vm.opGetProp(nil, 0, &superclassVal, "prototype", &protoVal); !ok {
 						protoVal = Undefined
 					}
+				case TypeProxy:
+					// Get(superclass, "prototype") runs the proxy's get trap
+					// (or reads the target); an abrupt completion propagates.
+					frame.ip = ip
+					p, perr := vm.GetProperty(superclassVal, "prototype")
+					if perr != nil {
+						if ee, ok := perr.(ExceptionError); ok {
+							vm.throwException(ee.GetExceptionValue())
+						}
+						if vm.frameCount == 0 || vm.unwindingCrossedNative {
+							return InterpretRuntimeError, vm.currentException
+						}
+						frame = &vm.frames[vm.frameCount-1]
+						closure = frame.closure
+						function = closure.Fn
+						code = function.Chunk.Code
+						constants = function.Chunk.Constants
+						registers = frame.registers
+						ip = frame.ip
+						continue
+					}
+					protoVal = p
 				case TypeBoundFunction:
 					// Bound functions can have user-defined prototype via Object.defineProperty
 					bf := superclassVal.AsBoundFunction()
@@ -14166,26 +14219,16 @@ startExecution:
 			destReg := code[ip]
 			ip++
 
-			// Create import.meta object with module metadata
-			// In ES modules, import.meta provides meta-information about the current module
-			importMetaValue := NewDictObject(vm.ObjectPrototype)
-			importMetaObj := importMetaValue.AsDictObject()
-
-			// Set import.meta.url to a file:// URL for filesystem modules (native:// unchanged).
-			// The chunk's own module, not whichever module is running now (see
+			// import.meta is one object per module (ECMA-262 13.3.12.1 step 3:
+			// the module record's [[ImportMeta]] is created once). The chunk's
+			// own module, not whichever module is running now (see
 			// Chunk.ModulePath); a function's import.meta must name its file.
 			metaModulePath := vm.currentModulePath
 			if function.Chunk.ModulePath != "" {
 				metaModulePath = function.Chunk.ModulePath
 			}
-			if url := ImportMetaURLWithBase(metaModulePath, vm.importMetaBaseDir); url != "" {
-				importMetaObj.SetOwn("url", NewString(url))
-			} else {
-				// If not in a module context, use undefined (though this shouldn't happen)
-				importMetaObj.SetOwn("url", Undefined)
-			}
-
-			registers[destReg] = importMetaValue
+			frame.ip = ip
+			registers[destReg] = vm.importMetaFor(metaModulePath)
 
 		case OpDynamicImport:
 			destReg := code[ip]

@@ -430,6 +430,30 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 		callerRegisters[destReg] = result
 		return InterpretOK, Undefined
 
+	case TypeProxy:
+		// [[Construct]] of a Proxy: the construct trap, or the target's
+		// [[Construct]] with newTarget forwarded (the Proxy itself for a
+		// direct `new P(...x)`, the caller's new.target for super(...x)).
+		newTarget := constructorVal
+		if inheritNewTarget && frame.isConstructorCall && frame.newTargetValue.Type() != TypeUndefined {
+			newTarget = frame.newTargetValue
+		}
+		frame.ip = callerIP
+		result, cerr := vm.ConstructWithNewTarget(constructorVal, spreadArgs, newTarget)
+		if cerr != nil {
+			if ee, ok := cerr.(ExceptionError); ok {
+				vm.throwException(ee.GetExceptionValue())
+				if !vm.unwinding {
+					return InterpretOK, Undefined
+				}
+				return InterpretRuntimeError, Undefined
+			}
+			status := vm.runtimeError("%s", cerr.Error())
+			return status, Undefined
+		}
+		callerRegisters[destReg] = result
+		return InterpretOK, Undefined
+
 	default:
 		frame.ip = callerIP
 		status := vm.runtimeError("Cannot use '%s' as a constructor.", constructorVal.TypeName())
