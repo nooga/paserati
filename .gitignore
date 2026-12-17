@@ -65,5 +65,6 @@ paserati-v8bench-prof
 typescript.js
 GEMINI.md
 CLAUDE.md
-.claude/
+.claude/*
+!.claude/settings.json
 .cursor/
