@@ -1,6 +1,11 @@
 package vm
 
-import "fmt"
+import (
+	"fmt"
+	"runtime"
+	"sync"
+	"sync/atomic"
+)
 
 // This file implements the B4 register-stack redesign
 // (docs/runtime-production-roadmap.md#b4): a directory of lazily allocated,
@@ -104,12 +109,16 @@ type registerDirectory struct {
 	// array had, while typical workloads (many frames packed per block) use
 	// far less.
 	maxBlocks int
+
+	// sweptEpoch is the registerGCEpoch value at the last sweepStale.
+	sweptEpoch uint32
 }
 
 // newRegisterDirectory creates an empty directory with no blocks allocated
 // yet (the first push lazily allocates the first block) and a hard cap of
 // maxBlocks blocks in use at once.
 func newRegisterDirectory(maxBlocks int) *registerDirectory {
+	registerGCEpochOnce.Do(armRegisterGCSentinel)
 	return &registerDirectory{
 		blocks:    make([]*registerBlock, 0, 8),
 		cur:       registerMark{block: 0, offset: 0},
@@ -136,7 +145,8 @@ func (d *registerDirectory) reset() {
 			blk.data[j] = Undefined
 		}
 	}
-	d.popTo(registerMark{block: 0, offset: 0})
+	d.cur = registerMark{block: 0, offset: 0}
+	d.sweepStale() // trims to the reserve and drops the trimmed block pointers
 }
 
 // RegisterDirectoryBlockCount returns the number of blocks currently
@@ -227,14 +237,67 @@ func (d *registerDirectory) window(start registerMark, n int) []Value {
 
 // popTo restores the directory's cursor to a previously recorded mark,
 // releasing every register allocated since (LIFO, so this is always exactly
-// "everything the popped frame and anything it called are done with") and
-// opportunistically trims trailing now-empty blocks back to a bounded
-// reserve. Because push/pop are strictly LIFO, this alone is always
+// "everything the popped frame and anything it called are done with"). Because push/pop are strictly LIFO, this alone is always
 // correct - unlike the old `nextRegSlot -= amount`, there is no amount that
 // can be wrong.
+//
+// Released slots are NOT cleared here: a memclr on every return is
+// measurable on call-heavy code (about 6% on a tight recursion). They are
+// cleared lazily instead, once per garbage-collection cycle, which is the
+// only time a stale reference can matter (see sweepStale and issue #773).
+// Trimming trailing blocks happens in the same sweep, for the same reason.
+// The epoch compare is all that stays on the return path.
 func (d *registerDirectory) popTo(mark registerMark) {
 	d.cur = mark
+	if registerGCEpoch.Load() != d.sweptEpoch {
+		d.sweepStale()
+	}
+}
+
+// registerGCEpoch counts completed Go GC cycles (approximately: it is bumped
+// by a finalizer that re-arms itself, so it advances shortly after each
+// cycle). Directories compare it with the epoch they last swept at.
+var registerGCEpoch atomic.Uint32
+
+var registerGCEpochOnce sync.Once
+
+type registerGCSentinel struct{ self *registerGCSentinel }
+
+func armRegisterGCSentinel() {
+	s := &registerGCSentinel{}
+	runtime.SetFinalizer(s, func(*registerGCSentinel) {
+		registerGCEpoch.Add(1)
+		armRegisterGCSentinel()
+	})
+}
+
+// sweepStale clears every slot above the cursor: the tail of the current
+// block and the reserve blocks trim keeps. Those slots belong to frames that
+// have returned, but still hold whatever Values those frames left, and so
+// keep them reachable until a later call happens to overwrite the same
+// slots. A recursion returning a larger string at each level otherwise
+// retains every level's string - O(depth x size) live memory instead of
+// O(size) (issue #773).
+//
+// It runs from popTo, at most once per GC cycle, which bounds the damage to what one cycle can see: a
+// stale reference survives at most the cycle that was already under way.
+// The work is bounded too - at most 1 + registerDirectoryReserveBlocks
+// blocks, because it trims everything beyond the reserve first.
+//
+//go:noinline
+func (d *registerDirectory) sweepStale() {
+	d.sweptEpoch = registerGCEpoch.Load()
 	d.trim()
+	if d.cur.block < len(d.blocks) {
+		clear(d.blocks[d.cur.block].data[d.cur.offset:])
+	}
+	for b := d.cur.block + 1; b < len(d.blocks); b++ {
+		clear(d.blocks[b].data[:])
+	}
+	// Blocks trim dropped are still referenced from the slice's capacity;
+	// nil those pointers so the blocks themselves can be collected.
+	full := d.blocks[:cap(d.blocks)]
+	clear(full[len(d.blocks):])
 }
 
 // trim releases blocks beyond a small fixed reserve past the current

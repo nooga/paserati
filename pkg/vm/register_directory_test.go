@@ -1,6 +1,10 @@
 package vm
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+	"time"
+)
 
 func TestRegisterDirectoryBasicPushPop(t *testing.T) {
 	d := newRegisterDirectory(10)
@@ -323,7 +327,7 @@ func TestRegisterDirectoryMoveRelocatesAndCopies(t *testing.T) {
 
 func TestRegisterDirectoryMoveOverflowLeavesOldWindowIntact(t *testing.T) {
 	d := newRegisterDirectory(1) // only 1 block available - no room to move into
-	_, _, _, _ = d.push(10)         // padding, so the frame's window starts at offset 10
+	_, _, _, _ = d.push(10)      // padding, so the frame's window starts at offset 10
 	win, start, _, ok := d.push(240)
 	if !ok {
 		t.Fatalf("push(240) failed")
@@ -344,5 +348,129 @@ func TestRegisterDirectoryMoveOverflowLeavesOldWindowIntact(t *testing.T) {
 	}
 	if d.mark() != (registerMark{block: start.block, offset: start.offset + 240}) {
 		t.Fatalf("expected cursor restored to just past the untouched old window")
+	}
+}
+
+// Issue #773: slots released by a pop are cleared by the next sweep, and a
+// sweep never touches live windows.
+func TestRegisterDirectorySweepClearsReleasedSlots(t *testing.T) {
+	d := newRegisterDirectory(10)
+	fill := func(w []Value) {
+		for i := range w {
+			w[i] = NewString("retained")
+		}
+	}
+	base, m0, _, _ := d.push(4)
+	fill(base)
+
+	// Same-block pop: only the released window is cleared.
+	w1, _, r1, _ := d.push(10)
+	fill(w1)
+	d.popTo(r1)
+	d.sweepStale()
+	for i, v := range d.blocks[0].data[4:14] {
+		if v != Undefined {
+			t.Fatalf("slot %d still holds a value after a same-block pop and sweep", 4+i)
+		}
+	}
+	for i, v := range d.blocks[0].data[:4] {
+		if v == Undefined {
+			t.Fatalf("live slot %d was cleared by sweeping above it", i)
+		}
+	}
+
+	// Cross-block pop: fill enough windows to span three blocks, pop them all.
+	var marks []registerMark
+	for d.mark().block < 2 {
+		w, _, r, ok := d.push(100)
+		if !ok {
+			t.Fatalf("push(100) failed")
+		}
+		fill(w)
+		marks = append(marks, r)
+	}
+	blocks := append([]*registerBlock(nil), d.blocks...)
+	d.popTo(marks[0])
+	d.sweepStale()
+	for b, blk := range blocks {
+		lo := 0
+		if b == 0 {
+			lo = 4
+		}
+		for i, v := range blk.data[lo:] {
+			if v != Undefined {
+				t.Fatalf("block %d slot %d still holds a value after a cross-block pop and sweep", b, lo+i)
+			}
+		}
+	}
+	if d.blocks[0].data[0] == Undefined {
+		t.Fatalf("the base window was cleared by a sweep")
+	}
+	d.popTo(m0)
+}
+
+// Blocks dropped by trim must not stay reachable through the slice's
+// capacity once a sweep has run.
+func TestRegisterDirectoryTrimDropsBlockPointers(t *testing.T) {
+	d := newRegisterDirectory(64)
+	_, m0, _, _ := d.push(1)
+	for d.mark().block < registerDirectoryReserveBlocks+6 {
+		if _, _, _, ok := d.push(200); !ok {
+			t.Fatalf("push(200) failed")
+		}
+	}
+	d.popTo(m0)
+	d.sweepStale()
+	full := d.blocks[:cap(d.blocks)]
+	for i := len(d.blocks); i < len(full); i++ {
+		if full[i] != nil {
+			t.Fatalf("block pointer %d is still held in the slice capacity after trim and sweep", i)
+		}
+	}
+}
+
+// popTo sweeps when the GC epoch has moved on, and only then.
+func TestRegisterDirectoryPopSweepsOncePerGCEpoch(t *testing.T) {
+	d := newRegisterDirectory(10)
+	base, _, _, _ := d.push(4)
+	base[0] = NewString("live")
+	w, _, r, _ := d.push(8)
+	for i := range w {
+		w[i] = NewString("retained")
+	}
+	stale := d.blocks[0].data[4:12]
+
+	d.sweptEpoch = registerGCEpoch.Load() // no cycle since the last sweep
+	d.popTo(r)
+	if stale[0] == Undefined {
+		t.Fatalf("popTo swept although no GC cycle had passed")
+	}
+
+	_, _, r2, _ := d.push(2)
+	d.sweptEpoch = registerGCEpoch.Load() - 1 // as if a cycle completed
+	d.popTo(r2)
+	for i, v := range stale {
+		if v != Undefined {
+			t.Fatalf("stale slot %d survived a pop in a new GC epoch", 4+i)
+		}
+	}
+	if base[0] == Undefined {
+		t.Fatalf("a live slot below the cursor was cleared")
+	}
+	if d.sweptEpoch != registerGCEpoch.Load() {
+		t.Fatalf("sweptEpoch was not updated by the sweep")
+	}
+}
+
+// The epoch advances after a garbage collection.
+func TestRegisterGCEpochAdvances(t *testing.T) {
+	_ = newRegisterDirectory(1) // arms the sentinel
+	before := registerGCEpoch.Load()
+	for i := 0; i < 50 && registerGCEpoch.Load() == before; i++ {
+		runtime.GC()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if registerGCEpoch.Load() == before {
+		t.Fatalf("registerGCEpoch did not advance after runtime.GC")
 	}
 }
