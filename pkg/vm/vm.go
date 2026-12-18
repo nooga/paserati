@@ -15035,6 +15035,24 @@ startExecution:
 						cur = pv.AsPlainObject()
 					}
 				}
+			case TypeProxy:
+				// EnumerateObjectProperties through the proxy's traps
+				// (ownKeys, getOwnPropertyDescriptor, getPrototypeOf).
+				frame.ip = ip
+				proxyKeys, err := vm.forInKeysFromProxy(objValue)
+				if err != nil {
+					if excErr, ok := err.(exceptionError); ok {
+						vm.throwException(excErr.GetExceptionValue())
+					} else {
+						vm.ThrowTypeError(err.Error())
+					}
+					if !vm.unwinding {
+						ip = frame.ip
+						continue
+					}
+					return InterpretRuntimeError, Undefined
+				}
+				keys = proxyKeys
 			default:
 				// For primitive types, return empty array
 				keys = []string{}
@@ -21600,7 +21618,12 @@ func (vm *VM) resumeAsyncFunctionWithException(promiseObj *PromiseObject, except
 	vm.restoreFrameWithObjects(promiseObj.Frame.withObjects)
 
 	// Throw the exception at the await point
-	// This will be handled by the VM's exception handling system
+	// This will be handled by the VM's exception handling system.
+	// The body's own pending completion must be installed BEFORE throwing:
+	// entering a finally block stashes the thrown value in vm.pendingAction/
+	// pendingValue, and installing the body's state afterwards wiped it, so
+	// `try { await rejected } finally {}` resolved instead of rethrowing.
+	callerPending := vm.enterAsyncBody(promiseObj)
 	vm.throwException(exception)
 
 	// Check if the exception unwound all frames (uncaught exception), OR
@@ -21631,11 +21654,11 @@ func (vm *VM) resumeAsyncFunctionWithException(promiseObj *PromiseObject, except
 		vm.frameCount = savedFrameCount
 		vm.regDir.popTo(savedRegMark)
 		promiseObj.Frame = nil
+		vm.leaveAsyncBody(callerPending)
 		return Undefined, exceptionError{exception: exc}
 	}
 
 	// Execute the VM run loop - it will return when the exception is handled or propagates
-	callerPending := vm.enterAsyncBody(promiseObj)
 	status, result := vm.run()
 	vm.leaveAsyncBody(callerPending)
 

@@ -294,6 +294,36 @@ func (c *ClosureObject) GetPrototypeWithVM(vm *VM) Value {
 			return proto
 		}
 	}
+	// Each evaluation of a function declaration/expression creates a fresh
+	// function object with its own .prototype (OrdinaryFunctionCreate +
+	// MakeConstructor), so materialize it on the closure rather than on the
+	// FunctionObject template every closure of this code shares (#767).
+	// Class constructors build theirs at class-definition time on Fn.
+	if c.Fn.hasIntrinsicPrototype() && !c.Fn.IsClassConstructor {
+		if c.Properties == nil {
+			c.Properties = newPropertiesTable()
+		}
+		var parent Value = DefaultObjectPrototype
+		if vm != nil {
+			switch {
+			case c.Fn.IsAsync && c.Fn.IsGenerator:
+				parent = vm.AsyncGeneratorPrototype
+			case c.Fn.IsGenerator:
+				parent = vm.GeneratorPrototype
+			default:
+				parent = vm.ObjectPrototype
+			}
+		}
+		protoObj := NewObject(parent)
+		w, e, cfg := true, false, false
+		c.Properties.DefineOwnProperty("prototype", protoObj, &w, &e, &cfg)
+		if !c.Fn.IsGenerator {
+			cw, ce, cc := true, false, true
+			protoObj.AsPlainObject().DefineOwnProperty("constructor", Value{typ: TypeClosure, obj: unsafe.Pointer(c)}, &cw, &ce, &cc)
+		}
+		c.constructorFixed = true
+		return protoObj
+	}
 	// Fall back to the underlying function's prototype
 	proto := c.Fn.GetOrCreatePrototypeWithVM(vm)
 

@@ -1022,6 +1022,25 @@ func (c *Compiler) isExpressionInTailPosition(expr parser.Expression) bool {
 	}
 }
 
+// nodePropagatesTailPosition reports whether a node compiled in tail position
+// leaves its own sub-expressions (or itself) in tail position.
+func nodePropagatesTailPosition(node parser.Node) bool {
+	switch e := node.(type) {
+	case *parser.CallExpression, *parser.TaggedTemplateExpression, *parser.TernaryExpression:
+		return true
+	case *parser.InfixExpression:
+		switch e.Operator {
+		case ",", "&&", "||", "??":
+			return true
+		}
+		return false
+	case *parser.ReturnStatement:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *Compiler) compileReturnStatement(node *parser.ReturnStatement, hint Register) (Register, errors.PaseratiError) {
 	if node.ReturnValue != nil {
 		// Enable tail position only if the return value can be in tail position
