@@ -157,3 +157,112 @@ func (vm *VM) callableInheritedHas(v Value, key PropertyKey) bool {
 func (vm *VM) CallableInheritedHas(v Value, key PropertyKey) bool {
 	return vm.callableInheritedHas(v, key)
 }
+
+// proxyForInOwnKeys returns the string keys of a Proxy's [[OwnPropertyKeys]]
+// (the ownKeys trap, or the target's keys when there is none).
+func (vm *VM) proxyForInOwnKeys(proxy *ProxyObject) ([]string, error) {
+	if proxy.Revoked {
+		return nil, vm.NewTypeError("Cannot perform 'ownKeys' on a revoked Proxy")
+	}
+	handler := proxy.Handler()
+	if trap, ok := proxyGetTrap(handler, "ownKeys"); ok && trap.IsCallable() {
+		res, err := vm.Call(trap, handler, []Value{proxy.Target()})
+		if err != nil {
+			return nil, err
+		}
+		if res.Type() != TypeArray {
+			return nil, vm.NewTypeError("ownKeys trap must return an array-like object")
+		}
+		arr := res.AsArray()
+		keys := make([]string, 0, arr.Length())
+		for i := 0; i < arr.Length(); i++ {
+			if k := arr.Get(i); k.Type() == TypeString {
+				keys = append(keys, k.ToString())
+			}
+		}
+		return keys, nil
+	}
+	return vm.proxyOwnKeysFallback(proxy.Target())
+}
+
+// proxyForInOwnEnumerable reports whether key is an own enumerable property of
+// the Proxy: [[GetOwnProperty]] through the getOwnPropertyDescriptor trap, or
+// the target's own property when there is none.
+func (vm *VM) proxyForInOwnEnumerable(proxy *ProxyObject, key string) (bool, error) {
+	if proxy.Revoked {
+		return false, vm.NewTypeError("Cannot perform 'getOwnPropertyDescriptor' on a revoked Proxy")
+	}
+	handler := proxy.Handler()
+	target := proxy.Target()
+	if trap, ok := proxyGetTrap(handler, "getOwnPropertyDescriptor"); ok && trap.IsCallable() {
+		desc, err := vm.Call(trap, handler, []Value{target, NewString(key)})
+		if err != nil {
+			return false, err
+		}
+		if !desc.IsObject() {
+			return false, nil
+		}
+		enumVal, err := vm.GetPropertyWithReceiver(desc, "enumerable", desc)
+		if err != nil {
+			return false, err
+		}
+		return !enumVal.IsFalsey(), nil
+	}
+	if target.Type() == TypeProxy {
+		return vm.proxyForInOwnEnumerable(target.AsProxy(), key)
+	}
+	for _, k := range vm.forInOwnEnumerableKeys(target) {
+		if k == key {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// forInKeysFromProxy is EnumerateObjectProperties for a Proxy receiver: at each
+// step the object's own keys and their enumerability come from its
+// [[OwnPropertyKeys]] / [[GetOwnProperty]] (observable for a Proxy), then the
+// walk continues through [[GetPrototypeOf]], where a key seen on a nearer
+// object, enumerable or not, shadows a farther one.
+func (vm *VM) forInKeysFromProxy(v Value) ([]string, error) {
+	seen := map[string]bool{}
+	var keys []string
+	for depth := 0; depth < 100000; depth++ {
+		if v.Type() == TypeProxy {
+			proxy := v.AsProxy()
+			own, err := vm.proxyForInOwnKeys(proxy)
+			if err != nil {
+				return nil, err
+			}
+			for _, k := range own {
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				ok, err := vm.proxyForInOwnEnumerable(proxy, k)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					keys = append(keys, k)
+				}
+			}
+		} else if v.IsObject() || v.IsCallable() {
+			for _, k := range vm.forInOwnEnumerableKeys(v) {
+				if !seen[k] {
+					seen[k] = true
+					keys = append(keys, k)
+				}
+			}
+			vm.markForInShadowingNames(v, seen)
+		} else {
+			break
+		}
+		next, err := vm.getPrototypeOfObservable(v)
+		if err != nil {
+			return nil, err
+		}
+		v = next
+	}
+	return keys, nil
+}

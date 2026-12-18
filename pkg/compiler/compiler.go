@@ -1760,6 +1760,16 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 	}
 	// <<< END ADDED >>>
 
+	// Tail position only survives through nodes whose value IS the value of
+	// the returned expression. Any other expression (binary operator, template
+	// literal, array literal, ...) evaluates its operands as ordinary
+	// subexpressions: a tail call there would replace the frame and lose the
+	// pending computation (e.g. `c ? f(x) : "/" + g(x)` dropped the "/").
+	if c.inTailPosition && !nodePropagatesTailPosition(node) {
+		c.inTailPosition = false
+		defer func() { c.inTailPosition = true }()
+	}
+
 	switch node := node.(type) {
 	case *parser.Program:
 		debugPrintf("// DEBUG Program: Starting statement loop.\n") // <<< ADDED
