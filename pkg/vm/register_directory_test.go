@@ -1,10 +1,6 @@
 package vm
 
-import (
-	"runtime"
-	"testing"
-	"time"
-)
+import "testing"
 
 func TestRegisterDirectoryBasicPushPop(t *testing.T) {
 	d := newRegisterDirectory(10)
@@ -429,48 +425,78 @@ func TestRegisterDirectoryTrimDropsBlockPointers(t *testing.T) {
 	}
 }
 
-// popTo sweeps when the GC epoch has moved on, and only then.
-func TestRegisterDirectoryPopSweepsOncePerGCEpoch(t *testing.T) {
+// popTo leaves a small stale region alone and sweeps once it passes the slack.
+func TestRegisterDirectoryPopSweepsPastSlack(t *testing.T) {
 	d := newRegisterDirectory(10)
 	base, _, _, _ := d.push(4)
 	base[0] = NewString("live")
+	d.sweepStale()
+
+	fill := func(w []Value) {
+		for i := range w {
+			w[i] = NewString("retained")
+		}
+	}
 	w, _, r, _ := d.push(8)
-	for i := range w {
-		w[i] = NewString("retained")
-	}
-	stale := d.blocks[0].data[4:12]
-
-	d.sweptEpoch = registerGCEpoch.Load() // no cycle since the last sweep
+	fill(w)
 	d.popTo(r)
-	if stale[0] == Undefined {
-		t.Fatalf("popTo swept although no GC cycle had passed")
+	if w[0] == Undefined {
+		t.Fatalf("popTo swept a stale region within the slack")
 	}
 
-	_, _, r2, _ := d.push(2)
-	d.sweptEpoch = registerGCEpoch.Load() - 1 // as if a cycle completed
+	// Two frames; returning from both leaves more than the slack stale.
+	w1, _, r1, _ := d.push(100)
+	fill(w1)
+	w2, _, r2, _ := d.push(100)
+	fill(w2)
 	d.popTo(r2)
-	for i, v := range stale {
+	if w2[0] == Undefined {
+		t.Fatalf("popTo swept 100 stale slots, within the slack of %d", registerSweepSlack)
+	}
+	d.popTo(r1)
+	for i, v := range d.blocks[0].data[4:204] {
 		if v != Undefined {
-			t.Fatalf("stale slot %d survived a pop in a new GC epoch", 4+i)
+			t.Fatalf("stale slot %d survived although the stale region passed the slack", 4+i)
 		}
 	}
 	if base[0] == Undefined {
 		t.Fatalf("a live slot below the cursor was cleared")
 	}
-	if d.sweptEpoch != registerGCEpoch.Load() {
-		t.Fatalf("sweptEpoch was not updated by the sweep")
+	if want := d.cur.block*registerBlockSize + d.cur.offset; d.high != want {
+		t.Fatalf("high-water mark %d not reset to the cursor (%d)", d.high, want)
 	}
 }
 
-// The epoch advances after a garbage collection.
-func TestRegisterGCEpochAdvances(t *testing.T) {
-	_ = newRegisterDirectory(1) // arms the sentinel
-	before := registerGCEpoch.Load()
-	for i := 0; i < 50 && registerGCEpoch.Load() == before; i++ {
-		runtime.GC()
-		time.Sleep(10 * time.Millisecond)
+// A deep unwind made only of pops (no calls in between) must never leave
+// more stale slots than the slack plus one frame.
+func TestRegisterDirectoryDeepUnwindBoundsStaleSlots(t *testing.T) {
+	d := newRegisterDirectory(64)
+	const frame = 20
+	var marks []registerMark
+	var wins [][]Value
+	for i := 0; i < 200; i++ {
+		w, _, r, ok := d.push(frame)
+		if !ok {
+			t.Fatalf("push failed at depth %d", i)
+		}
+		for j := range w {
+			w[j] = NewString("retained")
+		}
+		marks = append(marks, r)
+		wins = append(wins, w)
 	}
-	if registerGCEpoch.Load() == before {
-		t.Fatalf("registerGCEpoch did not advance after runtime.GC")
+	for i := len(marks) - 1; i >= 0; i-- {
+		d.popTo(marks[i])
+		stale := 0
+		for k := i; k < len(wins); k++ {
+			for _, v := range wins[k] {
+				if v != Undefined {
+					stale++
+				}
+			}
+		}
+		if stale > registerSweepSlack+frame {
+			t.Fatalf("%d stale slots after unwinding to depth %d (slack %d)", stale, i, registerSweepSlack)
+		}
 	}
 }
