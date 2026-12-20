@@ -2285,6 +2285,9 @@ type ExportNamedDeclaration struct {
 	Specifiers  []ExportSpecifier // Named exports: export { x, y }
 	Source      *StringLiteral    // Re-export source: export { x } from "mod"
 	IsTypeOnly  bool              // true for "export type" statements
+	// IsDefault marks `export default interface I {}`: Declaration is the
+	// interface, exported as `default` only.
+	IsDefault bool
 	// Attributes are the import attributes of `export { x } from "m" with {...}`.
 	Attributes      map[string]string
 	AttributesToken *lexer.Token // the `with` keyword of the attributes, if any

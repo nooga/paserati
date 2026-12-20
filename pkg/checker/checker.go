@@ -6784,6 +6784,13 @@ func (c *Checker) checkExportNamedDeclaration(node *parser.ExportNamedDeclaratio
 		debugPrintf("// [Checker] Processing direct export declaration\n")
 		c.visit(node.Declaration)
 
+		if iface, ok := node.Declaration.(*parser.InterfaceDeclaration); ok && node.IsDefault && iface.Name != nil {
+			// export default interface I {}: only the default export.
+			if t, found := c.env.ResolveType(iface.Name.Value); found && c.IsModuleMode() {
+				c.moduleEnv.DefineExport(iface.Name.Value, "default", t, node.Declaration)
+			}
+			return
+		}
 		// Extract and register exported names
 		c.processExportDeclaration(node.Declaration)
 		c.hoistNestedExportBindings(node.Declaration)
