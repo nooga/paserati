@@ -31,7 +31,7 @@ const copy: any = {};
 for (const i in src) copy[i] = (src as any)[i];
 
 const checks = [
-  ks.join() === "a,b", log.join() === "ownKeys,gopd:a,gopd:b,gopd:h",
+  ks.join() === "a,b", log.slice(0, 4).join() === "ownKeys,gopd:a,gopd:b,gopd:h", // enumeration phase; the per-key re-check then asks gopd again
   plain.join() === "x,y", fk.join() === "q,s", arr.join() === "0,1",
   copy.prop === "p" && copy.value === "v",
 ];

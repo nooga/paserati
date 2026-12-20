@@ -2311,9 +2311,14 @@ func (c *Compiler) compileForInStatementLabeled(node *parser.ForInStatement, lab
 	// 2. Get object keys using OpGetOwnKeys
 	keysReg := c.regAlloc.Alloc()
 	tempRegs = append(tempRegs, keysReg)
+	// The third operand receives whether a Proxy lies on the object's chain,
+	// which selects the per-key re-check below.
+	proxyChainReg := c.regAlloc.Alloc()
+	tempRegs = append(tempRegs, proxyChainReg)
 	c.emitOpCode(vm.OpGetOwnKeys, node.Token.Line)
-	c.emitByte(byte(keysReg))   // destination register
-	c.emitByte(byte(objectReg)) // object register
+	c.emitByte(byte(keysReg))       // destination register
+	c.emitByte(byte(objectReg))     // object register
+	c.emitByte(byte(proxyChainReg)) // out: Proxy on the prototype chain
 
 	// 3. Set up iteration variables (mirroring for...of pattern)
 	// We need a key index counter and keys array length
@@ -2370,6 +2375,21 @@ func (c *Compiler) compileForInStatementLabeled(node *parser.ForInStatement, lab
 	// Properties may be deleted during enumeration, and deleted properties should be skipped
 	existsReg := c.regAlloc.Alloc()
 	tempRegs = append(tempRegs, existsReg)
+	// With a Proxy on the chain the check is "still an own property somewhere
+	// along the chain" via [[GetOwnProperty]] (OpForInHasKey), as
+	// EnumerateObjectProperties does; [[HasProperty]] would run the `has` trap
+	// and drop keys only a getPrototypeOf trap supplies. Every other loop takes
+	// the OpIn path as before.
+	plainCheckJumpPos := c.emitPlaceholderJump(vm.OpJumpIfFalse, proxyChainReg, node.Token.Line)
+	c.emitOpCode(vm.OpForInHasKey, node.Token.Line)
+	c.emitByte(byte(existsReg))
+	c.emitByte(byte(currentKeyReg))
+	c.emitByte(byte(objectReg))
+	proxySkipJumpPos := c.emitPlaceholderJump(vm.OpJumpIfFalse, existsReg, node.Token.Line)
+	loopContext.ContinuePlaceholderPosList = append(loopContext.ContinuePlaceholderPosList, proxySkipJumpPos)
+	proxyBodyJumpPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
+
+	c.patchJump(plainCheckJumpPos)
 	c.emitOpCode(vm.OpIn, node.Token.Line)
 	c.emitByte(byte(existsReg))     // destination (boolean result)
 	c.emitByte(byte(currentKeyReg)) // property key
@@ -2378,6 +2398,7 @@ func (c *Compiler) compileForInStatementLabeled(node *parser.ForInStatement, lab
 	// If property doesn't exist, skip to next iteration (continue to increment)
 	skipDeletedJumpPos := c.emitPlaceholderJump(vm.OpJumpIfFalse, existsReg, node.Token.Line)
 	loopContext.ContinuePlaceholderPosList = append(loopContext.ContinuePlaceholderPosList, skipDeletedJumpPos)
+	c.patchJump(proxyBodyJumpPos)
 
 	// 6. Assign current key to loop variable
 	// Track per-iteration binding registers for let/const loop variables

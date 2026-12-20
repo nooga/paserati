@@ -14783,12 +14783,17 @@ startExecution:
 		case OpGetOwnKeys:
 			destReg := code[ip]
 			objReg := code[ip+1]
-			ip += 2
+			proxyFlagReg := code[ip+2]
+			ip += 3
 
 			objValue := registers[objReg]
 
 			// Get object keys based on object type
 			var keys []string
+			// sawProxy: a Proxy lies on the chain, so for-in re-checks each key
+			// with OpForInHasKey rather than OpIn. forInErr: a trap threw.
+			var sawProxy bool
+			var forInErr error
 			switch objValue.Type() {
 			case TypeObject:
 				// Enumerate own and inherited enumerable string-named properties (for-in semantics)
@@ -14848,7 +14853,7 @@ startExecution:
 					}
 					if pv.Type() != TypeObject {
 						// A function, array, Map... further up the chain.
-						keys = vm.appendForInChainKeys(pv, seen, keys)
+						keys, sawProxy, forInErr = vm.appendForInChainKeys(pv, seen, keys)
 						break
 					}
 					cur = pv.AsPlainObject()
@@ -15061,29 +15066,26 @@ startExecution:
 				// EnumerateObjectProperties through the proxy's traps
 				// (ownKeys, getOwnPropertyDescriptor, getPrototypeOf).
 				frame.ip = ip
-				proxyKeys, err := vm.forInKeysFromProxy(objValue)
-				if err != nil {
-					if excErr, ok := err.(exceptionError); ok {
-						vm.throwException(excErr.GetExceptionValue())
-					} else {
-						vm.ThrowTypeError(err.Error())
-					}
-					if !vm.unwinding {
-						ip = frame.ip
-						continue
-					}
-					return InterpretRuntimeError, Undefined
-				}
-				keys = proxyKeys
+				sawProxy = true
+				keys, forInErr = vm.forInKeysFromProxy(objValue)
 			default:
 				// For primitive types, return empty array
 				keys = []string{}
 			}
 			// Every kind but a plain object (whose walk is above) gets its
 			// inherited enumerable keys here.
-			if t := objValue.Type(); t != TypeObject && t != TypeProxy && (objValue.IsObject() || objValue.IsCallable()) {
-				keys = vm.appendInheritedForInKeys(objValue, keys)
+			if t := objValue.Type(); forInErr == nil && t != TypeObject && t != TypeProxy && (objValue.IsObject() || objValue.IsCallable()) {
+				keys, sawProxy, forInErr = vm.appendInheritedForInKeys(objValue, keys)
 			}
+			if forInErr != nil {
+				vm.throwForInError(frame, ip, forInErr)
+				if !vm.unwinding {
+					ip = frame.ip
+					continue
+				}
+				return InterpretRuntimeError, Undefined
+			}
+			registers[proxyFlagReg] = BooleanValue(sawProxy)
 
 			// Convert string keys to Value array
 			keyValues := make([]Value, len(keys))
@@ -15094,6 +15096,22 @@ startExecution:
 			// Create array with the keys
 			keysArray := NewArrayWithArgs(keyValues)
 			registers[destReg] = keysArray
+
+		case OpForInHasKey:
+			destReg := code[ip]
+			keyReg := code[ip+1]
+			objReg := code[ip+2]
+			ip += 3
+			present, perr := vm.forInKeyPresent(registers[objReg], registers[keyReg].ToString())
+			if perr != nil {
+				vm.throwForInError(frame, ip, perr)
+				if !vm.unwinding {
+					ip = frame.ip
+					continue
+				}
+				return InterpretRuntimeError, Undefined
+			}
+			registers[destReg] = BooleanValue(present)
 
 		case OpArraySlice:
 			destReg := code[ip]
