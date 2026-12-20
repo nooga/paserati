@@ -1345,7 +1345,12 @@ func (o *PlainObject) HasOwnByKey(key PropertyKey) bool {
 	if o.shape.findKey(key) >= 0 {
 		return true
 	}
-	// Also check accessor properties (getters/setters are stored separately)
+	// Also check accessor properties (getters/setters are stored separately).
+	// Most objects have none, and hashing a symbol key is a fmt.Sprintf, so
+	// skip it when there is nothing to look up.
+	if o.getters == nil && o.setters == nil {
+		return false
+	}
 	keyHash := key.hash()
 	if o.getters != nil {
 		if _, hasGetter := o.getters[keyHash]; hasGetter {
