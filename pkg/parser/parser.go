@@ -14169,6 +14169,15 @@ func (p *Parser) parseExportDeclaration() Statement {
 
 	switch p.curToken.Type {
 	case lexer.DEFAULT:
+		if p.peekTokenIs(lexer.INTERFACE) {
+			// export default interface I {}
+			p.nextToken() // 'interface'
+			iface := p.parseInterfaceDeclaration()
+			if iface == nil {
+				return nil
+			}
+			return &ExportNamedDeclaration{Token: exportToken, Declaration: iface, IsDefault: true}
+		}
 		// export default expression;
 		return p.parseExportDefaultDeclaration(exportToken)
 
