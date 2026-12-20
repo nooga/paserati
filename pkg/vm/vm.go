@@ -4323,7 +4323,7 @@ startExecution:
 
 			// 2-4. Check for Symbol.hasInstance method
 			var hasInstanceHandler Value = Undefined
-			if constructorVal.IsObject() || constructorVal.IsCallable() {
+			if (constructorVal.IsObject() || constructorVal.IsCallable()) && !vm.intrinsicHasInstance(constructorVal) {
 				// Try to get @@hasInstance from the constructor
 				// Per spec: GetMethod may throw an error (e.g., from getter)
 				frame.ip = ip
