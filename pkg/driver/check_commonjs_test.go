@@ -11,7 +11,7 @@ import (
 
 // checkJSFiles type-checks the given files (the first is the entry) and
 // returns "file:line code" diagnostics, sorted.
-func checkJSFiles(t *testing.T, files map[string]string, entry string) []string {
+func checkJSFiles(t *testing.T, files map[string]string, entries ...string) []string {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -28,7 +28,9 @@ func checkJSFiles(t *testing.T, files map[string]string, entry string) []string 
 		t.Fatal(err)
 	}
 	var got []string
-	for _, r := range NewPaserati().CheckFilesWithOptions([]string{entry}, DefaultCheckOptions()) {
+	opts := DefaultCheckOptions()
+	opts.ScriptsFirst = true
+	for _, r := range NewPaserati().CheckFilesWithOptions(entries, opts) {
 		if r.LoadError != nil {
 			t.Fatalf("load error: %v", r.LoadError)
 		}
@@ -52,6 +54,19 @@ func TestCommonJSRequireTypesModuleExports(t *testing.T) {
 			"m.nope;\n",
 	}, "use.js")
 	want := []string{"m.js:3 TS2339", "use.js:4 TS2339"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("diagnostics = %v, want %v", got, want)
+	}
+}
+
+// A JavaScript script sees the `var`s of scripts checked after it, and
+// `ns.p = v` on an undeclared name declares it.
+func TestJSScriptGlobalsAndImplicitNamespaces(t *testing.T) {
+	got := checkJSFiles(t, map[string]string{
+		"a.js": "First.Item = class {};\nns.next = ns.next || {};\nns.next.shared.m = {};\nvar y = Later.value;\nundeclared;\n",
+		"b.js": "var First = {};\nvar Later = { value: 1 };\n",
+	}, "a.js", "b.js")
+	want := []string{"a.js:5 TS2304"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("diagnostics = %v, want %v", got, want)
 	}

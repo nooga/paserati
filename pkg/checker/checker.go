@@ -1856,6 +1856,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		defer func() { c.env = realGlobal }()
 	}
 	c.fileScope = globalEnv
+	c.declareImplicitJSNamespaces(program, globalEnv)
 	c.computedKeysChecked = false
 
 	// Snapshot the globals that exist before any of this program's declarations
