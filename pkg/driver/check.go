@@ -293,6 +293,16 @@ func (p *Paserati) CheckFilesWithOptions(files []string, opts CheckOptions) []Fi
 			}
 		}
 		roots = append(append(umd, scripts...), rest...)
+		// A JavaScript script's `var`s are globals of the scripts checked
+		// before it too.
+		for _, r := range scripts {
+			if !parser.IsJavaScriptName(r.abs) {
+				continue
+			}
+			for _, name := range scriptVarNames(r.abs) {
+				globals.DeclareForward(name)
+			}
+		}
 	}
 	for _, r := range roots {
 		if _, err := p.moduleLoader.LoadModule(r.spec, from); err != nil {
@@ -325,6 +335,21 @@ func (p *Paserati) CheckFilesWithOptions(files []string, opts CheckOptions) []Fi
 		sortByPosition(res.Diagnostics)
 	}
 	return results
+}
+
+// scriptVarNames lists the top-level `var` names of the JavaScript script at
+// path; a CommonJS module has none, its declarations are its own.
+func scriptVarNames(path string) []string {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	src := &source.SourceFile{Name: path, Path: path, Content: string(content)}
+	prog, _ := parser.NewParser(lexer.NewLexerWithSource(src)).ParseProgram()
+	if prog == nil || checker.IsOwnScopeCommonJSModule(prog) {
+		return nil
+	}
+	return parser.VarDeclaredNames(prog.Statements)
 }
 
 // isScriptFile reports whether the file at path parses as a script (no

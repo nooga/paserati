@@ -3,6 +3,7 @@ package checker
 import (
 	"sync"
 
+	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
 )
 
@@ -256,3 +257,19 @@ func (c *Checker) builtinInterface(name string) *types.ObjectType {
 	}
 	return inst
 }
+
+// DeclareForward declares name as an any-typed global unless the registry
+// already has it. A script's `var` is visible to the scripts checked before
+// it, as tsc sees every file's globals everywhere; the file's own declaration
+// replaces the placeholder when it is checked.
+func (g *GlobalDeclarations) DeclareForward(name string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, ok := g.values[name]; !ok {
+		g.values[name] = types.Any
+	}
+}
+
+// IsOwnScopeCommonJSModule reports whether a JavaScript program is a
+// CommonJS module whose top-level declarations stay out of the global scope.
+func IsOwnScopeCommonJSModule(program *parser.Program) bool { return cjsOwnScope(program) }
