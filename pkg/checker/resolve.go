@@ -1857,7 +1857,6 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 	return sig
 }
 
-
 // instantiateGenericType creates a concrete type by substituting type arguments
 // into a GenericType's body type
 func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArgs []types.Type, typeArgNodes []parser.Expression) types.Type {
@@ -4122,6 +4121,7 @@ func cloneSignaturesWithTypes(signatures []*types.Signature, rewrite func(types.
 			OptionalParams:    append([]bool(nil), sig.OptionalParams...),
 			IsVariadic:        sig.IsVariadic,
 			StrictVariance:    sig.StrictVariance,
+			IsMethodDecl:      sig.IsMethodDecl,
 			RestParameterType: rewrite(sig.RestParameterType),
 		}
 	}
@@ -5276,6 +5276,7 @@ func (c *Checker) substituteTypesPreservingInferVisited(typ types.Type, substitu
 					OptionalParams:    sig.OptionalParams,
 					IsVariadic:        sig.IsVariadic,
 					StrictVariance:    sig.StrictVariance,
+					IsMethodDecl:      sig.IsMethodDecl,
 					RestParameterType: sig.RestParameterType,
 				}
 			}
@@ -6125,7 +6126,6 @@ func (c *Checker) substituteMembersLazily(typ, result *types.ObjectType, substit
 	})
 }
 
-
 // substituteMembers fills in result's members: typ's, substituted.
 func (c *Checker) substituteMembers(typ, result *types.ObjectType, substitution map[string]types.Type, visited map[types.Type]types.Type) {
 	sub := func(t types.Type) types.Type { return c.substituteTypesWithVisited(t, substitution, visited) }
@@ -6210,6 +6210,7 @@ func (c *Checker) substituteSignatures(sigs []*types.Signature, substitution map
 			OptionalParams:    sig.OptionalParams,
 			IsVariadic:        sig.IsVariadic,
 			StrictVariance:    sig.StrictVariance,
+			IsMethodDecl:      sig.IsMethodDecl,
 			RestParameterType: sub(sig.RestParameterType),
 		}
 	}

@@ -1241,6 +1241,7 @@ func (c *Checker) rebindSignaturesThisType(signatures []*types.Signature, rb *th
 			OptionalParams:    sig.OptionalParams,
 			IsVariadic:        sig.IsVariadic,
 			StrictVariance:    sig.StrictVariance,
+			IsMethodDecl:      sig.IsMethodDecl,
 			RestParameterType: c.rebindThisType(sig.RestParameterType, rb),
 		}
 	}

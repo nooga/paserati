@@ -641,6 +641,10 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 		for _, argNode := range node.Arguments {
 			c.visit(argNode) // Visit args even if function is 'any'
 		}
+		if t := c.commonJSRequireType(node); t != nil {
+			node.SetComputedType(t)
+			return
+		}
 		node.SetComputedType(types.Any)
 		return
 	}
@@ -3093,6 +3097,7 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 		OptionalParams:    sig.OptionalParams, // Copy as-is
 		IsVariadic:        sig.IsVariadic,
 		StrictVariance:    sig.StrictVariance,
+		IsMethodDecl:      sig.IsMethodDecl,
 		RestParameterType: newRestParamType,
 		ThisType:          substituteThis(sig.ThisType, substitute),
 	}
@@ -3217,6 +3222,7 @@ func (c *Checker) substituteInSignature(sig *types.Signature, solution map[*type
 		OptionalParams:    sig.OptionalParams, // Copy as-is
 		IsVariadic:        sig.IsVariadic,
 		StrictVariance:    sig.StrictVariance,
+		IsMethodDecl:      sig.IsMethodDecl,
 		RestParameterType: newRestParamType,
 		ThisType:          substituteThis(sig.ThisType, substitute),
 	}

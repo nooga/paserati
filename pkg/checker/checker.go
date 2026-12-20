@@ -292,6 +292,14 @@ type Checker struct {
 	// is the constructor whose body is being checked.
 	jsCtorBodies map[*parser.BlockStatement]*jsCtor
 	jsCtorActive *jsCtor
+	// cjsExports are the CommonJS export assignments of the JavaScript file
+	// being checked; cjsRequireBound is set when its `require` is the
+	// synthetic CommonJS binding (see defineCommonJSBindings).
+	cjsExports      []cjsExport
+	cjsRequireBound bool
+	// cjsExportsObj is the type of the file's own `exports` when it is
+	// modelled (see cjsTypedExports).
+	cjsExportsObj *types.ObjectType
 	expandoProps  map[expandoKey]bool
 
 	// inferTopParam and inferSig describe the parameter and the
@@ -1183,7 +1191,14 @@ func (c *Checker) defineCommonJSBindings(env *Environment) {
 	}
 	for _, name := range names {
 		if _, _, found := env.Resolve(name); !found {
+			if name == "exports" && c.cjsExportsObj != nil {
+				env.Define(name, c.cjsExportsObj, false)
+				continue
+			}
 			env.Define(name, types.Any, false)
+			if name == "require" {
+				c.cjsRequireBound = true
+			}
 		}
 	}
 }
@@ -1799,10 +1814,12 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	c.expandoNames = collectExpandoNames(program)
 	c.jsCtors, c.jsFuncThis, c.jsLiteralThis = nil, nil, nil
 	c.jsSource = program.Source != nil && parser.IsJavaScriptName(program.Source.Name)
+	c.cjsRequireBound = false
 	if c.jsSource {
 		c.collectJSConstructors(program)
 	}
-	c.source = program.Source           // Cache source for error reporting
+	c.source = program.Source // Cache source for error reporting
+	c.collectCommonJSExports(program)
 	c.errors = []errors.PaseratiError{} // Reset errors
 	c.reportedErrors = nil
 	// Source positions and first-declaration records are per program: a REPL
@@ -1824,9 +1841,13 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	c.defineCommonJSBindings(globalEnv)
 	globalsBefore := snapshotGlobals(globalEnv)
 	defer func(env *Environment) { c.publishGlobals(env, globalsBefore) }(globalEnv)
-	if programHasModuleSyntax(program) {
-		// A module is strict whatever --alwaysStrict says (TS1214).
-		c.isModule = true
+	esModule := programHasModuleSyntax(program)
+	// A CommonJS JavaScript file is a module too: its declarations are its own.
+	if esModule || (c.jsSource && cjsOwnScope(program)) {
+		if esModule {
+			// A module is strict whatever --alwaysStrict says (TS1214).
+			c.isModule = true
+		}
 		// A module's top-level declarations are module-scoped: they shadow
 		// builtin globals (`export class Object {}`) instead of colliding.
 		realGlobal := globalEnv
@@ -2906,6 +2927,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 
 	c.applyModuleAugmentations()
 	c.publishUMDGlobals(program)
+	c.publishCommonJSExports()
 	c.applyCommentDirectives()
 	return c.errors
 }
@@ -4947,6 +4969,7 @@ func (c *Checker) visit(node parser.Node) {
 			OptionalParams:    optionalParams,
 			IsVariadic:        node.RestParameter != nil, // Add variadic info
 			RestParameterType: restParameterType,         // Add rest parameter type
+			IsMethodDecl:      true,
 		}
 		finalMethodType := types.NewFunctionType(methodSignature)
 

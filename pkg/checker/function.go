@@ -295,6 +295,11 @@ func (c *Checker) checkMethodDefinition(node *parser.MethodDefinition) {
 		c.visit(node.Value)
 		// Copy the computed type from the function literal to the method definition
 		if funcType := node.Value.GetComputedType(); funcType != nil {
+			if ot, ok := funcType.(*types.ObjectType); ok {
+				for _, sig := range ot.CallSigs() {
+					sig.IsMethodDecl = true
+				}
+			}
 			node.SetComputedType(funcType)
 		} else {
 			node.SetComputedType(types.Any)

@@ -70,6 +70,9 @@ type Signature struct {
 	// ThisType is the declared type of an explicit `this` parameter. It
 	// constrains the receiver, not the arguments, so it is not a parameter.
 	ThisType Type
+	// IsMethodDecl marks the signature of an object literal method
+	// (`{ m() {} }`), which is never a constructor, even in JavaScript.
+	IsMethodDecl bool
 	// StrictVariance marks a signature whose declaration is not a method, so
 	// that with strictFunctionTypes its parameters are compared
 	// contravariantly (TypeScript keys this off the target's declaration kind).
