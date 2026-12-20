@@ -45,5 +45,11 @@ func rewriteMultilineAnchors(pattern string) string {
 // hasMultilineAnchor reports whether the pattern text could contain an
 // anchor for rewriteMultilineAnchors to rewrite (a cheap pre-check).
 func hasMultilineAnchor(flags, pattern string) bool {
-	return strings.Contains(flags, "m") && strings.ContainsAny(pattern, "^$")
+	if !strings.Contains(flags, "m") || !strings.ContainsAny(pattern, "^$") {
+		return false
+	}
+	// `(?m:...)` / `(?-m:...)` switch the engine's own multiline mode per
+	// group, which the rewrite would bypass; those patterns keep the engines'
+	// LF-only multiline anchors.
+	return !strings.Contains(pattern, "(?") || !inlineMultilineModifier.MatchString(pattern)
 }
