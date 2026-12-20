@@ -14,6 +14,13 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 	if c.jsCtorActive != nil && c.jsCtorThisAssignment(node) {
 		return
 	}
+	if c.jsSource && node.Operator == "=" {
+		if _, whole, ok := commonJSExportTarget(node.Left); ok && whole {
+			// FIXME: `var m = module.exports = v` binds m to the exports,
+			// whose members later assignments to m declare; m stays any.
+			defer node.SetComputedType(types.Any)
+		}
+	}
 	expando, expandoName := c.expandoAssignmentTarget(node)
 	if expando != nil {
 		// The property exists from its first assignment on; its type is
@@ -718,6 +725,10 @@ func collectExpandoNames(program *parser.Program) map[string]map[string]bool {
 	js := program.Source != nil && parser.IsJavaScriptName(program.Source.Name)
 	names := map[string]map[string]bool{}
 	assigned := map[string]map[string]bool{}
+	aliases := map[string]parser.Expression{}
+	if js {
+		aliases = collectConstAliases(program)
+	}
 	declare := func(name string) {
 		if names[name] == nil {
 			names[name] = map[string]bool{}
@@ -757,12 +768,12 @@ func collectExpandoNames(program *parser.Program) map[string]map[string]bool {
 				// F["prop"] = ... declares prop like F.prop = ... does.
 				if ix, ok := as.Left.(*parser.IndexExpression); ok {
 					obj, ok1 := ix.Left.(*parser.Identifier)
-					key, ok2 := ix.Index.(*parser.StringLiteral)
+					key, ok2 := constStringKey(aliases, ix.Index)
 					if ok1 && ok2 {
 						if assigned[obj.Value] == nil {
 							assigned[obj.Value] = map[string]bool{}
 						}
-						assigned[obj.Value][key.Value] = true
+						assigned[obj.Value][key] = true
 					}
 				}
 			}
@@ -815,7 +826,7 @@ func collectExpandoNames(program *parser.Program) map[string]map[string]bool {
 // before its assignment is checked, for reads checked earlier (a hoisted
 // function body reading its own expando property).
 func (c *Checker) declareExpandoRead(node parser.Expression) {
-	objName, propName, ok := expandoMember(node)
+	objName, propName, ok := c.expandoMember(node)
 	if !ok || !c.expandoNames[objName][propName] || strings.HasPrefix(propName, "#") || (c.jsSource && propName == "prototype") {
 		return
 	}
@@ -844,7 +855,7 @@ func (c *Checker) expandoAssignmentTarget(node *parser.AssignmentExpression) (*t
 	if node.Operator != "=" || len(c.expandoNames) == 0 {
 		return nil, ""
 	}
-	objName, propName, ok := expandoMember(node.Left)
+	objName, propName, ok := c.expandoMember(node.Left)
 	if !ok || strings.HasPrefix(propName, "#") || (c.jsSource && propName == "prototype") {
 		return nil, ""
 	}
@@ -871,7 +882,7 @@ func (c *Checker) expandoAssignmentTarget(node *parser.AssignmentExpression) (*t
 
 // expandoMember splits an expando property reference, `f.prop` or
 // `f["prop"]`, into the function's and the property's names.
-func expandoMember(e parser.Expression) (obj, prop string, ok bool) {
+func (c *Checker) expandoMember(e parser.Expression) (obj, prop string, ok bool) {
 	switch m := e.(type) {
 	case *parser.MemberExpression:
 		o, ok1 := m.Object.(*parser.Identifier)
@@ -881,12 +892,30 @@ func expandoMember(e parser.Expression) (obj, prop string, ok bool) {
 		}
 	case *parser.IndexExpression:
 		o, ok1 := m.Left.(*parser.Identifier)
-		p, ok2 := m.Index.(*parser.StringLiteral)
-		if ok1 && ok2 {
-			return o.Value, p.Value, true
+		var aliases map[string]parser.Expression
+		if c.jsSource {
+			aliases = c.constAliases
+		}
+		if p, ok2 := constStringKey(aliases, m.Index); ok1 && ok2 {
+			return o.Value, p, true
 		}
 	}
 	return "", "", false
+}
+
+// constStringKey is the property name an element access key denotes when it
+// is a string literal or, in a JavaScript file, a `const` bound to one
+// (tsc's late-bound assignment declarations).
+func constStringKey(aliases map[string]parser.Expression, key parser.Expression) (string, bool) {
+	switch k := key.(type) {
+	case *parser.StringLiteral:
+		return k.Value, true
+	case *parser.Identifier:
+		if lit, ok := aliases[k.Value].(*parser.StringLiteral); ok {
+			return lit.Value, true
+		}
+	}
+	return "", false
 }
 
 type expandoKey struct {

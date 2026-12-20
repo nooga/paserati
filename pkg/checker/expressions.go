@@ -4832,6 +4832,13 @@ func (c *Checker) checkNewOnCallSignature(node *parser.NewExpression, obj *types
 	if len(sigs) == 0 {
 		return
 	}
+	if c.jsSource && !sigs[0].IsMethodDecl {
+		// FIXME: in a JavaScript file any function that is not an arrow
+		// function, method or generator may be a constructor (tsc's
+		// isJSConstructor); a signature records only object literal
+		// methods, so an arrow function is not judged either.
+		return
+	}
 	if _, hasProto := obj.EffectiveProperty("prototype"); hasProto {
 		return
 	}

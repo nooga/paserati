@@ -654,6 +654,7 @@ func substituteSignatureMemo(sig *Signature, substitutions map[*TypeParameter]Ty
 		OptionalParams:    sig.OptionalParams, // Copy as-is
 		IsVariadic:        sig.IsVariadic,
 		StrictVariance:    sig.StrictVariance,
+		IsMethodDecl:      sig.IsMethodDecl,
 		RestParameterType: newRestParamType,
 		ThisType:          newThisType,
 	}
