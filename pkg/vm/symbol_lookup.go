@@ -109,6 +109,45 @@ func (vm *VM) symbolPropsAndProto(v Value) ([]*PlainObject, Value, bool) {
 	return nil, Undefined, false
 }
 
+// intrinsicHasInstance reports, without a property lookup, that c's
+// @@hasInstance is the intrinsic Function.prototype[@@hasInstance]: c is a
+// script function with no own @@hasInstance whose [[Prototype]] is
+// Function.prototype. That property is non-writable and non-configurable, so
+// nothing can have replaced it, and OpInstanceof's ordinary path is exactly
+// what calling it would do. Anything else (classes with `extends`, built-ins,
+// an own @@hasInstance) takes the full GetMethod lookup. Measured on Octane
+// EarleyBoyer, the lookup cost ~8% of CPU and a slice allocation per test.
+func (vm *VM) intrinsicHasInstance(c Value) bool {
+	if vm.FunctionProtoHasInstance.typ == TypeUndefined {
+		return false
+	}
+	key := NewSymbolKey(vm.SymbolHasInstance)
+	var proto Value
+	switch c.Type() {
+	case TypeClosure:
+		cl := c.AsClosure()
+		if cl == nil || cl.Fn == nil {
+			return false
+		}
+		if cl.Properties != nil && cl.Properties.HasOwnByKey(key) {
+			return false
+		}
+		if cl.Fn.Properties != nil && cl.Fn.Properties.HasOwnByKey(key) {
+			return false
+		}
+		proto = cl.GetProto()
+	case TypeFunction:
+		fn := c.AsFunction()
+		if fn == nil || (fn.Properties != nil && fn.Properties.HasOwnByKey(key)) {
+			return false
+		}
+		proto = fn.Prototype
+	default:
+		return false
+	}
+	return vm.functionProtoOrDefault(proto).Is(vm.FunctionPrototype)
+}
+
 // functionProtoOrDefault normalises an unset function [[Prototype]] to
 // Function.prototype so the walk still reaches the intrinsics.
 func (vm *VM) functionProtoOrDefault(proto Value) Value {
