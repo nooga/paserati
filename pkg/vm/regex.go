@@ -151,10 +151,22 @@ func compileRegexEngines(pattern, flags string) *cachedCompiledRegex {
 	groupNames, captureCount := analysis.CaptureNames, analysis.CaptureCount
 	pattern = analysis.Engine
 
+	// Neither engine's multiline mode knows CR, U+2028 or U+2029 as line
+	// terminators, so the m flag's anchors are respelled as lookarounds,
+	// which only regexp2 can run (see regex_multiline.go).
+	needRegexp2 := false
+	if hasMultilineAnchor(flags, pattern) {
+		pattern = rewriteMultilineAnchors(pattern)
+		flags = strings.ReplaceAll(flags, "m", "")
+		needRegexp2 = true
+	}
+
 	// Try Go's standard regexp (RE2) first - it's faster
-	goPattern, err := translateJSFlagsToGo(pattern, flags)
-	if err == nil {
-		compiledRegex, _ = regexp.Compile(goPattern)
+	if !needRegexp2 {
+		goPattern, err := translateJSFlagsToGo(pattern, flags)
+		if err == nil {
+			compiledRegex, _ = regexp.Compile(goPattern)
+		}
 	}
 
 	// If RE2 failed, try regexp2 (full ECMAScript support). The fallback is
