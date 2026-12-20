@@ -250,7 +250,11 @@ const (
 	// --- END NEW ---
 
 	// --- NEW: Object Enumeration Support ---
-	OpGetOwnKeys OpCode = 60 // Rx Ry: Get own enumerable property names of object in Ry, store array in Rx
+	OpGetOwnKeys OpCode = 60 // Rx Ry Rz: Get own enumerable property names of object in Ry, store array in Rx; Rz = whether a Proxy lies on its prototype chain (for-in)
+	// OpForInHasKey Rx Ry Rz: Rx = key Ry is still an own property somewhere along Rz's
+	// prototype chain ([[GetOwnProperty]] at each link, so Proxy traps are used). for-in
+	// emits it instead of OpIn when OpGetOwnKeys reported a Proxy on the chain.
+	OpForInHasKey OpCode = 221
 	// --- END NEW ---
 
 	// --- NEW: Array Slice Support for Rest Elements ---
@@ -647,6 +651,8 @@ func (op OpCode) String() string {
 		return "OpSpreadCallMethod"
 	case OpGetOwnKeys:
 		return "OpGetOwnKeys"
+	case OpForInHasKey:
+		return "OpForInHasKey"
 	case OpArraySlice:
 		return "OpArraySlice"
 	case OpArraySpread:
@@ -1527,8 +1533,8 @@ func (c *Chunk) disassembleInstruction(builder *strings.Builder, offset int) int
 		return c.newInstruction(builder, instruction.String(), offset)
 	case OpSpreadNew:
 		return c.spreadNewInstruction(builder, instruction.String(), offset) // Rx ConstructorReg SpreadArgReg Flags
-	case OpGetOwnKeys:
-		return c.registerRegisterInstruction(builder, instruction.String(), offset)
+	case OpGetOwnKeys, OpForInHasKey:
+		return c.registerRegisterRegisterInstruction(builder, instruction.String(), offset)
 	// --- END NEW ---
 
 	// --- NEW: Global Variable Operations Disassembly ---
