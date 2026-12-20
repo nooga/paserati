@@ -408,6 +408,15 @@ func (p *Parser) parseJSDocImports(src string, start, end int, tags []jsdocRawTa
 // imports ahead of its statements; a module exports its typedefs like tsc.
 func (p *Parser) prependJSDocDeclarations(program *Program) {
 	imports, aliases := p.parseJSDocDeclarations()
+	if len(p.pendingTypeTags) > 0 {
+		var plain []*TypeAliasStatement
+		for _, a := range aliases {
+			if ta, ok := a.(*TypeAliasStatement); ok {
+				plain = append(plain, ta)
+			}
+		}
+		p.applyPendingTypeTags(plain)
+	}
 	if len(imports) == 0 && len(aliases) == 0 {
 		return
 	}

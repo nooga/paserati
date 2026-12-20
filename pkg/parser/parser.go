@@ -65,6 +65,9 @@ type Parser struct {
 	// jsFile marks a JavaScript source, where JSDoc tags type declarations;
 	// jsdocSub marks the throwaway parser of a JSDoc tag type.
 	jsFile, jsdocSub bool
+	// pendingTypeTags are the functions whose `@type {Alias}` tag waits for
+	// the file's typedefs (see applyPendingTypeTags).
+	pendingTypeTags []pendingTypeTag
 	// jsdocDiags collects the JSDoc tag errors of a JS file (see
 	// Program.JSDocDiagnostics); jsdocDiagAt dedupes them by position.
 	jsdocDiags []JSDocDiagnostic

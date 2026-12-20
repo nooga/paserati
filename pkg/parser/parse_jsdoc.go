@@ -537,36 +537,77 @@ func (p *Parser) applyJSDocTypeSignatureTo(rng [2]int, tps *[]*TypeParameter, pa
 		}
 		ft, ok := parsed.(*FunctionTypeExpression)
 		if !ok || ft == nil {
+			if id, isName := parsed.(*Identifier); isName && id != nil {
+				// A tag naming a @typedef or @callback of this file: applied
+				// once the file's declarations are known.
+				p.pendingTypeTags = append(p.pendingTypeTags, pendingTypeTag{name: id.Value, tps: tps, params: params, restp: restp, ret: ret})
+			}
 			return
 		}
-		if len((*tps)) == 0 {
-			*tps = ft.TypeParameters
-		}
-		hasThis := len((*params)) > 0 && (*params)[0].IsThis
-		if ft.ThisType != nil && !hasThis {
-			thisTok := &lexer.Token{Type: lexer.THIS, Literal: "this"}
-			*params = append([]*Parameter{{Token: thisTok, IsThis: true, TypeAnnotation: ft.ThisType}}, (*params)...)
-		}
-		i := 0
-		for _, prm := range *params {
-			if prm.IsThis {
+		applyFunctionTypeTo(ft, tps, params, restp, ret)
+		return
+	}
+}
+
+// pendingTypeTag is a function whose `@type {Name}` tag names a type alias.
+type pendingTypeTag struct {
+	name   string
+	tps    *[]*TypeParameter
+	params *[]*Parameter
+	restp  **RestParameter
+	ret    *Expression
+}
+
+// applyPendingTypeTags gives the functions tagged `@type {Alias}` the
+// signature of the file's non-generic function-typed @typedef or @callback.
+func (p *Parser) applyPendingTypeTags(aliases []*TypeAliasStatement) {
+	for _, pt := range p.pendingTypeTags {
+		for _, a := range aliases {
+			if a == nil || a.Name == nil || a.Name.Value != pt.name || len(a.TypeParameters) > 0 {
 				continue
 			}
-			if i < len(ft.Parameters) && prm.TypeAnnotation == nil && prm.Pattern == nil {
-				prm.TypeAnnotation = ft.Parameters[i]
-				if i < len(ft.OptionalParams) && ft.OptionalParams[i] {
-					prm.Optional = true
-				}
+			ty := a.Type
+			if obj, isObj := ty.(*ObjectTypeExpression); isObj && obj != nil && len(obj.Properties) == 1 && obj.Properties[0].IsCallSignature {
+				ty = obj.Properties[0].Type
 			}
-			i++
+			if ft, ok := ty.(*FunctionTypeExpression); ok && ft != nil {
+				applyFunctionTypeTo(ft, pt.tps, pt.params, pt.restp, pt.ret)
+			}
+			break
 		}
-		if (*restp) != nil && (*restp).TypeAnnotation == nil && ft.RestParameter != nil && i >= len(ft.Parameters) {
-			(*restp).TypeAnnotation = ft.RestParameter
+	}
+	p.pendingTypeTags = nil
+}
+
+// applyFunctionTypeTo gives a function the parameter, return and `this` types
+// of a function type that its parameters and return type leave unwritten.
+func applyFunctionTypeTo(ft *FunctionTypeExpression, tps *[]*TypeParameter, params *[]*Parameter, restp **RestParameter, ret *Expression) {
+	if len((*tps)) == 0 {
+		*tps = ft.TypeParameters
+	}
+	hasThis := len((*params)) > 0 && (*params)[0].IsThis
+	if ft.ThisType != nil && !hasThis {
+		thisTok := &lexer.Token{Type: lexer.THIS, Literal: "this"}
+		*params = append([]*Parameter{{Token: thisTok, IsThis: true, TypeAnnotation: ft.ThisType}}, (*params)...)
+	}
+	i := 0
+	for _, prm := range *params {
+		if prm.IsThis {
+			continue
 		}
-		if (*ret) == nil {
-			*ret = ft.ReturnType
+		if i < len(ft.Parameters) && prm.TypeAnnotation == nil && prm.Pattern == nil {
+			prm.TypeAnnotation = ft.Parameters[i]
+			if i < len(ft.OptionalParams) && ft.OptionalParams[i] {
+				prm.Optional = true
+			}
 		}
-		return
+		i++
+	}
+	if (*restp) != nil && (*restp).TypeAnnotation == nil && ft.RestParameter != nil && i >= len(ft.Parameters) {
+		(*restp).TypeAnnotation = ft.RestParameter
+	}
+	if (*ret) == nil {
+		*ret = ft.ReturnType
 	}
 }
 

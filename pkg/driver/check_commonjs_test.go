@@ -72,6 +72,22 @@ func TestJSScriptGlobalsAndImplicitNamespaces(t *testing.T) {
 	}
 }
 
+// Members a JavaScript class or constructor function declares: through a
+// `var self = this` alias, through `C.prototype.p = v` on a class, and as an
+// expando on a global class another file declares.
+func TestJSMemberDeclarations(t *testing.T) {
+	got := checkJSFiles(t, map[string]string{
+		"a.js": "class C {\n  constructor() { var self = this; self.x = 1; }\n}\nC.prototype.late = undefined;\n" +
+			"function F() { var that = this; that.y = 2; }\n" +
+			"const c = new C();\nc.x; c.late; c.nope;\nconst f = new F();\nf.y; f.nope2;\n",
+		"b.js": "C.Inner = class {};\nvar r = C.Inner;\n",
+	}, "a.js", "b.js")
+	want := []string{"a.js:7 TS2339", "a.js:9 TS2339"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("diagnostics = %v, want %v", got, want)
+	}
+}
+
 // `module.exports = fn` is the module itself; `module.exports.x = v` adds a
 // property to it.
 func TestCommonJSModuleExportsFunction(t *testing.T) {
