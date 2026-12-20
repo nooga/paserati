@@ -94,13 +94,18 @@ func (c *Checker) collectJSConstructors(program *parser.Program) {
 	walk(program)
 	for name, fn := range fns {
 		var walkThis func(n parser.Node)
+		var aliases map[string]bool
 		walkThis = func(n parser.Node) {
 			switch d := n.(type) {
 			case *parser.FunctionLiteral, *parser.ClassDeclaration, *parser.ClassExpression:
 				return
 			case *parser.AssignmentExpression:
 				if m, ok := d.Left.(*parser.MemberExpression); ok && d.Operator == "=" {
-					if _, ok := m.Object.(*parser.ThisExpression); ok {
+					_, isThis := m.Object.(*parser.ThisExpression)
+					if id, isIdent := m.Object.(*parser.Identifier); isIdent && aliases[id.Value] {
+						isThis = true // `var self = this; self.x = v`
+					}
+					if isThis {
 						if id, ok := m.Property.(*parser.Identifier); ok {
 							add(name, id.Value)
 						}
@@ -111,6 +116,7 @@ func (c *Checker) collectJSConstructors(program *parser.Program) {
 		}
 		for _, f := range append([]*parser.FunctionLiteral{fn}, protoFns[name]...) {
 			if f.Body != nil {
+				aliases = parser.ThisAliases(f.Body.Statements)
 				walkThis(f.Body)
 			}
 		}

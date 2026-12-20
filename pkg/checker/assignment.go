@@ -15,6 +15,7 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 		return
 	}
 	if c.jsSource && node.Operator == "=" {
+		c.declareClassPrototypeMember(node.Left)
 		if _, whole, ok := commonJSExportTarget(node.Left); ok && whole {
 			// FIXME: `var m = module.exports = v` binds m to the exports,
 			// whose members later assignments to m declare; m stays any.
@@ -814,6 +815,26 @@ func collectExpandoNames(program *parser.Program) map[string]map[string]bool {
 		forEachChildInScope(n, walk)
 	}
 	walk(program)
+	if js && !programHasModuleSyntax(program) {
+		// A JavaScript script's top-level `X.p = v` declares p on X even when
+		// X is a global another file declares (a class or function there).
+		declared := declaredNamesIn(program)
+		for _, stmt := range program.Statements {
+			es, ok := stmt.(*parser.ExpressionStatement)
+			if !ok {
+				continue
+			}
+			as, ok := es.Expression.(*parser.AssignmentExpression)
+			if !ok || as.Operator != "=" {
+				continue
+			}
+			if m, ok := as.Left.(*parser.MemberExpression); ok {
+				if obj, ok := m.Object.(*parser.Identifier); ok && !declared[obj.Value] {
+					declare(obj.Value)
+				}
+			}
+		}
+	}
 	for name, props := range names {
 		for p := range assigned[name] {
 			props[p] = true

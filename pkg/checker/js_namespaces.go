@@ -46,6 +46,48 @@ func (c *Checker) declareImplicitJSNamespaces(program *parser.Program, env *Envi
 	}
 }
 
+// declareClassPrototypeMember makes `C.prototype.p = v` declare an instance
+// property p on a class C (tsc's prototype property assignment declaration)
+// before the assignment is checked.
+// FIXME: p is any; tsc types it by the assigned value.
+func (c *Checker) declareClassPrototypeMember(left parser.Expression) {
+	m, ok := left.(*parser.MemberExpression)
+	if !ok {
+		return
+	}
+	inner, ok := m.Object.(*parser.MemberExpression)
+	if !ok {
+		return
+	}
+	if p, ok := inner.Property.(*parser.Identifier); !ok || p.Value != "prototype" {
+		return
+	}
+	cls, ok := inner.Object.(*parser.Identifier)
+	prop, ok2 := m.Property.(*parser.Identifier)
+	if !ok || !ok2 || prop.Value == "constructor" {
+		return
+	}
+	t, _, found := c.env.Resolve(cls.Value)
+	if !found {
+		return
+	}
+	ctor, ok := t.(*types.ObjectType)
+	if !ok || !ctor.IsClassConstructor() {
+		return
+	}
+	sigs := ctor.ConstructSigs()
+	if len(sigs) == 0 {
+		return
+	}
+	inst, ok := sigs[0].ReturnType.(*types.ObjectType)
+	if !ok {
+		return
+	}
+	if _, has := inst.EffectiveProperty(prop.Value); !has {
+		inst.WithClassMember(prop.Value, types.Any, types.AccessPublic, false, false)
+	}
+}
+
 // assignmentRootIdentifier is the identifier at the root of a property
 // assignment target `X.a.b` (at least one member deep), or "".
 func assignmentRootIdentifier(left parser.Expression) string {
