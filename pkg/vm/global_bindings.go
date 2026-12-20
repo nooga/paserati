@@ -55,6 +55,14 @@ func (vm *VM) reflectScriptVars(chunk *Chunk) {
 	if chunk.IsModule || len(chunk.VarGlobalIndices) == 0 || vm.GlobalObject == nil {
 		return
 	}
+	// Running the same script again (a REPL line, a benchmark loop, a host
+	// re-evaluating a chunk) finds every var already mirrored: the watch keeps
+	// the property current through Heap.Set, and the only ways a mirror goes
+	// away (ClearUserGlobals, a delete that unmirrors) also drop its watch.
+	// Without this check each run walks the whole name map, builtins included.
+	if vm.allMirrored(chunk.VarGlobalIndices) {
+		return
+	}
 	isVar := make(map[int]bool, len(chunk.VarGlobalIndices))
 	for _, idx := range chunk.VarGlobalIndices {
 		isVar[int(idx)] = true
@@ -64,6 +72,29 @@ func (vm *VM) reflectScriptVars(chunk *Chunk) {
 			vm.mirrorGlobalVar(idx, name, false)
 		}
 	}
+}
+
+// allMirrored reports whether every slot in idxs already mirrors onto the
+// global object.
+func (vm *VM) allMirrored(idxs []uint16) bool {
+	g, h := vm.GlobalObject, vm.heap
+	for _, i := range idxs {
+		idx := int(i)
+		if idx >= len(h.watch) {
+			return false
+		}
+		found := false
+		for _, b := range h.watch[idx] {
+			if b.ns == g {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // canDeclareGlobalFunction is CanDeclareGlobalFunction (ECMA-262
