@@ -9397,6 +9397,28 @@ startExecution:
 					}
 				}
 
+			case TypeBigInt:
+				frame.ip = ip
+				res, handled, gerr := vm.getIndexOnBigInt(baseVal, indexVal)
+				if !handled {
+					// The key's own toString/valueOf threw.
+					if vm.unwinding {
+						return InterpretRuntimeError, Undefined
+					}
+					vm.handlerFound = false
+					goto reloadFrame
+				}
+				if gerr != nil {
+					if ee, ok := gerr.(ExceptionError); ok {
+						vm.throwException(ee.GetExceptionValue())
+					}
+					if vm.unwinding {
+						return InterpretRuntimeError, Undefined
+					}
+					goto reloadFrame
+				}
+				registers[destReg] = res
+
 			default:
 				// Check if we're trying to index null or undefined - throw TypeError per ECMAScript spec
 				// IMPORTANT: Per ECMAScript, throw TypeError BEFORE calling ToPropertyKey on the index
