@@ -1604,6 +1604,7 @@ func (o *PlainObject) SetPrototype(proto Value) bool {
 		}
 	}
 	// Step 8: Set O.[[Prototype]] to V
+	notePlainPrototype(proto)
 	o.prototype = proto
 	return true
 }
@@ -1988,6 +1989,7 @@ func NewObject(proto Value) Value {
 		// Functions are valid prototypes in JavaScript since they are objects
 		prototype = proto
 	}
+	notePlainPrototype(prototype)
 	plainObj := &PlainObject{prototype: prototype, shape: RootShape, extensible: true}
 	return Value{typ: TypeObject, obj: unsafe.Pointer(plainObj)}
 }
