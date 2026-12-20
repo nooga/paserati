@@ -1,5 +1,7 @@
 package vm
 
+import "sync/atomic"
+
 // Generic [[Prototype]] chain traversal for arbitrary object-kind values.
 //
 // Most VM chain walks are written for PlainObject/DictObject only, since that
@@ -413,10 +415,27 @@ func (vm *VM) PlainObjectHasProperty(po *PlainObject, name string) bool {
 	}
 }
 
+// proxyOnPlainChain is set the first time any plain object gets a Proxy as its
+// [[Prototype]], and is never cleared. Until then no plain chain can reach a
+// Proxy, so the walks below answer Undefined without walking: ordinary [[Set]]
+// runs plainChainProxyFor on every property add, and almost no program puts a
+// Proxy on a prototype chain. PlainObject.prototype is written only by
+// NewObject and SetPrototype, which both set the flag.
+var proxyOnPlainChain atomic.Bool
+
+func notePlainPrototype(proto Value) {
+	if proto.typ == TypeProxy {
+		proxyOnPlainChain.Store(true)
+	}
+}
+
 // plainChainProxy follows po's [[Prototype]] links through plain objects and
 // returns the first Proxy it meets, or Undefined when the chain ends (or
 // leaves plain objects) without one.
 func plainChainProxy(po *PlainObject) Value {
+	if !proxyOnPlainChain.Load() {
+		return Undefined
+	}
 	cur := po.GetPrototype()
 	for i := 0; i < 10000; i++ {
 		switch cur.Type() {
@@ -434,6 +453,9 @@ func plainChainProxy(po *PlainObject) Value {
 // plainChainProxyFor is plainChainProxy for one key: it returns the Proxy only
 // when no plain object before it (po included) has key as an own property.
 func plainChainProxyFor(po *PlainObject, key PropertyKey) Value {
+	if !proxyOnPlainChain.Load() {
+		return Undefined
+	}
 	cur := po
 	for i := 0; i < 10000; i++ {
 		if cur.HasOwnByKey(key) {
