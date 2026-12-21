@@ -75,22 +75,34 @@ func (vm *VM) reflectScriptVars(chunk *Chunk) {
 }
 
 // allMirrored reports whether every slot in idxs already mirrors onto the
-// global object.
+// global object: the slot has a watch on it, and the property the watch writes
+// is still there as a data property holding the slot's value. The second half
+// matters because the property can go without the watch: deleting it through
+// a Proxy around globalThis removes it from the global object directly. Any
+// doubt returns false, and reflectScriptVars then takes the full path.
 func (vm *VM) allMirrored(idxs []uint16) bool {
 	g, h := vm.GlobalObject, vm.heap
 	for _, i := range idxs {
 		idx := int(i)
-		if idx >= len(h.watch) {
+		if idx >= len(h.watch) || idx >= len(h.values) {
 			return false
 		}
-		found := false
+		name := ""
 		for _, b := range h.watch[idx] {
 			if b.ns == g {
-				found = true
+				name = b.name
 				break
 			}
 		}
-		if !found {
+		if name == "" {
+			return false
+		}
+		fi := g.shape.lookupStringField(name)
+		if fi < 0 {
+			return false
+		}
+		f := g.shape.fields[fi]
+		if f.isAccessor || f.offset >= len(g.properties) || !g.properties[f.offset].Is(h.values[idx]) {
 			return false
 		}
 	}
