@@ -145,7 +145,36 @@ func (vm *VM) intrinsicHasInstance(c Value) bool {
 	default:
 		return false
 	}
-	return vm.functionProtoOrDefault(proto).Is(vm.FunctionPrototype)
+	if !vm.functionProtoOrDefault(proto).Is(vm.FunctionPrototype) {
+		return false
+	}
+	return vm.functionProtoHasLockedIntrinsic(key)
+}
+
+// functionProtoHasLockedIntrinsic reports whether the active realm's
+// Function.prototype owns @@hasInstance as the intrinsic, non-writable and
+// non-configurable. FunctionProtoHasInstance is VM-wide, but a realm built
+// without the standard initializers has a Function.prototype without it, and a
+// script there may install its own handler.
+func (vm *VM) functionProtoHasLockedIntrinsic(key PropertyKey) bool {
+	if vm.FunctionPrototype.typ != TypeObject {
+		return false
+	}
+	fp := vm.FunctionPrototype.AsPlainObject()
+	if fp == vm.hasInstanceLockedProto {
+		return true
+	}
+	i := fp.shape.findKey(key)
+	if i < 0 {
+		return false
+	}
+	f := fp.shape.fields[i]
+	if f.isAccessor || f.writable || f.configurable || f.offset >= len(fp.properties) ||
+		!fp.properties[f.offset].Is(vm.FunctionProtoHasInstance) {
+		return false
+	}
+	vm.hasInstanceLockedProto = fp
+	return true
 }
 
 // functionProtoOrDefault normalises an unset function [[Prototype]] to
