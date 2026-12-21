@@ -168,7 +168,7 @@ func (vm *VM) functionProtoHasLockedIntrinsic(key PropertyKey) bool {
 	if fp == nil {
 		return false
 	}
-	if fp == vm.hasInstanceLockedProto {
+	if fp == vm.hasInstanceLockedProto && vm.hasInstanceLockedFor.Is(vm.FunctionProtoHasInstance) {
 		return true
 	}
 	i := fp.shape.findKey(key)
@@ -181,6 +181,7 @@ func (vm *VM) functionProtoHasLockedIntrinsic(key PropertyKey) bool {
 		return false
 	}
 	vm.hasInstanceLockedProto = fp
+	vm.hasInstanceLockedFor = vm.FunctionProtoHasInstance
 	return true
 }
 

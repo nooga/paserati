@@ -403,11 +403,6 @@ type VM struct {
 	// (non-writable, non-configurable). OpInstanceof skips the call when the
 	// resolved handler is this function and runs OrdinaryHasInstance inline.
 	FunctionProtoHasInstance Value
-	// hasInstanceLockedProto is the last Function.prototype found to own
-	// FunctionProtoHasInstance as a non-writable, non-configurable data
-	// property (see intrinsicHasInstance). Such a property can never change,
-	// so the check holds for that object for good.
-	hasInstanceLockedProto *PlainObject
 	SymbolMatch              Value
 	SymbolMatchAll           Value
 	SymbolReplace            Value
@@ -417,6 +412,15 @@ type VM struct {
 	SymbolAsyncIterator      Value
 	SymbolDispose            Value
 	SymbolAsyncDispose       Value
+
+	// hasInstanceLockedProto is the last Function.prototype found to own
+	// hasInstanceLockedFor as a non-writable, non-configurable data property
+	// (see intrinsicHasInstance). Such a property can never change, so the
+	// check holds for that pair for good. The pair matters: NewContext
+	// replaces FunctionProtoHasInstance, and the old realm's handler is then
+	// no longer the intrinsic.
+	hasInstanceLockedProto *PlainObject
+	hasInstanceLockedFor   Value
 
 	// %ThrowTypeError% intrinsic - singleton function used for strict mode arguments callee/caller
 	// Per ECMAScript spec, this function is NOT extensible (unlike normal functions)
