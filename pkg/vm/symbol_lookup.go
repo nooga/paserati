@@ -157,10 +157,17 @@ func (vm *VM) intrinsicHasInstance(c Value) bool {
 // without the standard initializers has a Function.prototype without it, and a
 // script there may install its own handler.
 func (vm *VM) functionProtoHasLockedIntrinsic(key PropertyKey) bool {
-	if vm.FunctionPrototype.typ != TypeObject {
+	// Function.prototype is itself a function, its own properties in a side
+	// table; OwnPropertiesTable covers that and a plain-object prototype alike.
+	var fp *PlainObject
+	if vm.FunctionPrototype.typ == TypeObject {
+		fp = vm.FunctionPrototype.AsPlainObject()
+	} else {
+		fp = OwnPropertiesTable(vm.FunctionPrototype)
+	}
+	if fp == nil {
 		return false
 	}
-	fp := vm.FunctionPrototype.AsPlainObject()
 	if fp == vm.hasInstanceLockedProto {
 		return true
 	}
