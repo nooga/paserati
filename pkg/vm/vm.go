@@ -403,6 +403,11 @@ type VM struct {
 	// (non-writable, non-configurable). OpInstanceof skips the call when the
 	// resolved handler is this function and runs OrdinaryHasInstance inline.
 	FunctionProtoHasInstance Value
+	// hasInstanceLockedProto is the last Function.prototype found to own
+	// FunctionProtoHasInstance as a non-writable, non-configurable data
+	// property (see intrinsicHasInstance). Such a property can never change,
+	// so the check holds for that object for good.
+	hasInstanceLockedProto *PlainObject
 	SymbolMatch              Value
 	SymbolMatchAll           Value
 	SymbolReplace            Value
