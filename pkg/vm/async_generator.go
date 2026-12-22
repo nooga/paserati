@@ -86,8 +86,8 @@ func (vm *VM) awaitPromiseResolve(v Value) (*PromiseObject, error) {
 // thenGo is PerformPromiseThen with Go reactions and no result promise.
 func (vm *VM) thenGo(p *PromiseObject, onFulfilled, onRejected func(Value)) {
 	st := p.addAwaitReactions(
-		PromiseReaction{Handler: Undefined, Resolve: onFulfilled, Reject: func(Value) {}},
-		PromiseReaction{Handler: Undefined, Resolve: func(Value) {}, Reject: onRejected},
+		PromiseReaction{Handler: Undefined, Resolve: onFulfilled, Reject: func(Value) {}, realm: vm.currentRealm},
+		PromiseReaction{Handler: Undefined, Resolve: func(Value) {}, Reject: onRejected, realm: vm.currentRealm},
 	)
 	switch st {
 	case PromiseFulfilled:
@@ -321,6 +321,10 @@ func (vm *VM) agRun(g *GeneratorObject, kind asyncGenKind, value Value) {
 		vm.ClearErrors()
 		vm.agFinishBody(g)
 		g.asyncState = agDrainingQueue
+		if vm.Interrupted() {
+			g.asyncQueue, g.asyncState = nil, agCompleted
+			return
+		}
 		vm.agCompleteStep(g, agThrow, vm.ExceptionValueFromError(err), true)
 		vm.agDrainQueue(g)
 		return

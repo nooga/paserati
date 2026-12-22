@@ -124,6 +124,11 @@ type Realm struct {
 	// private instance of its compiled chunk. The VM works on the current
 	// realm's maps (see WithRealm).
 	ModuleContexts     map[string]*ModuleContext
+
+	// Microtasks is where the jobs of this realm's functions are queued, nil
+	// for the shared queue. Set it before the realm runs code.
+	Microtasks MicrotaskQueue
+
 	deferredNamespaces map[string]Value
 	// realmExports holds, per module record, the export values a host module
 	// built for this realm (see RealmExporter).

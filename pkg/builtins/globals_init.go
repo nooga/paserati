@@ -165,8 +165,8 @@ func (g *GlobalsInitializer) InitRuntime(ctx *RuntimeContext) error {
 			return vm.Undefined, vmInstance.NewTypeError("The callback provided as parameter 1 is not a function.")
 		}
 		callback := args[0]
-		rt := vmInstance.GetAsyncRuntime()
-		rt.ScheduleMicrotask(func() {
+		realm, _ := vmInstance.GetFunctionRealm(callback)
+		vmInstance.EnqueueJob(realm, func() {
 			_, _ = vmInstance.Call(callback, vm.Undefined, nil)
 		})
 		return vm.Undefined, nil

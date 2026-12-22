@@ -37,9 +37,9 @@ func (vm *VM) GetAsyncRuntime() runtime.AsyncRuntime {
 func (vm *VM) DrainMicrotasks() {
 	rt := vm.GetAsyncRuntime()
 	iterations := 0
-	for !vm.cancelled.Load() && rt.RunUntilIdle() {
+	for !vm.halt.Load() && rt.RunUntilIdle() {
 		iterations++
-		if iterations > 1000 {
+		if iterations > 1000 && !vm.interrupts.active() {
 			break // Safety: prevent infinite microtask loops
 		}
 	}
@@ -51,9 +51,9 @@ func (vm *VM) DrainUntilIdle() {
 	rt := vm.GetAsyncRuntime()
 	iterations := 0
 	for {
-		// A cancelled VM (a host timeout) stops draining; otherwise a job
-		// that keeps queueing jobs would run forever.
-		if vm.cancelled.Load() {
+		// A cancelled VM or run (a host timeout) stops draining; otherwise a
+		// job that keeps queueing jobs would run forever.
+		if vm.halt.Load() {
 			return
 		}
 		if rt.RunNextTicks() {

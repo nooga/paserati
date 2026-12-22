@@ -22,6 +22,9 @@ var osExit = os.Exit
 // (#484). Without this, vmInstance.Call's error return was discarded and the
 // process kept running silently, as if the throw never happened.
 func reportUncaughtTimerException(vmInstance *vm.VM, err error) {
+	if vmInstance.Interrupted() {
+		return // whoever interrupted the run reports that
+	}
 	fmt.Fprintln(os.Stderr, vmInstance.FormatUncaughtCallError(err))
 	osExit(1)
 }

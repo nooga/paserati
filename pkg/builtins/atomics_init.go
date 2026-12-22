@@ -400,7 +400,7 @@ func atomicsDoWait(vmi *vm.VM, async bool, args []vm.Value) (vm.Value, error) {
 				case <-w.ch:
 					return
 				case <-ticker.C:
-					if vmi.CheckCancelled() != nil {
+					if vmi.Cancelled() {
 						giveUp()
 						return
 					}

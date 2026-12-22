@@ -25,6 +25,7 @@ type PromiseReaction struct {
 	Handler Value       // Function to call (onFulfilled or onRejected)
 	Resolve func(Value) // Resolve the chained promise
 	Reject  func(Value) // Reject the chained promise
+	realm   *Realm      // whose job this is (see microtasks.go)
 }
 
 // PromiseObject represents a JavaScript Promise
@@ -321,7 +322,7 @@ func (vm *VM) resolvePromise(promise *PromiseObject, value Value) {
 // reject runs first wins - that is what trySettle already enforces - and a
 // throw from `then` rejects, but only if nothing has settled the promise yet.
 func (vm *VM) scheduleThenableJob(promise *PromiseObject, thenable Value, then Value) {
-	vm.GetAsyncRuntime().ScheduleMicrotask(func() {
+	vm.EnqueueJob(vm.jobRealm(then, Undefined), func() {
 		resolve, reject := vm.CreateResolvingFunctions(promise)
 		if _, err := vm.Call(then, thenable, []Value{resolve, reject}); err != nil {
 			reason := NewString(err.Error())
@@ -387,8 +388,8 @@ func (vm *VM) PerformPromiseThen(p *PromiseObject, onFulfilled, onRejected, capR
 		}
 		return Undefined
 	}
-	fulfill := PromiseReaction{Handler: handler(onFulfilled), Resolve: settle(capResolve), Reject: settle(capReject)}
-	reject := PromiseReaction{Handler: handler(onRejected), Resolve: settle(capResolve), Reject: settle(capReject)}
+	fulfill := PromiseReaction{Handler: handler(onFulfilled), Resolve: settle(capResolve), Reject: settle(capReject), realm: vm.jobRealm(onFulfilled, onRejected)}
+	reject := PromiseReaction{Handler: handler(onRejected), Resolve: settle(capResolve), Reject: settle(capReject), realm: vm.jobRealm(onRejected, onFulfilled)}
 	if p.addReaction(true, fulfill) == PromiseFulfilled {
 		vm.triggerPromiseReactions(p, true)
 	}
@@ -400,6 +401,9 @@ func (vm *VM) PerformPromiseThen(p *PromiseObject, onFulfilled, onRejected, capR
 // rejectPromise rejects a promise with a reason. Safe to call from any
 // goroutine (see PromiseObject's mu doc comment).
 func (vm *VM) rejectPromise(promise *PromiseObject, reason Value) {
+	if vm.isInterruptError(reason) {
+		return // see interrupt.go
+	}
 	if promise.trySettle(PromiseRejected, reason) {
 		vm.trackRejection(promise)
 		vm.triggerPromiseReactions(promise, false)
@@ -420,11 +424,10 @@ func (vm *VM) triggerPromiseReactions(promise *PromiseObject, isFulfilled bool) 
 	}
 	value := promise.GetResult()
 
-	rt := vm.GetAsyncRuntime()
 	for _, reaction := range reactions {
 		reaction := reaction // Capture for closure
 
-		rt.ScheduleMicrotask(func() {
+		vm.EnqueueJob(reaction.realm, func() {
 			if reaction.Handler.Type() == 0 || reaction.Handler.Type() == TypeUndefined {
 				// No handler - pass through
 				if isFulfilled {
@@ -545,6 +548,7 @@ func (vm *VM) PromiseThenWith(thisPromise Value, onFulfilled, onRejected Value, 
 				Reject: func(r Value) {
 					_, _ = vm.Call(reject, Undefined, []Value{r})
 				},
+				realm: vm.jobRealm(onFulfilled, onRejected),
 			}
 			// addReaction appends and reports the current state atomically -
 			// see its doc comment for why a separate State check afterward
@@ -569,6 +573,7 @@ func (vm *VM) PromiseThenWith(thisPromise Value, onFulfilled, onRejected Value, 
 				Reject: func(r Value) {
 					_, _ = vm.Call(reject, Undefined, []Value{r})
 				},
+				realm: vm.jobRealm(onRejected, onFulfilled),
 			}
 			if promise.addReaction(false, reaction) == PromiseRejected {
 				vm.triggerPromiseReactions(promise, false)
