@@ -152,6 +152,7 @@ type functionContext struct {
 	loopDepth, switchDep  int
 	activeLabels          map[string]bool
 	nestingDepth          int
+	immediateFunctions    int
 	nonArrowFunctionDepth int
 	innermostArrow        bool
 	crossFunctionTargets  bool
@@ -171,6 +172,7 @@ func (c *Checker) saveFunctionContext() functionContext {
 		switchDep:             c.switchDepth,
 		activeLabels:          c.activeLabels,
 		nestingDepth:          c.functionNestingDepth,
+		immediateFunctions:    c.immediateFunctions,
 		nonArrowFunctionDepth: c.nonArrowFunctionDepth,
 		innermostArrow:        c.innermostFunctionIsArrow,
 		crossFunctionTargets:  c.crossFunctionTargets,
@@ -186,6 +188,7 @@ func (c *Checker) saveFunctionContext() functionContext {
 	c.switchDepth = 0
 	c.activeLabels = map[string]bool{}
 	c.functionNestingDepth = 0
+	c.immediateFunctions = 0
 	c.nonArrowFunctionDepth = 0
 	c.innermostFunctionIsArrow = false
 	c.crossFunctionTargets = false
@@ -205,6 +208,7 @@ func (c *Checker) restoreFunctionContext(s functionContext) {
 	c.switchDepth = s.switchDep
 	c.activeLabels = s.activeLabels
 	c.functionNestingDepth = s.nestingDepth
+	c.immediateFunctions = s.immediateFunctions
 	c.nonArrowFunctionDepth = s.nonArrowFunctionDepth
 	c.innermostFunctionIsArrow = s.innermostArrow
 	c.crossFunctionTargets = s.crossFunctionTargets

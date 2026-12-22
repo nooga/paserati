@@ -208,3 +208,63 @@ const j: object = { m() {}, m: 1 };
 		"a.ts:5 TS2300", "a.ts:5 TS2300", "a.ts:5 TS1119", "a.ts:6 TS1119",
 		"a.ts:8 TS2300", "a.ts:8 TS2300", "a.ts:8 TS1118", "a.ts:9 TS1117", "a.ts:10 TS1119")
 }
+
+// A let or const read before its declaration (TS2448) is also unassigned there
+// (TS2454), unless its type admits undefined, it was assigned first, or the
+// code never runs. A function called on the spot does not defer its uses.
+func TestUseBeforeDeclarationIsUnassigned(t *testing.T) {
+	wantCheck(t, map[string]string{"a.ts": `l1; let l1 = 1;
+function f() { c2; const c2 = {}; const u = () => c3; c3; const c3 = 1; }
+{ c4; const c4 = 1; }
+for (const q of q) {}
+const [d1 = d2, d2] = [1, 2];
+c7; const c7: any = 1; c8; const c8: number | undefined = 1;
+typeof c9; const c9 = 1;
+namespace N { n1; const n1 = 1; }
+let s1: number = s1;
+a1 = 2; a1; let a1 = 1;
+(() => { i1; })(); let i1 = 1;
+x1!; let x1 = 1;
+function g() { return; r1; const r1 = 1; }
+(() => { j1; })(); let j1 = 1;
+(function () { i2; })(); let i2 = 1;
+function g2() { return; q1; const q1 = 1; }
+function h() { return; let r2: number; r2; }
+function k() { throw 1; r3; let r3 = 1; }
+(async () => { i4; })(); let i4 = 1;
+export {};
+`}, "a.ts",
+		"a.ts:1 TS2448",
+		"a.ts:1 TS2454",
+		"a.ts:2 TS2448",
+		"a.ts:2 TS2448",
+		"a.ts:2 TS2454",
+		"a.ts:2 TS2454",
+		"a.ts:3 TS2448",
+		"a.ts:3 TS2454",
+		"a.ts:4 TS2448",
+		"a.ts:4 TS7022",
+		"a.ts:5 TS2448",
+		"a.ts:6 TS2448",
+		"a.ts:6 TS2448",
+		"a.ts:7 TS2448",
+		"a.ts:7 TS2454",
+		"a.ts:8 TS2448",
+		"a.ts:8 TS2454",
+		"a.ts:9 TS2448",
+		"a.ts:9 TS2454",
+		"a.ts:10 TS2448",
+		"a.ts:10 TS2448",
+		"a.ts:11 TS2448",
+		"a.ts:11 TS2454",
+		"a.ts:12 TS2448",
+		"a.ts:13 TS2448",
+		"a.ts:14 TS2448",
+		"a.ts:14 TS2454",
+		"a.ts:15 TS2448",
+		"a.ts:15 TS2454",
+		"a.ts:16 TS2448",
+		"a.ts:18 TS2448",
+		"a.ts:19 TS2448",
+		"a.ts:19 TS2454")
+}
