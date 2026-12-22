@@ -250,3 +250,49 @@ func TestImportSettlesAtOnceWithoutAwait(t *testing.T) {
 		}
 	}
 }
+
+// TestImportsInJobs: a host can have import() run a module in a job, as the
+// standard has it, and still evaluate one at once itself (#799).
+func TestImportsInJobs(t *testing.T) {
+	p := newModuleSession(t, map[string]string{
+		"m":       `log("m runs"); export const v = 1;`,
+		"n":       `import("m"); log("n runs"); export const v = 2;`,
+		"fails":   `throw new Error("no");`,
+		"waiting": `await 0; export const v = 1;`,
+	})
+	p.SetSkipTypeCheck(true)
+	var lines []string
+	p.vmInstance.GlobalObject.SetOwn("log", vm.NewNativeFunction(1, false, "log", func(args []vm.Value) (vm.Value, error) {
+		lines = append(lines, args[0].ToString())
+		return vm.Undefined, nil
+	}))
+	p.vmInstance.EvaluateImportsInJobs(true)
+	p.vmInstance.GlobalObject.SetOwn("require", vm.NewNativeFunction(1, false, "require", func(args []vm.Value) (vm.Value, error) {
+		promise := p.vmInstance.ImportNow(args[0].ToString(), "").AsPromise()
+		switch promise.GetState() {
+		case vm.PromiseFulfilled:
+			return promise.Result, nil
+		case vm.PromiseRejected:
+			return vm.Undefined, p.vmInstance.NewExceptionError(promise.Result)
+		}
+		return vm.NewString("waiting"), nil
+	}))
+	_, errs := p.RunCode(`
+		log("require " + require("n").v);
+		const p = import("m");
+		log("after import()");
+		Promise.resolve().then(() => log("tick"));
+		log("m " + (await p).v);
+		try { require("fails"); } catch (e) { log(e.message); }
+		log(await import("fails").catch((e) => e.message));
+		log(require("waiting"));
+		log((await import("waiting")).v);
+	`, RunOptions{ModuleName: "/entry.js", Filename: "/entry.js"})
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	want := "n runs, require 2, after import(), m runs, tick, m 1, no, no, waiting, 1"
+	if got := strings.Join(lines, ", "); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}

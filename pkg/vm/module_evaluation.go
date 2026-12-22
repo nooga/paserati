@@ -259,7 +259,7 @@ func (ctx *ModuleContext) evaluationRoot() *ModuleContext {
 // whenEvaluated evaluates ctx if that has not been done and calls fn once it
 // is over (Evaluate, and PerformPromiseThen on its promise): in a job if the
 // module had to wait for something, otherwise before it returns. The spec has a
-// job in both cases; see dynamicImport.
+// job in both cases; see EvaluateImportsInJobs.
 func (vm *VM) whenEvaluated(ctx *ModuleContext, fn func(*moduleFailure)) {
 	vm.evaluateModule(ctx)
 	root := ctx.evaluationRoot()

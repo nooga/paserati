@@ -581,6 +581,7 @@ type VM struct {
 	// instantiated per realm (see InstantiateChunk) and run shared.
 	sharedModuleChunkFallbacks int
 	moduleLoader               ModuleLoader     // Reference to module loader for loading modules
+	importsInJobs              bool             // import() runs a module in a job (EvaluateImportsInJobs)
 	currentModulePath          string           // Currently executing module path (for module-scoped globals)
 	importMetaBaseDir          string           // FS resolver base dir; relative module paths Abs against this
 	importMetas                map[string]Value // module path -> its one import.meta object (created on first use)

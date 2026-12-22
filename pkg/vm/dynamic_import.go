@@ -25,6 +25,26 @@ var supportedImportAttributes = map[string]bool{"type": true}
 // namespace, rejecting it on any abrupt completion. modulePath is the module
 // the import() call appears in, which relative specifiers resolve against.
 func (vm *VM) dynamicImport(specifierValue, options Value, flags byte, modulePath string) Value {
+	return vm.importModule(specifierValue, options, flags, modulePath, vm.importsInJobs)
+}
+
+// EvaluateImportsInJobs chooses when import() runs a module that has not run
+// yet. The standard has it do so in a job, after the code that called it; that
+// is what on asks for. By default the module runs before import() returns, up
+// to its first wait, and hosts have come to read the promise at once to
+// implement a synchronous require() of a module. Such a host needs ImportNow
+// instead when it turns this on.
+func (vm *VM) EvaluateImportsInJobs(on bool) { vm.importsInJobs = on }
+
+// ImportNow is import(specifier) in the module with the path referrer, or in
+// none if that is "", except that the module always runs before it returns, up
+// to its first wait. The promise it returns is thus pending only if the module
+// or one it imports awaits something.
+func (vm *VM) ImportNow(specifier, referrer string) Value {
+	return vm.importModule(NewString(specifier), Undefined, ImportPhaseEvaluation, referrer, false)
+}
+
+func (vm *VM) importModule(specifierValue, options Value, flags byte, modulePath string, inJob bool) Value {
 	baseObj := NewObject(vm.PromisePrototype).AsPlainObject()
 	promiseObj := &PromiseObject{
 		Object:           baseObj.Object,
@@ -143,17 +163,21 @@ func (vm *VM) dynamicImport(specifierValue, options Value, flags byte, modulePat
 		vm.resolvePromise(promiseObj, vm.createDeferredNamespace(contextKey))
 		return promiseVal
 	}
-	// ContinueDynamicImport evaluates in a job. Here the module runs before
-	// import() returns, up to its first wait: hosts implement a synchronous
-	// require() of a module with import(), and read the promise at once.
-	vm.whenEvaluated(ctx, func(failure *moduleFailure) {
-		if failure != nil {
-			reject(vm.moduleFailureReason(failure, specifier))
-			return
-		}
-		// The module's one cached [[Namespace]] (GetModuleNamespace).
-		vm.resolvePromise(promiseObj, vm.createModuleNamespace(contextKey))
-	})
+	evaluate := func() {
+		vm.whenEvaluated(ctx, func(failure *moduleFailure) {
+			if failure != nil {
+				reject(vm.moduleFailureReason(failure, specifier))
+				return
+			}
+			// The module's one cached [[Namespace]] (GetModuleNamespace).
+			vm.resolvePromise(promiseObj, vm.createModuleNamespace(contextKey))
+		})
+	}
+	if inJob {
+		vm.scheduleInRealm(evaluate) // ContinueDynamicImport
+	} else {
+		evaluate()
+	}
 	return promiseVal
 }
 
