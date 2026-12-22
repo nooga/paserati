@@ -105,7 +105,8 @@ type readableStreamState struct {
 	errored    bool
 	errorValue vm.Value
 
-	locked bool
+	locked    bool
+	disturbed bool // read from or cancelled
 
 	underlyingSource vm.Value // Undefined if none was given
 
@@ -232,6 +233,7 @@ func (s *readableStreamState) desiredSizeValue(highWaterMark int) vm.Value {
 // pull() hook).
 func (s *readableStreamState) read() vm.Value {
 	s.mu.Lock()
+	s.disturbed = true
 	if len(s.queue) > 0 {
 		chunk := s.queue[0]
 		s.queue = s.queue[1:]
@@ -279,6 +281,7 @@ func (s *readableStreamState) read() vm.Value {
 // any.
 func (s *readableStreamState) cancel(reason vm.Value) vm.Value {
 	s.mu.Lock()
+	s.disturbed = true
 	if s.closed || s.errored {
 		s.mu.Unlock()
 		return s.vmInstance.NewResolvedPromise(vm.Undefined)
@@ -314,6 +317,17 @@ func (s *readableStreamState) cancel(reason vm.Value) vm.Value {
 		}
 	}
 	return s.vmInstance.NewResolvedPromise(vm.Undefined)
+}
+
+// lock gives the stream to a reader that scripts cannot see.
+func (s *readableStreamState) lock() {
+	s.mu.Lock()
+	s.locked = true
+	obj := s.streamObj
+	s.mu.Unlock()
+	if obj != nil {
+		obj.SetOwn("locked", vm.True)
+	}
 }
 
 // release implements reader.releaseLock(), unlocking the stream so a new
@@ -426,7 +440,8 @@ func (s *readableStreamState) tee() (*readableStreamState, *readableStreamState,
 func createReadableStreamObject(vmInstance *vm.VM, state *readableStreamState, streamProto, readerProto *vm.PlainObject) vm.Value {
 	obj := vm.NewObject(vm.NewValueFromPlainObject(streamProto)).AsPlainObject()
 	state.streamObj = obj
-	obj.SetOwn("locked", vm.False)
+	obj.SetInternalSlots(state)
+	obj.SetOwn("locked", vm.BooleanValue(state.locked))
 
 	obj.SetOwnNonEnumerable("getReader", vm.NewNativeFunction(0, false, "getReader", func(args []vm.Value) (vm.Value, error) {
 		state.mu.Lock()

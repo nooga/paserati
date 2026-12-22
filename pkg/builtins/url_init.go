@@ -2,7 +2,7 @@ package builtins
 
 import (
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,11 +40,8 @@ func (u *URLInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("has", types.NewFunctionType(&types.Signature{ParameterTypes: []types.Type{types.String, types.String}, ReturnType: types.Boolean, OptionalParams: []bool{false, true}})).
 		WithProperty("set", types.NewSimpleFunction([]types.Type{types.String, types.String}, types.Void)).
 		WithProperty("sort", types.NewSimpleFunction(nil, types.Void)).
-		WithProperty("toString", types.NewSimpleFunction(nil, types.String)).
-		WithProperty("forEach", types.NewFunctionType(&types.Signature{ParameterTypes: []types.Type{types.Any, types.Any}, ReturnType: types.Void, OptionalParams: []bool{false, true}})).
-		WithProperty("entries", types.NewSimpleFunction(nil, types.Any)).
-		WithProperty("keys", types.NewSimpleFunction(nil, types.Any)).
-		WithProperty("values", types.NewSimpleFunction(nil, types.Any))
+		WithProperty("toString", types.NewSimpleFunction(nil, types.String))
+	withPairMembers(params, types.String)
 	paramsCtor := types.NewObjectType().
 		WithSimpleConstructSignature([]types.Type{}, params).
 		WithSimpleConstructSignature([]types.Type{types.Any}, params).
@@ -205,19 +202,10 @@ func normalizeWebURL(u *url.URL) (*url.URL, bool) {
 func (u *URLInitializer) InitRuntime(ctx *RuntimeContext) error {
 	vmInstance := ctx.VM
 
-	paramsProto := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
 	urlProto := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
 
-	paramsCtor := makeConstructor(vmInstance, "URLSearchParams", paramsProto, func(args []vm.Value) (vm.Value, error) {
-		sp := &searchParams{}
-		if len(args) > 0 {
-			if err := sp.init(vmInstance, args[0]); err != nil {
-				return vm.Undefined, err
-			}
-		}
-		return newSearchParamsObject(vmInstance, sp, paramsProto), nil
-	})
-	if err := ctx.DefineGlobal("URLSearchParams", paramsCtor); err != nil {
+	params := newSearchParamsClass(vmInstance)
+	if err := ctx.DefineGlobal("URLSearchParams", params.ctor); err != nil {
 		return err
 	}
 
@@ -251,7 +239,7 @@ func (u *URLInitializer) InitRuntime(ctx *RuntimeContext) error {
 			}
 			return vm.Undefined, vmInstance.NewTypeError("Invalid URL: " + input)
 		}
-		return newURLObject(vmInstance, u, urlProto, paramsProto), nil
+		return newURLObject(vmInstance, u, urlProto, params), nil
 	})
 	props := urlCtor.AsNativeFunctionWithProps().Properties
 	props.SetOwnNonEnumerable("canParse", vm.NewNativeFunction(1, false, "canParse", func(args []vm.Value) (vm.Value, error) {
@@ -263,7 +251,7 @@ func (u *URLInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if !ok {
 			return vm.Null, nil
 		}
-		return newURLObject(vmInstance, u, urlProto, paramsProto), nil
+		return newURLObject(vmInstance, u, urlProto, params), nil
 	}))
 	return ctx.DefineGlobal("URL", urlCtor)
 }
@@ -281,7 +269,7 @@ func webURLHref(u *url.URL) string {
 	return u.String()
 }
 
-func newURLObject(vmInstance *vm.VM, u *url.URL, proto, paramsProto *vm.PlainObject) vm.Value {
+func newURLObject(vmInstance *vm.VM, u *url.URL, proto *vm.PlainObject, params *webClass[*searchParams]) vm.Value {
 	objVal := vm.NewObject(vm.NewValueFromPlainObject(proto))
 	obj := objVal.AsPlainObject()
 	sp := &searchParams{}
@@ -295,7 +283,7 @@ func newURLObject(vmInstance *vm.VM, u *url.URL, proto, paramsProto *vm.PlainObj
 		sync()
 	}
 	sync()
-	paramsVal := newSearchParamsObject(vmInstance, sp, paramsProto)
+	paramsVal := params.object(sp)
 
 	f, t := false, true
 	accessor := func(name string, get func() string, set func(string) error) {
@@ -498,11 +486,13 @@ func (sp *searchParams) changed() {
 	}
 }
 
-// parse replaces the list with an application/x-www-form-urlencoded string.
-func (sp *searchParams) parse(query string) {
+// parse replaces the list with that of a query, which may start with "?".
+func (sp *searchParams) parse(query string) { sp.parseForm(strings.TrimPrefix(query, "?")) }
+
+// parseForm replaces the list with an application/x-www-form-urlencoded string.
+func (sp *searchParams) parseForm(form string) {
 	sp.pairs = sp.pairs[:0]
-	query = strings.TrimPrefix(query, "?")
-	for _, part := range strings.Split(query, "&") {
+	for _, part := range strings.Split(form, "&") {
 		if part == "" {
 			continue
 		}
@@ -558,225 +548,134 @@ func (sp *searchParams) serialize() string {
 }
 
 // init fills a new list from the constructor argument: a string, another
-// URLSearchParams, a sequence of pairs, or a record.
-func (sp *searchParams) init(vmInstance *vm.VM, init vm.Value) error {
-	switch {
-	case init.Type() == vm.TypeUndefined || init.Type() == vm.TypeNull:
+// URLSearchParams, an iterable of pairs, or a record.
+func (sp *searchParams) init(vmi *vm.VM, init vm.Value) error {
+	if init.IsUndefined() || init.Type() == vm.TypeNull {
 		return nil
-	case init.IsString():
-		sp.parse(init.ToString())
+	}
+	if src, ok := webState[*searchParams](init); ok {
+		sp.pairs = append(sp.pairs, src.pairs...)
 		return nil
-	case init.Type() == vm.TypeArray:
-		arr := init.AsArray()
-		for i := 0; i < arr.Length(); i++ {
-			pair := arr.Get(i)
-			if pair.Type() != vm.TypeArray || pair.AsArray().Length() != 2 {
-				return vmInstance.NewTypeError("Failed to construct 'URLSearchParams': Each query pair must be an iterable [name, value] tuple")
-			}
-			sp.pairs = append(sp.pairs, [2]string{pair.AsArray().Get(0).ToString(), pair.AsArray().Get(1).ToString()})
+	}
+	if !isObjectValue(init) {
+		query, err := toUSVString(vmi, init)
+		if err == nil {
+			sp.parse(query)
 		}
-		return nil
-	case init.Type() == vm.TypeMap:
-		init.AsMap().ForEach(func(k, v vm.Value) {
-			sp.pairs = append(sp.pairs, [2]string{k.ToString(), v.ToString()})
-		})
-		return nil
-	case init.IsObject():
-		if src, ok := searchParamsOf(init); ok {
-			sp.pairs = append(sp.pairs, src.pairs...)
-			return nil
-		}
-		keys, err := objectKeysWithVM(vmInstance, []vm.Value{init})
+		return err
+	}
+	return eachPair(vmi, init, func(name, value vm.Value) error {
+		n, err := toUSVString(vmi, name)
 		if err != nil {
 			return err
 		}
-		ka := keys.AsArray()
-		for i := 0; i < ka.Length(); i++ {
-			name := ka.Get(i).ToString()
-			v, err := vmInstance.GetProperty(init, name)
-			if err != nil {
-				return err
-			}
-			sp.pairs = append(sp.pairs, [2]string{name, v.ToString()})
+		v, err := toUSVString(vmi, value)
+		if err == nil {
+			sp.pairs = append(sp.pairs, [2]string{n, v})
 		}
-		return nil
-	}
-	sp.parse(init.ToString())
-	return nil
+		return err
+	}, func(int, vm.Value, int) error {
+		return vmi.NewTypeError("Each query pair must be an iterable [name, value] tuple")
+	})
 }
 
-// searchParamsKey is the internal slot marking a URLSearchParams object; it
-// holds a native function serializing its list, which is how
-// `new URLSearchParams(other)` copies another instance's entries.
-const searchParamsKey = "[[URLSearchParams]]"
+func (sp *searchParams) pairCount() int { return len(sp.pairs) }
 
-func searchParamsOf(v vm.Value) (*searchParams, bool) {
-	if !v.IsObject() {
-		return nil, false
-	}
-	marker, ok := v.AsPlainObject().GetInternal(searchParamsKey)
-	if !ok {
-		return nil, false
-	}
-	getPairs := marker.AsNativeFunction()
-	if getPairs == nil {
-		return nil, false
-	}
-	res, _ := getPairs.Fn(nil)
-	sp := &searchParams{}
-	sp.parse(res.ToString())
-	return sp, true
+func (sp *searchParams) pairAt(i int) (name, value vm.Value) {
+	return vm.NewString(sp.pairs[i][0]), vm.NewString(sp.pairs[i][1])
 }
 
-func newSearchParamsObject(vmInstance *vm.VM, sp *searchParams, proto *vm.PlainObject) vm.Value {
-	objVal := vm.NewObject(vm.NewValueFromPlainObject(proto))
-	obj := objVal.AsPlainObject()
-	obj.SetInternal(searchParamsKey, vm.NewNativeFunction(0, false, "", func([]vm.Value) (vm.Value, error) {
-		return vm.NewString(sp.serialize()), nil
-	}))
-	arg := func(args []vm.Value, i int) (string, bool) {
-		if i < len(args) && args[i].Type() != vm.TypeUndefined {
-			return args[i].ToString(), true
+// newSearchParamsClass creates the URLSearchParams class.
+func newSearchParamsClass(vmi *vm.VM) *webClass[*searchParams] {
+	c := newWebClass(vmi, "URLSearchParams", 0, func(args []vm.Value) (*searchParams, error) {
+		sp := &searchParams{}
+		if len(args) == 0 {
+			return sp, nil
 		}
-		return "", false
-	}
-	method := func(name string, arity int, fn func(args []vm.Value) (vm.Value, error)) {
-		obj.SetOwnNonEnumerable(name, vm.NewNativeFunction(arity, false, name, fn))
-	}
-	method("append", 2, func(args []vm.Value) (vm.Value, error) {
-		n, _ := arg(args, 0)
-		v, _ := arg(args, 1)
-		sp.pairs = append(sp.pairs, [2]string{n, v})
-		sp.changed()
-		return vm.Undefined, nil
+		return sp, sp.init(vmi, args[0])
 	})
-	method("delete", 1, func(args []vm.Value) (vm.Value, error) {
-		n, _ := arg(args, 0)
-		v, hasV := arg(args, 1)
-		kept := sp.pairs[:0]
-		for _, p := range sp.pairs {
-			if p[0] == n && (!hasV || p[1] == v) {
-				continue
+	// method defines a method that takes strings: at least required and at
+	// most max of them, of which the others may be undefined.
+	method := func(name string, required, max int, fn func(sp *searchParams, args []string) vm.Value) {
+		c.method(name, required, func(sp *searchParams, args []vm.Value) (vm.Value, error) {
+			var strs []string
+			for i := 0; i < len(args) && i < max; i++ {
+				if i >= required && args[i].IsUndefined() {
+					break
+				}
+				s, err := toUSVString(vmi, args[i])
+				if err != nil {
+					return vm.Undefined, err
+				}
+				strs = append(strs, s)
 			}
-			kept = append(kept, p)
-		}
-		sp.pairs = kept
+			return fn(sp, strs), nil
+		})
+	}
+	matches := func(p [2]string, args []string) bool {
+		return p[0] == args[0] && (len(args) < 2 || p[1] == args[1])
+	}
+
+	c.getter("size", func(sp *searchParams) vm.Value { return vm.NumberValue(float64(len(sp.pairs))) })
+	method("append", 2, 2, func(sp *searchParams, args []string) vm.Value {
+		sp.pairs = append(sp.pairs, [2]string{args[0], args[1]})
 		sp.changed()
-		return vm.Undefined, nil
+		return vm.Undefined
 	})
-	method("get", 1, func(args []vm.Value) (vm.Value, error) {
-		n, _ := arg(args, 0)
+	method("delete", 1, 2, func(sp *searchParams, args []string) vm.Value {
+		sp.pairs = slices.DeleteFunc(sp.pairs, func(p [2]string) bool { return matches(p, args) })
+		sp.changed()
+		return vm.Undefined
+	})
+	method("get", 1, 1, func(sp *searchParams, args []string) vm.Value {
 		for _, p := range sp.pairs {
-			if p[0] == n {
-				return vm.NewString(p[1]), nil
+			if p[0] == args[0] {
+				return vm.NewString(p[1])
 			}
 		}
-		return vm.Null, nil
+		return vm.Null
 	})
-	method("getAll", 1, func(args []vm.Value) (vm.Value, error) {
-		n, _ := arg(args, 0)
+	method("getAll", 1, 1, func(sp *searchParams, args []string) vm.Value {
 		var out []vm.Value
 		for _, p := range sp.pairs {
-			if p[0] == n {
+			if p[0] == args[0] {
 				out = append(out, vm.NewString(p[1]))
 			}
 		}
-		return vm.NewArrayWithArgs(out), nil
+		return vm.NewArrayWithArgs(out)
 	})
-	method("has", 1, func(args []vm.Value) (vm.Value, error) {
-		n, _ := arg(args, 0)
-		v, hasV := arg(args, 1)
-		for _, p := range sp.pairs {
-			if p[0] == n && (!hasV || p[1] == v) {
-				return vm.True, nil
-			}
-		}
-		return vm.False, nil
+	method("has", 1, 2, func(sp *searchParams, args []string) vm.Value {
+		return vm.BooleanValue(slices.ContainsFunc(sp.pairs, func(p [2]string) bool { return matches(p, args) }))
 	})
-	method("set", 2, func(args []vm.Value) (vm.Value, error) {
-		n, _ := arg(args, 0)
-		v, _ := arg(args, 1)
+	method("set", 2, 2, func(sp *searchParams, args []string) vm.Value {
 		out := sp.pairs[:0]
 		found := false
 		for _, p := range sp.pairs {
-			if p[0] == n {
+			if p[0] == args[0] {
 				if found {
 					continue
 				}
 				found = true
-				p[1] = v
+				p[1] = args[1]
 			}
 			out = append(out, p)
 		}
 		sp.pairs = out
 		if !found {
-			sp.pairs = append(sp.pairs, [2]string{n, v})
+			sp.pairs = append(sp.pairs, [2]string{args[0], args[1]})
 		}
 		sp.changed()
-		return vm.Undefined, nil
+		return vm.Undefined
 	})
-	method("sort", 0, func(args []vm.Value) (vm.Value, error) {
+	method("sort", 0, 0, func(sp *searchParams, _ []string) vm.Value {
 		// Stable, by UTF-16 code units of the name.
-		sort.SliceStable(sp.pairs, func(i, j int) bool {
-			a, b := vm.StringToUTF16(sp.pairs[i][0]), vm.StringToUTF16(sp.pairs[j][0])
-			for k := 0; k < len(a) && k < len(b); k++ {
-				if a[k] != b[k] {
-					return a[k] < b[k]
-				}
-			}
-			return len(a) < len(b)
+		slices.SortStableFunc(sp.pairs, func(a, b [2]string) int {
+			return slices.Compare(vm.StringToUTF16(a[0]), vm.StringToUTF16(b[0]))
 		})
 		sp.changed()
-		return vm.Undefined, nil
+		return vm.Undefined
 	})
-	method("toString", 0, func(args []vm.Value) (vm.Value, error) {
-		return vm.NewString(sp.serialize()), nil
-	})
-	method("forEach", 1, func(args []vm.Value) (vm.Value, error) {
-		if len(args) == 0 || !args[0].IsCallable() {
-			return vm.Undefined, vmInstance.NewTypeError("URLSearchParams.forEach: callback is not a function")
-		}
-		thisArg := vm.Undefined
-		if len(args) > 1 {
-			thisArg = args[1]
-		}
-		for i := 0; i < len(sp.pairs); i++ {
-			p := sp.pairs[i]
-			if _, err := vmInstance.Call(args[0], thisArg, []vm.Value{vm.NewString(p[1]), vm.NewString(p[0]), objVal}); err != nil {
-				return vm.Undefined, err
-			}
-		}
-		return vm.Undefined, nil
-	})
-	// Iterators over a snapshot of the list.
-	iter := func(pick func(p [2]string) vm.Value) (vm.Value, error) {
-		vals := make([]vm.Value, len(sp.pairs))
-		for i, p := range sp.pairs {
-			vals[i] = pick(p)
-		}
-		arr := vm.NewArrayWithArgs(vals)
-		values, err := vmInstance.GetProperty(arr, "values")
-		if err != nil {
-			return vm.Undefined, err
-		}
-		return vmInstance.Call(values, arr, nil)
-	}
-	entries := vm.NewNativeFunction(0, false, "entries", func(args []vm.Value) (vm.Value, error) {
-		return iter(func(p [2]string) vm.Value {
-			return vm.NewArrayWithArgs([]vm.Value{vm.NewString(p[0]), vm.NewString(p[1])})
-		})
-	})
-	obj.SetOwnNonEnumerable("entries", entries)
-	obj.DefineOwnPropertyByKey(vm.NewSymbolKey(SymbolIterator), entries, nil, nil, nil)
-	method("keys", 0, func(args []vm.Value) (vm.Value, error) {
-		return iter(func(p [2]string) vm.Value { return vm.NewString(p[0]) })
-	})
-	method("values", 0, func(args []vm.Value) (vm.Value, error) {
-		return iter(func(p [2]string) vm.Value { return vm.NewString(p[1]) })
-	})
-	f, t := false, true
-	obj.DefineAccessorProperty("size", vm.NewNativeFunction(0, false, "get size", func(args []vm.Value) (vm.Value, error) {
-		return vm.NumberValue(float64(len(sp.pairs))), nil
-	}), true, vm.Undefined, false, &f, &t)
-	return objVal
+	method("toString", 0, 0, func(sp *searchParams, _ []string) vm.Value { return vm.NewString(sp.serialize()) })
+	c.iterable(func(sp *searchParams) pairList { return sp })
+	return c
 }

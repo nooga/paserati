@@ -1,6 +1,8 @@
 package builtins
 
 import (
+	"slices"
+
 	"github.com/nooga/paserati/pkg/types"
 	"github.com/nooga/paserati/pkg/vm"
 )
@@ -21,17 +23,15 @@ func (f *FormDataInitializer) Priority() int {
 func (f *FormDataInitializer) InitTypes(ctx *TypeContext) error {
 	// FormData type
 	formDataType := types.NewObjectType().
-		WithProperty("append", types.NewSimpleFunction([]types.Type{types.String, types.Any}, types.Undefined)).
+		WithProperty("append", types.NewOptionalFunction([]types.Type{types.String, types.Any, types.String}, types.Undefined, []bool{false, false, true})).
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{types.String}, types.Undefined)).
 		WithProperty("get", types.NewSimpleFunction([]types.Type{types.String}, types.Any)).
 		WithProperty("getAll", types.NewSimpleFunction([]types.Type{types.String}, types.Any)).
 		WithProperty("has", types.NewSimpleFunction([]types.Type{types.String}, types.Boolean)).
-		WithProperty("set", types.NewSimpleFunction([]types.Type{types.String, types.Any}, types.Undefined)).
-		WithProperty("entries", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("keys", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("values", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("forEach", types.NewSimpleFunction([]types.Type{types.Any}, types.Undefined)).
+		WithProperty("set", types.NewOptionalFunction([]types.Type{types.String, types.Any, types.String}, types.Undefined, []bool{false, false, true})).
 		WithProperty("constructor", types.Any) // Avoid circular reference, use Any for constructor property
+
+	withPairMembers(formDataType, types.Any)
 
 	// FormData constructor type
 	formDataConstructorType := types.NewObjectType().
@@ -42,35 +42,83 @@ func (f *FormDataInitializer) InitTypes(ctx *TypeContext) error {
 }
 
 func (f *FormDataInitializer) InitRuntime(ctx *RuntimeContext) error {
-	vmInstance := ctx.VM
+	vmi := ctx.VM
+	c := newWebClass(vmi, "FormData", 0, func([]vm.Value) (*FormData, error) { return &FormData{}, nil })
+	vmi.CurrentRealm().FormDataPrototype = c.prototype()
 
-	// Create FormData.prototype
-	formDataProto := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-	// Create FormData constructor
-	formDataConstructorFn := func(args []vm.Value) (vm.Value, error) {
-		fd := &FormData{
-			entries: make([]FormDataEntry, 0),
+	// named defines a method whose first argument is the name of an entry.
+	named := func(method string, required int, fn func(fd *FormData, name string, args []vm.Value) (vm.Value, error)) {
+		c.method(method, required, func(fd *FormData, args []vm.Value) (vm.Value, error) {
+			name, err := toUSVString(vmi, args[0])
+			if err != nil {
+				return vm.Undefined, err
+			}
+			return fn(fd, name, args)
+		})
+	}
+	named("append", 2, func(fd *FormData, name string, args []vm.Value) (vm.Value, error) {
+		entry, err := newFormDataEntry(vmi, "append", name, args)
+		if err == nil {
+			fd.entries = append(fd.entries, entry)
 		}
-		return createFormDataObject(vmInstance, fd, vm.NewValueFromPlainObject(formDataProto)), nil
-	}
+		return vm.Undefined, err
+	})
+	named("delete", 1, func(fd *FormData, name string, _ []vm.Value) (vm.Value, error) {
+		fd.entries = slices.DeleteFunc(fd.entries, func(e FormDataEntry) bool { return e.name == name })
+		return vm.Undefined, nil
+	})
+	named("get", 1, func(fd *FormData, name string, _ []vm.Value) (vm.Value, error) {
+		for _, entry := range fd.entries {
+			if entry.name == name {
+				return entry.value, nil
+			}
+		}
+		return vm.Null, nil
+	})
+	named("getAll", 1, func(fd *FormData, name string, _ []vm.Value) (vm.Value, error) {
+		var values []vm.Value
+		for _, entry := range fd.entries {
+			if entry.name == name {
+				values = append(values, entry.value)
+			}
+		}
+		return vm.NewArrayWithArgs(values), nil
+	})
+	named("has", 1, func(fd *FormData, name string, _ []vm.Value) (vm.Value, error) {
+		return vm.BooleanValue(slices.ContainsFunc(fd.entries, func(e FormDataEntry) bool { return e.name == name })), nil
+	})
+	// set replaces the first entry with the name and removes the others.
+	named("set", 2, func(fd *FormData, name string, args []vm.Value) (vm.Value, error) {
+		entry, err := newFormDataEntry(vmi, "set", name, args)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		var entries []FormDataEntry
+		placed := false
+		for _, e := range fd.entries {
+			if e.name != name {
+				entries = append(entries, e)
+			} else if !placed {
+				entries = append(entries, entry)
+				placed = true
+			}
+		}
+		if !placed {
+			entries = append(entries, entry)
+		}
+		fd.entries = entries
+		return vm.Undefined, nil
+	})
+	c.iterable(func(fd *FormData) pairList { return fd })
 
-	formDataConstructor := vm.NewConstructorWithProps(0, false, "FormData", formDataConstructorFn)
-	if formDataConstructor.Type() == vm.TypeNativeFunctionWithProps {
-		ctorProps := formDataConstructor.AsNativeFunctionWithProps()
-		ctorProps.Properties.DefineFixedProperty("prototype", vm.NewValueFromPlainObject(formDataProto))
-	}
-
-	formDataProto.SetOwnNonEnumerable("constructor", formDataConstructor)
-
-	return ctx.DefineGlobal("FormData", formDataConstructor)
+	return ctx.DefineGlobal("FormData", c.ctor)
 }
 
 // FormDataEntry represents a single entry in FormData
 type FormDataEntry struct {
 	name     string
-	value    vm.Value
-	filename string // For file uploads
+	value    vm.Value // a string or a Blob
+	filename string   // of a Blob
 }
 
 // FormData represents form data that can be sent with fetch
@@ -78,183 +126,48 @@ type FormData struct {
 	entries []FormDataEntry
 }
 
-// NewFormDataValue constructs a real FormData instance - correct
-// instanceof/constructor/prototype chain (mirrors NewBlobValue, #395) -
-// from an already-populated *FormData. Other builtins that need to hand
-// back a spec-correct FormData (e.g. Request/Response.formData(), #397)
-// should use this instead of building the object by hand.
-func NewFormDataValue(vmInstance *vm.VM, fd *FormData) vm.Value {
-	proto := vmInstance.ObjectPrototype
-	if ctor, ok := vmInstance.GetGlobal("FormData"); ok && ctor.Type() == vm.TypeNativeFunctionWithProps {
-		if p, exists := ctor.AsNativeFunctionWithProps().Properties.GetOwn("prototype"); exists {
-			proto = p
-		}
-	}
-	return createFormDataObject(vmInstance, fd, proto)
+func (fd *FormData) pairCount() int { return len(fd.entries) }
+
+func (fd *FormData) pairAt(i int) (name, value vm.Value) {
+	return vm.NewString(fd.entries[i].name), fd.entries[i].value
 }
 
-func createFormDataObject(vmInstance *vm.VM, fd *FormData, proto vm.Value) vm.Value {
-	obj := vm.NewObject(proto).AsPlainObject()
-
-	// append(name, value) or append(name, blob, filename)
-	obj.SetOwnNonEnumerable("append", vm.NewNativeFunction(3, false, "append", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 2 {
-			return vm.Undefined, nil
+// newFormDataEntry creates an entry from the arguments of append or set.
+func newFormDataEntry(vmi *vm.VM, method, name string, args []vm.Value) (FormDataEntry, error) {
+	entry := FormDataEntry{name: name}
+	value := args[1]
+	if _, ok := webState[*Blob](value); ok {
+		// There is no File class here, but a host may have made one, with a
+		// name, on top of Blob.
+		entry.value, entry.filename = value, "blob"
+		filename := vm.Undefined
+		if len(args) > 2 {
+			filename = args[2]
 		}
-		name := args[0].ToString()
-		value := args[1]
-		filename := ""
-		if len(args) > 2 && args[2].Type() == vm.TypeString {
-			filename = args[2].ToString()
-		}
-		fd.entries = append(fd.entries, FormDataEntry{
-			name:     name,
-			value:    value,
-			filename: filename,
-		})
-		return vm.Undefined, nil
-	}))
-
-	// delete(name)
-	obj.SetOwnNonEnumerable("delete", vm.NewNativeFunction(1, false, "delete", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 {
-			return vm.Undefined, nil
-		}
-		name := args[0].ToString()
-		newEntries := make([]FormDataEntry, 0, len(fd.entries))
-		for _, entry := range fd.entries {
-			if entry.name != name {
-				newEntries = append(newEntries, entry)
+		if filename.IsUndefined() {
+			var err error
+			if filename, err = vmi.GetProperty(value, "name"); err != nil {
+				return entry, err
 			}
 		}
-		fd.entries = newEntries
-		return vm.Undefined, nil
-	}))
+		if filename.IsUndefined() {
+			return entry, nil
+		}
+		s, err := toUSVString(vmi, filename)
+		entry.filename = s
+		return entry, err
+	}
+	if len(args) > 2 && !args[2].IsUndefined() {
+		return entry, vmi.NewTypeError("FormData." + method + ": Expected value to be an instance of Blob.")
+	}
+	s, err := toUSVString(vmi, value)
+	entry.value = vm.NewString(s)
+	return entry, err
+}
 
-	// get(name) -> value or null
-	obj.SetOwnNonEnumerable("get", vm.NewNativeFunction(1, false, "get", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 {
-			return vm.Null, nil
-		}
-		name := args[0].ToString()
-		for _, entry := range fd.entries {
-			if entry.name == name {
-				return entry.value, nil
-			}
-		}
-		return vm.Null, nil
-	}))
-
-	// getAll(name) -> array of values
-	obj.SetOwnNonEnumerable("getAll", vm.NewNativeFunction(1, false, "getAll", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 {
-			return vm.NewArray(), nil
-		}
-		name := args[0].ToString()
-		result := vm.NewArray()
-		arr := result.AsArray()
-		for _, entry := range fd.entries {
-			if entry.name == name {
-				arr.Append(entry.value)
-			}
-		}
-		return result, nil
-	}))
-
-	// has(name) -> boolean
-	obj.SetOwnNonEnumerable("has", vm.NewNativeFunction(1, false, "has", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 {
-			return vm.False, nil
-		}
-		name := args[0].ToString()
-		for _, entry := range fd.entries {
-			if entry.name == name {
-				return vm.True, nil
-			}
-		}
-		return vm.False, nil
-	}))
-
-	// set(name, value) or set(name, blob, filename)
-	obj.SetOwnNonEnumerable("set", vm.NewNativeFunction(3, false, "set", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 2 {
-			return vm.Undefined, nil
-		}
-		name := args[0].ToString()
-		value := args[1]
-		filename := ""
-		if len(args) > 2 && args[2].Type() == vm.TypeString {
-			filename = args[2].ToString()
-		}
-
-		// Remove all existing entries with this name
-		newEntries := make([]FormDataEntry, 0, len(fd.entries))
-		for _, entry := range fd.entries {
-			if entry.name != name {
-				newEntries = append(newEntries, entry)
-			}
-		}
-		// Add the new entry
-		newEntries = append(newEntries, FormDataEntry{
-			name:     name,
-			value:    value,
-			filename: filename,
-		})
-		fd.entries = newEntries
-		return vm.Undefined, nil
-	}))
-
-	// entries() -> array of [name, value] pairs
-	obj.SetOwnNonEnumerable("entries", vm.NewNativeFunction(0, false, "entries", func(args []vm.Value) (vm.Value, error) {
-		result := vm.NewArray()
-		arr := result.AsArray()
-		for _, entry := range fd.entries {
-			pair := vm.NewArray()
-			pairArr := pair.AsArray()
-			pairArr.Append(vm.NewString(entry.name))
-			pairArr.Append(entry.value)
-			arr.Append(pair)
-		}
-		return result, nil
-	}))
-
-	// keys() -> array of names
-	obj.SetOwnNonEnumerable("keys", vm.NewNativeFunction(0, false, "keys", func(args []vm.Value) (vm.Value, error) {
-		result := vm.NewArray()
-		arr := result.AsArray()
-		for _, entry := range fd.entries {
-			arr.Append(vm.NewString(entry.name))
-		}
-		return result, nil
-	}))
-
-	// values() -> array of values
-	obj.SetOwnNonEnumerable("values", vm.NewNativeFunction(0, false, "values", func(args []vm.Value) (vm.Value, error) {
-		result := vm.NewArray()
-		arr := result.AsArray()
-		for _, entry := range fd.entries {
-			arr.Append(entry.value)
-		}
-		return result, nil
-	}))
-
-	// forEach(callback)
-	obj.SetOwnNonEnumerable("forEach", vm.NewNativeFunction(1, false, "forEach", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 || !args[0].IsCallable() {
-			return vm.Undefined, nil
-		}
-		callback := args[0]
-		for _, entry := range fd.entries {
-			_, _ = vmInstance.Call(callback, vm.Undefined, []vm.Value{
-				entry.value,
-				vm.NewString(entry.name),
-				vm.NewValueFromPlainObject(obj),
-			})
-		}
-		return vm.Undefined, nil
-	}))
-
-	return vm.NewValueFromPlainObject(obj)
+// NewFormDataValue creates the FormData object for fd in the current realm.
+func NewFormDataValue(vmInstance *vm.VM, fd *FormData) vm.Value {
+	return webObject(fd, vmInstance.CurrentRealm().FormDataPrototype)
 }
 
 // GetEntries returns the form data entries for serialization

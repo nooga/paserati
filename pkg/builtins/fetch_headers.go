@@ -204,37 +204,16 @@ func headersFromInit(vmi *vm.VM, init vm.Value) (*FetchHeaders, error) {
 	if !isObjectValue(init) {
 		return nil, vmi.NewTypeError("Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>.")
 	}
-	method, err := getIteratorMethod(vmi, init)
+	err := eachPair(vmi, init, func(name, value vm.Value) error {
+		return appendHeader(vmi, h, name, value)
+	}, func(i int, pair vm.Value, length int) error {
+		if length < 0 {
+			return vmi.NewTypeError(fmt.Sprintf("Headers constructor: init[%d] (%s) is not iterable.", i, pair.Inspect()))
+		}
+		return vmi.NewTypeError(fmt.Sprintf("Headers constructor: expected name/value pair to be length 2, found %d.", length))
+	})
 	if err != nil {
 		return nil, err
-	}
-	if method.IsUndefined() {
-		return h, appendHeaderRecord(vmi, h, init)
-	}
-	pairs, err := iterableToList(vmi, init, method)
-	if err != nil {
-		return nil, err
-	}
-	for i, pair := range pairs {
-		method := vm.Undefined
-		if isObjectValue(pair) {
-			if method, err = getIteratorMethod(vmi, pair); err != nil {
-				return nil, err
-			}
-		}
-		if method.IsUndefined() {
-			return nil, vmi.NewTypeError(fmt.Sprintf("Headers constructor: init[%d] (%s) is not iterable.", i, pair.Inspect()))
-		}
-		items, err := iterableToList(vmi, pair, method)
-		if err != nil {
-			return nil, err
-		}
-		if len(items) != 2 {
-			return nil, vmi.NewTypeError(fmt.Sprintf("Headers constructor: expected name/value pair to be length 2, found %d.", len(items)))
-		}
-		if err := appendHeader(vmi, h, items[0], items[1]); err != nil {
-			return nil, err
-		}
 	}
 	return h, nil
 }
@@ -252,17 +231,52 @@ func headersOfInit(vmi *vm.VM, init vm.Value) (*FetchHeaders, error) {
 	return headersFromInit(vmi, headers)
 }
 
-func appendHeaderRecord(vmi *vm.VM, h *FetchHeaders, record vm.Value) error {
-	keys, err := EnumerableOwnKeys(vmi, record)
+// eachPair calls add with each pair of init, which is an iterable of pairs or
+// an object with a pair per property. bad makes the error for the i-th item of
+// the iterable if that is not a pair; length is -1 if it is not iterable.
+func eachPair(vmi *vm.VM, init vm.Value, add func(name, value vm.Value) error, bad func(i int, item vm.Value, length int) error) error {
+	method, err := getIteratorMethod(vmi, init)
 	if err != nil {
 		return err
 	}
-	for _, key := range keys {
-		value, err := vmi.GetProperty(record, key)
+	if method.IsUndefined() {
+		keys, err := EnumerableOwnKeys(vmi, init)
 		if err != nil {
 			return err
 		}
-		if err := appendHeader(vmi, h, vm.NewString(key), value); err != nil {
+		for _, key := range keys {
+			value, err := vmi.GetProperty(init, key)
+			if err != nil {
+				return err
+			}
+			if err := add(vm.NewString(key), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	pairs, err := iterableToList(vmi, init, method)
+	if err != nil {
+		return err
+	}
+	for i, pair := range pairs {
+		method := vm.Undefined
+		if isObjectValue(pair) {
+			if method, err = getIteratorMethod(vmi, pair); err != nil {
+				return err
+			}
+		}
+		if method.IsUndefined() {
+			return bad(i, pair, -1)
+		}
+		items, err := iterableToList(vmi, pair, method)
+		if err != nil {
+			return err
+		}
+		if len(items) != 2 {
+			return bad(i, pair, len(items))
+		}
+		if err := add(items[0], items[1]); err != nil {
 			return err
 		}
 	}
@@ -271,84 +285,26 @@ func appendHeaderRecord(vmi *vm.VM, h *FetchHeaders, record vm.Value) error {
 
 // headersOf returns the header list behind a Headers object, or nil.
 func headersOf(v vm.Value) *FetchHeaders {
-	if v.Type() != vm.TypeObject {
-		return nil
-	}
-	h, _ := v.AsPlainObject().InternalSlots().(*FetchHeaders)
+	h, _ := webState[*FetchHeaders](v)
 	return h
 }
 
-// createHeadersObject creates the Headers object for h.
-func createHeadersObject(vmi *vm.VM, h *FetchHeaders) vm.Value {
-	proto := vmi.CurrentRealm().HeadersPrototype
-	if !proto.IsObject() {
-		proto = vmi.ObjectPrototype
-	}
-	return headersObjectWithPrototype(h, proto)
-}
+func (h *FetchHeaders) pairCount() int { return len(h.sortAndCombine()) }
 
-func headersObjectWithPrototype(h *FetchHeaders, proto vm.Value) vm.Value {
-	obj := vm.NewObject(proto)
-	obj.AsPlainObject().SetInternalSlots(h)
-	return obj
-}
-
-// headersIterator is the state of a Headers iterator. It looks at the list
-// anew on each step, so it sees changes made on the way.
-type headersIterator struct {
-	headers *FetchHeaders
-	index   int
-	pick    func(header [2]string) vm.Value
+func (h *FetchHeaders) pairAt(i int) (name, value vm.Value) {
+	header := h.sortAndCombine()[i]
+	return vm.NewString(header[0]), vm.NewString(header[1])
 }
 
 // installHeaders defines the Headers global of the realm being set up.
-func installHeaders(ctx *RuntimeContext) error {
+func installHeaders(ctx *RuntimeContext) (*webClass[*FetchHeaders], error) {
 	vmi := ctx.VM
-	proto := vm.NewObject(vmi.ObjectPrototype).AsPlainObject()
-	protoVal := vm.NewValueFromPlainObject(proto)
-	vmi.CurrentRealm().HeadersPrototype = protoVal
-
-	ctor := vm.NewConstructorWithProps(0, true, "Headers", func(args []vm.Value) (vm.Value, error) {
-		newTarget := vmi.GetNewTarget()
-		if newTarget.IsUndefined() {
-			return vm.Undefined, vmi.NewTypeError("Class constructor Headers cannot be invoked without 'new'")
+	c := newWebClass(vmi, "Headers", 0, func(args []vm.Value) (*FetchHeaders, error) {
+		if len(args) == 0 {
+			return newFetchHeaders(), nil
 		}
-		h := newFetchHeaders()
-		if len(args) > 0 {
-			var err error
-			if h, err = headersFromInit(vmi, args[0]); err != nil {
-				return vm.Undefined, err
-			}
-		}
-		// OrdinaryCreateFromConstructor: a subclass's prototype, else ours.
-		p, err := vmi.GetProperty(newTarget, "prototype")
-		if err != nil {
-			return vm.Undefined, err
-		}
-		if !p.IsObject() {
-			p = protoVal
-		}
-		return headersObjectWithPrototype(h, p), nil
+		return headersFromInit(vmi, args[0])
 	})
-	ctor.AsNativeFunctionWithProps().Properties.DefineFixedProperty("prototype", protoVal)
-	proto.SetOwnNonEnumerable("constructor", ctor)
-
-	yes, no := true, false
-	// method defines a method that needs at least arity arguments.
-	method := func(name string, arity int, fn func(h *FetchHeaders, args []vm.Value) (vm.Value, error)) vm.Value {
-		f := vm.NewNativeFunction(arity, true, name, func(args []vm.Value) (vm.Value, error) {
-			h := headersOf(vmi.GetThis())
-			if h == nil {
-				return vm.Undefined, vmi.NewTypeError("Illegal invocation")
-			}
-			if len(args) < arity {
-				return vm.Undefined, vmi.NewTypeError(missingArguments("Headers."+name, arity, len(args)))
-			}
-			return fn(h, args)
-		})
-		proto.DefineOwnProperty(name, f, &yes, &yes, &yes)
-		return f
-	}
 	mutable := func(h *FetchHeaders) error {
 		if h.immutable {
 			return vmi.NewTypeError("immutable")
@@ -356,13 +312,13 @@ func installHeaders(ctx *RuntimeContext) error {
 		return nil
 	}
 
-	method("append", 2, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
+	c.method("append", 2, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
 		if err := mutable(h); err != nil {
 			return vm.Undefined, err
 		}
 		return vm.Undefined, appendHeader(vmi, h, args[0], args[1])
 	})
-	method("delete", 1, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
+	c.method("delete", 1, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
 		name, err := headerName(vmi, "delete", args[0])
 		if err == nil {
 			err = mutable(h)
@@ -373,7 +329,7 @@ func installHeaders(ctx *RuntimeContext) error {
 		h.delete(name)
 		return vm.Undefined, nil
 	})
-	method("get", 1, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
+	c.method("get", 1, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
 		name, err := headerName(vmi, "get", args[0])
 		if err != nil {
 			return vm.Undefined, err
@@ -383,7 +339,7 @@ func installHeaders(ctx *RuntimeContext) error {
 		}
 		return vm.Null, nil
 	})
-	method("has", 1, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
+	c.method("has", 1, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
 		name, err := headerName(vmi, "has", args[0])
 		if err != nil {
 			return vm.Undefined, err
@@ -391,7 +347,7 @@ func installHeaders(ctx *RuntimeContext) error {
 		_, ok := h.get(name)
 		return vm.BooleanValue(ok), nil
 	})
-	method("set", 2, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
+	c.method("set", 2, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
 		name, err := headerName(vmi, "set", args[0])
 		if err != nil {
 			return vm.Undefined, err
@@ -406,7 +362,7 @@ func installHeaders(ctx *RuntimeContext) error {
 		h.set(name, value)
 		return vm.Undefined, nil
 	})
-	method("getSetCookie", 0, func(h *FetchHeaders, _ []vm.Value) (vm.Value, error) {
+	c.method("getSetCookie", 0, func(h *FetchHeaders, _ []vm.Value) (vm.Value, error) {
 		var cookies []vm.Value
 		for _, value := range h.headers.Values("Set-Cookie") {
 			cookies = append(cookies, vm.NewString(value))
@@ -414,61 +370,8 @@ func installHeaders(ctx *RuntimeContext) error {
 		return vm.NewArrayWithArgs(cookies), nil
 	})
 
-	iterProto := vm.NewObject(vmi.IteratorPrototype)
-	iterProto.AsPlainObject().SetOwn("next", vm.NewNativeFunction(0, false, "next", func([]vm.Value) (vm.Value, error) {
-		var it *headersIterator
-		if this := vmi.GetThis(); this.Type() == vm.TypeObject {
-			it, _ = this.AsPlainObject().InternalSlots().(*headersIterator)
-		}
-		if it == nil {
-			return vm.Undefined, vmi.NewTypeError("'next' called on an object that does not implement interface Headers Iterator.")
-		}
-		list := it.headers.sortAndCombine()
-		if it.index >= len(list) {
-			return createIterResultObject(vmi, vm.Undefined, true), nil
-		}
-		it.index++
-		return createIterResultObject(vmi, it.pick(list[it.index-1]), false), nil
-	}))
-	tag := func(obj *vm.PlainObject, name string) {
-		obj.DefineOwnPropertyByKey(vm.NewSymbolKey(SymbolToStringTag), vm.NewString(name), &no, &no, &yes)
-	}
-	tag(iterProto.AsPlainObject(), "Headers Iterator")
-	tag(proto, "Headers")
-
-	iterator := func(name string, pick func(header [2]string) vm.Value) vm.Value {
-		return method(name, 0, func(h *FetchHeaders, _ []vm.Value) (vm.Value, error) {
-			it := vm.NewObject(iterProto)
-			it.AsPlainObject().SetInternalSlots(&headersIterator{headers: h, pick: pick})
-			return it, nil
-		})
-	}
-	iterator("keys", func(header [2]string) vm.Value { return vm.NewString(header[0]) })
-	iterator("values", func(header [2]string) vm.Value { return vm.NewString(header[1]) })
-	entries := iterator("entries", func(header [2]string) vm.Value {
-		return vm.NewArrayWithArgs([]vm.Value{vm.NewString(header[0]), vm.NewString(header[1])})
-	})
-	proto.DefineOwnPropertyByKey(vm.NewSymbolKey(SymbolIterator), entries, &yes, &no, &yes)
-
-	method("forEach", 1, func(h *FetchHeaders, args []vm.Value) (vm.Value, error) {
-		this := vmi.GetThis()
-		if !args[0].IsCallable() {
-			return vm.Undefined, vmi.NewTypeError("Failed to execute 'forEach' on 'Headers': parameter 1 is not of type 'Function'.")
-		}
-		thisArg := vm.Undefined
-		if len(args) > 1 {
-			thisArg = args[1]
-		}
-		for i := 0; i < len(h.sortAndCombine()); i++ {
-			header := h.sortAndCombine()[i]
-			if _, err := vmi.Call(args[0], thisArg, []vm.Value{vm.NewString(header[1]), vm.NewString(header[0]), this}); err != nil {
-				return vm.Undefined, err
-			}
-		}
-		return vm.Undefined, nil
-	})
-
-	return ctx.DefineGlobal("Headers", ctor)
+	c.iterable(func(h *FetchHeaders) pairList { return h })
+	return c, ctx.DefineGlobal("Headers", c.ctor)
 }
 
 // missingArguments is the message of the TypeError for a call with too few
@@ -488,22 +391,14 @@ func missingArguments(function string, want, got int) string {
 func headersTypes() (headers, init types.Type) {
 	str := types.String
 	pair := &types.TupleType{ElementTypes: []types.Type{str, str}}
-	iterator := func(of types.Type) types.Type {
-		return types.NewSimpleFunction(nil, types.NewInstantiatedType(types.IterableIteratorGeneric, []types.Type{of}))
-	}
 	h := types.NewObjectType()
-	callback := types.NewSimpleFunction([]types.Type{str, str, h}, types.Void)
 	h.WithProperty("append", types.NewSimpleFunction([]types.Type{str, str}, types.Void)).
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{str}, types.Void)).
 		WithProperty("get", types.NewSimpleFunction([]types.Type{str}, types.NewUnionType(str, types.Null))).
 		WithProperty("getSetCookie", types.NewSimpleFunction(nil, &types.ArrayType{ElementType: str})).
 		WithProperty("has", types.NewSimpleFunction([]types.Type{str}, types.Boolean)).
-		WithProperty("set", types.NewSimpleFunction([]types.Type{str, str}, types.Void)).
-		WithProperty("forEach", types.NewOptionalFunction([]types.Type{callback, types.Any}, types.Void, []bool{false, true})).
-		WithProperty("entries", iterator(pair)).
-		WithProperty("keys", iterator(str)).
-		WithProperty("values", iterator(str)).
-		WithProperty("__COMPUTED_PROPERTY__", iterator(pair)) // [Symbol.iterator]()
+		WithProperty("set", types.NewSimpleFunction([]types.Type{str, str}, types.Void))
+	withPairMembers(h, str)
 
 	record := types.NewObjectType()
 	record.IndexSignatures = []*types.IndexSignature{{KeyType: str, ValueType: str}}

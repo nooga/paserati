@@ -13,11 +13,9 @@ import (
 // TypeError constructor via vm.Call, which mutates the VM's shared
 // currentThis/currentNewTarget fields with no synchronization against the
 // main interpreter loop - unsafe from any goroutine but the one driving the
-// VM. fetch()'s two body-JSON-serialization error paths run inside
-// doFetchRequestWithContext, which executes entirely on its own background
-// goroutine (see fetch_init.go), so they can't safely use
-// vmInstance.NewTypeError. newTypeError/newTypeErrorValue/
-// newErrorValueWithPrototype build the instance by hand instead, touching
+// VM. A failed fetch() is reported from its own background goroutine (see
+// fetch_init.go), which so can't use vmInstance.NewTypeError.
+// newTypeErrorValue/newErrorValueWithPrototype build the instance by hand instead, touching
 // only data freshly allocated for the call.
 //
 // This drives that exact mechanism concurrently: one goroutine repeatedly
@@ -57,13 +55,7 @@ func TestFetchErrorConstructionIsGoroutineSafe(t *testing.T) {
 	for range 4 {
 		wg.Go(func() {
 			for range iterations {
-				err := newTypeError(vmInstance, "failed to serialize body to JSON: boom")
-				exc, ok := err.(vm.ExceptionError)
-				if !ok {
-					t.Errorf("newTypeError did not return a vm.ExceptionError: %T", err)
-					return
-				}
-				val := exc.GetExceptionValue()
+				val := newTypeErrorValue(vmInstance, "connection refused")
 				if val.Type() != vm.TypeObject {
 					t.Errorf("exception value is not an object: %v", val.Type())
 					return

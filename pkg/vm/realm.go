@@ -111,8 +111,10 @@ type Realm struct {
 	// Symbol registry for Symbol.for()
 	SymbolRegistry map[string]Value
 
-	// HeadersPrototype is the initial Headers.prototype (Fetch).
-	HeadersPrototype Value
+	// The initial Blob.prototype and FormData.prototype, for the objects that
+	// Fetch creates.
+	BlobPrototype     Value
+	FormDataPrototype Value
 
 	// Intrinsic functions
 	ThrowTypeErrorFunc Value // %ThrowTypeError% - for strict mode arguments.callee/caller

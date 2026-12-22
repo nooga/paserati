@@ -7,8 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nooga/paserati/pkg/runtime"
@@ -89,9 +89,9 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 		WithSimpleCallSignature([]types.Type{types.Any}, responseType).                   // Response(body)
 		WithSimpleCallSignature([]types.Type{types.Any, responseInitType}, responseType). // Response(body, init)
 		WithProperty("prototype", responseType).
-		WithProperty("error", types.NewSimpleFunction([]types.Type{}, responseType)).                              // Response.error()
-		WithProperty("redirect", types.NewSimpleFunction([]types.Type{types.String, types.Number}, responseType)). // Response.redirect(url, status)
-		WithProperty("json", types.NewSimpleFunction([]types.Type{types.Any, responseInitType}, responseType))     // Response.json(data, init)
+		WithProperty("error", types.NewSimpleFunction([]types.Type{}, responseType)).                                                     // Response.error()
+		WithProperty("redirect", types.NewOptionalFunction([]types.Type{types.String, types.Number}, responseType, []bool{false, true})). // Response.redirect(url, status?)
+		WithProperty("json", types.NewOptionalFunction([]types.Type{types.Any, responseInitType}, responseType, []bool{false, true}))     // Response.json(data, init?)
 
 	if err := ctx.DefineGlobal("Response", responseConstructorType); err != nil {
 		return err
@@ -101,7 +101,7 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 	requestInitType := types.NewObjectType().
 		WithOptionalProperty("method", types.String).
 		WithOptionalProperty("headers", headersInitType).
-		WithOptionalProperty("body", types.NewUnionType(types.String, types.NewObjectType())).
+		WithOptionalProperty("body", types.NewUnionType(types.String, types.NewObjectType(), types.Null)).
 		WithOptionalProperty("signal", types.Any).         // AbortSignal
 		WithOptionalProperty("redirect", types.String).    // "follow" | "error" | "manual"
 		WithOptionalProperty("credentials", types.String). // "omit" | "same-origin" | "include"
@@ -109,6 +109,7 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 		WithOptionalProperty("mode", types.String).        // CORS mode
 		WithOptionalProperty("referrer", types.String).
 		WithOptionalProperty("referrerPolicy", types.String).
+		WithOptionalProperty("integrity", types.String).
 		WithOptionalProperty("keepalive", types.Boolean)
 
 	// Request type with all standard properties and methods
@@ -122,6 +123,7 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("credentials", types.String).
 		WithProperty("destination", types.String).
 		WithProperty("integrity", types.String).
+		WithProperty("keepalive", types.Boolean).
 		WithProperty("mode", types.String).
 		WithProperty("redirect", types.String).
 		WithProperty("referrer", types.String).
@@ -130,6 +132,7 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("clone", types.NewSimpleFunction([]types.Type{}, types.Any)).       // Returns Request
 		WithProperty("arrayBuffer", types.NewSimpleFunction([]types.Type{}, types.Any)). // Returns Promise<ArrayBuffer>
 		WithProperty("blob", types.NewSimpleFunction([]types.Type{}, types.Any)).        // Returns Promise<Blob>
+		WithProperty("bytes", types.NewSimpleFunction([]types.Type{}, types.Any)).       // Returns Promise<Uint8Array>
 		WithProperty("formData", types.NewSimpleFunction([]types.Type{}, types.Any)).    // Returns Promise<FormData>
 		WithProperty("json", types.NewSimpleFunction([]types.Type{}, types.Any)).        // Returns Promise<any>
 		WithProperty("text", types.NewSimpleFunction([]types.Type{}, types.Any))         // Returns Promise<string>
@@ -160,397 +163,41 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 	vmInstance := ctx.VM
 
-	if err := installHeaders(ctx); err != nil {
+	headersClass, err := installHeaders(ctx)
+	if err != nil {
 		return err
 	}
-
-	// Create Response.prototype
-	responseProto := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-	// Create Response constructor
-	responseConstructorFn := func(args []vm.Value) (vm.Value, error) {
-		var bodyBytes []byte
-		status := 200
-		statusText := "OK"
-		headers := newFetchHeaders()
-
-		// Parse body if provided
-		if len(args) > 0 && args[0].Type() != vm.TypeUndefined && args[0].Type() != vm.TypeNull {
-			bodyBytes = valueToBytes(args[0])
-		}
-
-		// Parse init options if provided
-		if len(args) > 1 && args[1].Type() != vm.TypeUndefined && args[1].Type() != vm.TypeNull {
-			if args[1].Type() == vm.TypeObject {
-				initObj := args[1].AsPlainObject()
-				if s, exists := initObj.GetOwn("status"); exists && s.IsNumber() {
-					status = int(s.ToFloat())
-				}
-				if st, exists := initObj.GetOwn("statusText"); exists && st.Type() == vm.TypeString {
-					statusText = st.ToString()
-				}
-			} else if args[1].Type() == vm.TypeDictObject {
-				initObj := args[1].AsDictObject()
-				if s, exists := initObj.GetOwn("status"); exists && s.IsNumber() {
-					status = int(s.ToFloat())
-				}
-				if st, exists := initObj.GetOwn("statusText"); exists && st.Type() == vm.TypeString {
-					statusText = st.ToString()
-				}
-			}
-			h, err := headersOfInit(vmInstance, args[1])
-			if err != nil {
-				return vm.Undefined, err
-			}
-			if h != nil {
-				headers = h
-			}
-		}
-
-		bodyState, bodyStream := newImmediateFetchBody(vmInstance, bodyBytes)
-		response := &FetchResponse{
-			vm:         vmInstance,
-			OK:         status >= 200 && status < 300,
-			Status:     status,
-			StatusText: statusText,
-			URL:        "",
-			Headers:    headers,
-			bodyState:  bodyState,
-			bodyStream: bodyStream,
-			bodyUsed:   false,
-			Redirected: false,
-			Type:       "default",
-		}
-
-		return createResponseObject(vmInstance, response), nil
-	}
-
-	responseConstructor := vm.NewConstructorWithProps(2, false, "Response", responseConstructorFn)
-	if responseConstructor.Type() == vm.TypeNativeFunctionWithProps {
-		ctorProps := responseConstructor.AsNativeFunctionWithProps()
-		ctorProps.Properties.DefineFixedProperty("prototype", vm.NewValueFromPlainObject(responseProto))
-
-		// Response.error() - returns an error response
-		ctorProps.Properties.SetOwnNonEnumerable("error", vm.NewNativeFunction(0, false, "error", func(args []vm.Value) (vm.Value, error) {
-			bodyState, bodyStream := newImmediateFetchBody(vmInstance, nil)
-			response := &FetchResponse{
-				vm:         vmInstance,
-				OK:         false,
-				Status:     0,
-				StatusText: "",
-				URL:        "",
-				Headers:    &FetchHeaders{headers: make(http.Header), immutable: true},
-				bodyState:  bodyState,
-				bodyStream: bodyStream,
-				bodyUsed:   false,
-				Redirected: false,
-				Type:       "error",
-			}
-			return createResponseObject(vmInstance, response), nil
-		}))
-
-		// Response.redirect(url, status?) - returns a redirect response
-		ctorProps.Properties.SetOwnNonEnumerable("redirect", vm.NewNativeFunction(2, false, "redirect", func(args []vm.Value) (vm.Value, error) {
-			if len(args) < 1 {
-				return vm.Undefined, vmInstance.NewTypeError("Response.redirect requires a URL")
-			}
-			url := args[0].ToString()
-			status := 302 // Default redirect status
-			if len(args) > 1 && args[1].IsNumber() {
-				status = int(args[1].ToFloat())
-			}
-			// Validate redirect status
-			if status != 301 && status != 302 && status != 303 && status != 307 && status != 308 {
-				return vm.Undefined, vmInstance.NewRangeError("Invalid redirect status code")
-			}
-			headers := newFetchHeaders()
-			headers.set("Location", url)
-			headers.immutable = true
-			bodyState, bodyStream := newImmediateFetchBody(vmInstance, nil)
-			response := &FetchResponse{
-				vm:         vmInstance,
-				OK:         false,
-				Status:     status,
-				StatusText: http.StatusText(status),
-				URL:        "",
-				Headers:    headers,
-				bodyState:  bodyState,
-				bodyStream: bodyStream,
-				bodyUsed:   false,
-				Redirected: false,
-				Type:       "default",
-			}
-			return createResponseObject(vmInstance, response), nil
-		}))
-
-		// Response.json(data, init?) - returns a response with JSON body
-		ctorProps.Properties.SetOwnNonEnumerable("json", vm.NewNativeFunction(2, false, "json", func(args []vm.Value) (vm.Value, error) {
-			if len(args) < 1 {
-				return vm.Undefined, vmInstance.NewTypeError("Response.json requires data")
-			}
-			jsonBytes, err := args[0].MarshalJSON()
-			if err != nil {
-				return vm.Undefined, vmInstance.NewTypeError("Failed to serialize data to JSON")
-			}
-
-			status := 200
-			statusText := "OK"
-			headers := newFetchHeaders()
-
-			// Parse init options if provided
-			if len(args) > 1 && args[1].Type() != vm.TypeUndefined && args[1].Type() != vm.TypeNull {
-				if args[1].Type() == vm.TypeObject {
-					initObj := args[1].AsPlainObject()
-					if s, exists := initObj.GetOwn("status"); exists && s.IsNumber() {
-						status = int(s.ToFloat())
-					}
-					if st, exists := initObj.GetOwn("statusText"); exists && st.Type() == vm.TypeString {
-						statusText = st.ToString()
-					}
-				}
-				h, err := headersOfInit(vmInstance, args[1])
-				if err != nil {
-					return vm.Undefined, err
-				}
-				if h != nil {
-					headers = h
-				}
-			}
-			if _, ok := headers.get("Content-Type"); !ok {
-				headers.set("Content-Type", "application/json")
-			}
-
-			bodyState, bodyStream := newImmediateFetchBody(vmInstance, jsonBytes)
-			response := &FetchResponse{
-				vm:         vmInstance,
-				OK:         status >= 200 && status < 300,
-				Status:     status,
-				StatusText: statusText,
-				URL:        "",
-				Headers:    headers,
-				bodyState:  bodyState,
-				bodyStream: bodyStream,
-				bodyUsed:   false,
-				Redirected: false,
-				Type:       "default",
-			}
-			return createResponseObject(vmInstance, response), nil
-		}))
-	}
-
-	responseProto.SetOwnNonEnumerable("constructor", responseConstructor)
-
-	if err := ctx.DefineGlobal("Response", responseConstructor); err != nil {
+	responseClass, err := installResponse(ctx, headersClass)
+	if err != nil {
 		return err
 	}
-
-	// Create Request.prototype
-	requestProto := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-	// Create Request constructor
-	requestConstructorFn := func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 {
-			return vm.Undefined, vmInstance.NewTypeError("Request constructor requires at least 1 argument")
-		}
-
-		req := &FetchRequest{
-			vm:             vmInstance,
-			Method:         "GET",
-			URL:            "",
-			Headers:        newFetchHeaders(),
-			body:           nil,
-			bodyUsed:       false,
-			Cache:          "default",
-			Credentials:    "same-origin",
-			Destination:    "",
-			Integrity:      "",
-			Mode:           "cors",
-			Redirect:       "follow",
-			Referrer:       "about:client",
-			ReferrerPolicy: "",
-			Signal:         vm.Undefined,
-		}
-
-		// Check if first argument is a Request object or URL string
-		input := args[0]
-		if input.Type() == vm.TypeObject {
-			inputObj := input.AsPlainObject()
-			// Check if it's a Request object by looking for the url property
-			if urlVal, exists := inputObj.GetOwn("url"); exists && urlVal.Type() == vm.TypeString {
-				// Clone from existing Request
-				req.URL = urlVal.ToString()
-				if m, exists := inputObj.GetOwn("method"); exists {
-					req.Method = m.ToString()
-				}
-				h, err := headersOfInit(vmInstance, input)
-				if err != nil {
-					return vm.Undefined, err
-				}
-				if h != nil {
-					req.Headers = h
-				}
-				if c, exists := inputObj.GetOwn("cache"); exists {
-					req.Cache = c.ToString()
-				}
-				if c, exists := inputObj.GetOwn("credentials"); exists {
-					req.Credentials = c.ToString()
-				}
-				if m, exists := inputObj.GetOwn("mode"); exists {
-					req.Mode = m.ToString()
-				}
-				if r, exists := inputObj.GetOwn("redirect"); exists {
-					req.Redirect = r.ToString()
-				}
-				if r, exists := inputObj.GetOwn("referrer"); exists {
-					req.Referrer = r.ToString()
-				}
-				if r, exists := inputObj.GetOwn("referrerPolicy"); exists {
-					req.ReferrerPolicy = r.ToString()
-				}
-				if s, exists := inputObj.GetOwn("signal"); exists {
-					req.Signal = s
-				}
-			} else {
-				req.URL = input.ToString()
-			}
-		} else {
-			req.URL = input.ToString()
-		}
-
-		// Parse init options if provided
-		if len(args) > 1 && args[1].Type() != vm.TypeUndefined && args[1].Type() != vm.TypeNull {
-			if args[1].Type() == vm.TypeObject {
-				parseRequestInit(req, args[1].AsPlainObject())
-			} else if args[1].Type() == vm.TypeDictObject {
-				parseRequestInitDict(req, args[1].AsDictObject())
-			}
-			h, err := headersOfInit(vmInstance, args[1])
-			if err != nil {
-				return vm.Undefined, err
-			}
-			if h != nil {
-				req.Headers = h
-			}
-		}
-
-		return createRequestObject(vmInstance, req, requestProto), nil
-	}
-
-	requestConstructor := vm.NewConstructorWithProps(2, false, "Request", requestConstructorFn)
-	if requestConstructor.Type() == vm.TypeNativeFunctionWithProps {
-		ctorProps := requestConstructor.AsNativeFunctionWithProps()
-		ctorProps.Properties.DefineFixedProperty("prototype", vm.NewValueFromPlainObject(requestProto))
-	}
-
-	requestProto.SetOwnNonEnumerable("constructor", requestConstructor)
-
-	if err := ctx.DefineGlobal("Request", requestConstructor); err != nil {
+	if err := installRequest(ctx, headersClass); err != nil {
 		return err
 	}
 
 	// Create fetch function - truly async via goroutines
 	fetchFn := vm.NewNativeFunction(2, false, "fetch", func(args []vm.Value) (vm.Value, error) {
 		if len(args) < 1 {
-			return vm.Undefined, vmInstance.NewTypeError("fetch requires at least 1 argument")
+			return vmInstance.NewRejectedPromise(newTypeErrorValue(vmInstance, missingArguments("fetch", 1, 0))), nil
 		}
-
-		var explicitInit vm.Value = vm.Undefined
-		if len(args) > 1 {
-			explicitInit = args[1]
-		}
-
-		// fetch(input, init) is spec'd as effectively `new Request(input,
-		// init)` followed by sending that request - so when input is itself
-		// a Request instance (recovered via the internal slot
-		// createRequestObject stashes on it, the same pattern
-		// headersFromInit uses for Headers), pull url/method/headers/body/
-		// signal/redirect off of it as defaults, then let an explicit init
-		// argument's own properties override them. Without this, args[0]
-		// was stringified unconditionally below (ToString() on a Request
-		// object produces "[object Object]", which then fails as an
-		// unsupported protocol) and any options carried on the Request
-		// (method, body, signal, ...) were silently dropped.
-		url := args[0].ToString()
-		init := explicitInit
-		if args[0].Type() == vm.TypeObject {
-			if req, ok := args[0].AsPlainObject().InternalSlots().(*FetchRequest); ok && req != nil {
-				url = req.URL
-
-				merged := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-				merged.SetOwn("method", vm.NewString(req.Method))
-				merged.SetOwn("headers", createHeadersObject(vmInstance, req.Headers.clone()))
-				if req.body != nil {
-					merged.SetOwn("body", vm.NewString(string(req.body)))
-				}
-				merged.SetOwn("redirect", vm.NewString(req.Redirect))
-				if req.Signal.Type() != vm.TypeUndefined {
-					merged.SetOwn("signal", req.Signal)
-				}
-
-				// Let an explicit init argument override any of the above,
-				// per fetch(request, init) / new Request(request, init)
-				// semantics.
-				if explicitInit.Type() == vm.TypeObject {
-					explicitObj := explicitInit.AsPlainObject()
-					for _, key := range explicitObj.OwnKeys() {
-						if val, exists := explicitObj.GetOwn(key); exists {
-							merged.SetOwn(key, val)
-						}
-					}
-				} else if explicitInit.Type() == vm.TypeDictObject {
-					explicitObj := explicitInit.AsDictObject()
-					for _, key := range explicitObj.OwnKeys() {
-						if val, exists := explicitObj.GetOwn(key); exists {
-							merged.SetOwn(key, val)
-						}
-					}
-				}
-
-				init = vm.NewValueFromPlainObject(merged)
-			}
-		}
-
-		// Reading the headers can run script code (iterators, getters), which
-		// the request goroutine below must not.
-		headers, err := headersOfInit(vmInstance, init)
+		// Reading the arguments can run script code (iterators, getters),
+		// which the request goroutine below must not.
+		request, err := newRequest(vmInstance, args)
 		if err != nil {
-			if ee, ok := err.(vm.ExceptionError); ok {
-				return vmInstance.NewRejectedPromise(ee.GetExceptionValue()), nil
-			}
-			return vm.Undefined, err
-		}
-		if headers == nil {
-			headers = newFetchHeaders()
+			return settledPromise(vmInstance, vm.Undefined, err), nil
 		}
 
 		// Check for pre-aborted signal synchronously before spawning goroutine
 		// This avoids race conditions with very fast abort checks
-		if init.Type() != vm.TypeUndefined && init.Type() != vm.TypeNull {
-			var initObj interface {
-				GetOwn(string) (vm.Value, bool)
-			}
-			if init.Type() == vm.TypeObject {
-				initObj = init.AsPlainObject()
-			} else if init.Type() == vm.TypeDictObject {
-				initObj = init.AsDictObject()
-			}
-			if initObj != nil {
-				if s, exists := initObj.GetOwn("signal"); exists && s.Type() != vm.TypeUndefined && s.Type() == vm.TypeObject {
-					signalObj := s.AsPlainObject()
-					if aborted, exists := signalObj.GetOwn("aborted"); exists {
-						if aborted.IsBoolean() && aborted.AsBoolean() {
-							// Signal is already aborted - reject immediately without async
-							reason := "signal is aborted without reason"
-							if r, exists := signalObj.GetOwn("reason"); exists && r.Type() != vm.TypeUndefined {
-								reason = reasonToMessage(r)
-							}
-							promise := vmInstance.NewPendingPromise()
-							promiseObj := promise.AsPromise()
-							vmInstance.RejectPromise(promiseObj, newAbortErrorValue(vmInstance, reason))
-							return promise, nil
-						}
-					}
+		var signalObj *vm.PlainObject
+		if request.Signal.Type() == vm.TypeObject {
+			signalObj = request.Signal.AsPlainObject()
+			if aborted, exists := signalObj.GetOwn("aborted"); exists && aborted.IsBoolean() && aborted.AsBoolean() {
+				reason := "signal is aborted without reason"
+				if r, exists := signalObj.GetOwn("reason"); exists && r.Type() != vm.TypeUndefined {
+					reason = reasonToMessage(r)
 				}
+				return vmInstance.NewRejectedPromise(newAbortErrorValue(vmInstance, reason)), nil
 			}
 		}
 
@@ -561,31 +208,8 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// Get the async runtime to track external operations
 		rt := vmInstance.GetAsyncRuntime()
 
-		// Mark that we're starting an external async operation
-		rt.BeginExternalOp()
-
 		// Create a cancellable context for the request
 		ctx, cancel := context.WithCancel(context.Background())
-
-		// Extract signal for abort monitoring
-		var signalObj *vm.PlainObject
-		var signalValue vm.Value
-		if init.Type() != vm.TypeUndefined && init.Type() != vm.TypeNull {
-			var initObj interface {
-				GetOwn(string) (vm.Value, bool)
-			}
-			if init.Type() == vm.TypeObject {
-				initObj = init.AsPlainObject()
-			} else if init.Type() == vm.TypeDictObject {
-				initObj = init.AsDictObject()
-			}
-			if initObj != nil {
-				if s, exists := initObj.GetOwn("signal"); exists && s.Type() == vm.TypeObject {
-					signalObj = s.AsPlainObject()
-					signalValue = s
-				}
-			}
-		}
 
 		// If we have a signal, cancel the request's context the moment it
 		// fires "abort" - registered through the signal's own
@@ -611,7 +235,7 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 					cancel() // context.CancelFunc is idempotent; abort() itself only ever fires once anyway.
 					return vm.Undefined, nil
 				})
-				_, _ = vmInstance.Call(addListenerFn, signalValue, []vm.Value{vm.NewString("abort"), onAbort})
+				_, _ = vmInstance.Call(addListenerFn, request.Signal, []vm.Value{vm.NewString("abort"), onAbort})
 			}
 		}
 
@@ -626,320 +250,56 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// rt.EndExternalOp() wake the driver's event-loop drain, and doing
 		// that before the rejection is scheduled can make the drain exit
 		// with the promise settled but its continuation never resumed).
-		go func() {
-			err := doFetchRequestWithContext(ctx, cancel, rt, vmInstance, promiseObj, url, init, headers)
-
-			if err != nil {
-				// Classify by the error type doFetchRequestWithContext
-				// returned, *not* ctx.Err(): a naive post-hoc ctx.Err() ==
-				// context.Canceled check can't tell a real abort from a
-				// plain network error once cleanup (which cancels ctx) has
-				// run - and per the above, cleanup must run before we reach
-				// this line for the case that actually reached this code -
-				// so this checks the error's own type instead (#213: this
-				// branch used to be checked via ctx.Err(), which was always
-				// true here, so every non-abort failure falsely rejected as
-				// AbortError instead of the real error).
-				if _, ok := errors.AsType[*AbortError](err); ok {
-					reason := "The operation was aborted"
-					if signalObj != nil {
-						if r, exists := signalObj.GetOwn("reason"); exists && r.Type() != vm.TypeUndefined {
-							reason = reasonToMessage(r)
-						}
-					}
-					vmInstance.RejectPromise(promiseObj, newAbortErrorValue(vmInstance, reason))
-				} else {
-					vmInstance.RejectPromise(promiseObj, newTypeErrorValue(vmInstance, err.Error()))
-				}
-				// Settled above; safe to wake the driver's drain loop now.
+		request.body.collect(vmInstance, func(data []byte, failure *vm.Value) {
+			if failure != nil {
 				cancel()
-				rt.EndExternalOp()
+				vmInstance.RejectPromise(promiseObj, *failure)
+				return
 			}
-			// Success: doFetchRequestWithContext already resolved promiseObj
-			// and handed cancel/rt off to its own body-drain goroutine.
-		}()
+			var body io.Reader
+			if request.body != nil {
+				body = bytes.NewReader(data)
+			}
+			// Mark that we're starting an external async operation
+			rt.BeginExternalOp()
+			go func() {
+				err := doFetchRequestWithContext(ctx, cancel, rt, vmInstance, promiseObj, responseClass, request, body)
+
+				if err != nil {
+					// Classify by the error type doFetchRequestWithContext
+					// returned, *not* ctx.Err(): a naive post-hoc ctx.Err() ==
+					// context.Canceled check can't tell a real abort from a
+					// plain network error once cleanup (which cancels ctx) has
+					// run - and per the above, cleanup must run before we reach
+					// this line for the case that actually reached this code -
+					// so this checks the error's own type instead (#213: this
+					// branch used to be checked via ctx.Err(), which was always
+					// true here, so every non-abort failure falsely rejected as
+					// AbortError instead of the real error).
+					if _, ok := errors.AsType[*AbortError](err); ok {
+						reason := "The operation was aborted"
+						if signalObj != nil {
+							if r, exists := signalObj.GetOwn("reason"); exists && r.Type() != vm.TypeUndefined {
+								reason = reasonToMessage(r)
+							}
+						}
+						vmInstance.RejectPromise(promiseObj, newAbortErrorValue(vmInstance, reason))
+					} else {
+						vmInstance.RejectPromise(promiseObj, newTypeErrorValue(vmInstance, err.Error()))
+					}
+					// Settled above; safe to wake the driver's drain loop now.
+					cancel()
+					rt.EndExternalOp()
+				}
+				// Success: doFetchRequestWithContext already resolved promiseObj
+				// and handed cancel/rt off to its own body-drain goroutine.
+			}()
+		})
 
 		return promise, nil
 	})
 
 	return ctx.DefineGlobal("fetch", fetchFn)
-}
-
-// FetchResponse represents the Response object with VM reference for async methods
-type FetchResponse struct {
-	vm         *vm.VM
-	OK         bool
-	Status     int
-	StatusText string
-	URL        string
-	Headers    *FetchHeaders
-	bodyState  *fetchBody // accumulates/holds the body bytes; see fetchBody
-	bodyStream vm.Value   // the ReadableStream exposed as Response.body (#205)
-	bodyUsed   bool
-	Redirected bool   // Whether this response is the result of a redirect
-	Type       string // Response type: "basic", "cors", "default", "error", "opaque", "opaqueredirect"
-}
-
-// fetchBody holds a Response body's bytes as they become known, whether that
-// happens all at once (a synchronously constructed Response, or a static
-// factory like Response.json()) or incrementally as a real network response
-// streams in. doneCh closes exactly once, when the bytes are final (clean
-// EOF or a read error) - text()/json()/blob()/arrayBuffer()/bytes() block on
-// it (off the VM goroutine, see createResponseObject) rather than assuming
-// the body is already fully buffered by the time they're called.
-type fetchBody struct {
-	mu     sync.Mutex
-	buf    bytes.Buffer
-	err    error
-	doneCh chan struct{}
-}
-
-func newFetchBody() *fetchBody {
-	return &fetchBody{doneCh: make(chan struct{})}
-}
-
-// appendChunk records a chunk that has already been enqueued on the
-// ReadableStream side. Safe to call from any goroutine.
-func (b *fetchBody) appendChunk(chunk []byte) {
-	b.mu.Lock()
-	b.buf.Write(chunk)
-	b.mu.Unlock()
-}
-
-// finish marks the body as final, unblocking every wait(). err is nil for a
-// clean end of stream. Must be called exactly once.
-func (b *fetchBody) finish(err error) {
-	b.mu.Lock()
-	b.err = err
-	b.mu.Unlock()
-	close(b.doneCh)
-}
-
-// wait blocks until the body is final and returns its accumulated bytes (or
-// the read error, if any). Only ever call this from a throwaway goroutine,
-// never from the VM's own execution goroutine - a still-streaming body can
-// take arbitrarily long (or, on an abandoned connection, forever).
-func (b *fetchBody) wait() ([]byte, error) {
-	<-b.doneCh
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return append([]byte(nil), b.buf.Bytes()...), b.err
-}
-
-// isDone reports whether the body is already final, without blocking.
-func (b *fetchBody) isDone() bool {
-	select {
-	case <-b.doneCh:
-		return true
-	default:
-		return false
-	}
-}
-
-// newImmediateFetchBody wraps already-fully-known bytes (a Response built by
-// `new Response(...)`, `Response.json()`/`.error()`/`.redirect()`, or
-// `.clone()`) as a fetchBody plus a matching ReadableStream containing
-// exactly those bytes, then closed. This keeps `.body` a real ReadableStream
-// (per spec) for every Response, not only ones a real fetch() produced,
-// while text()/json()/etc. resolve exactly as they did before #205.
-func newImmediateFetchBody(vmInstance *vm.VM, data []byte) (*fetchBody, vm.Value) {
-	fb := newFetchBody()
-	fb.buf.Write(data)
-	fb.finish(nil)
-
-	streamVal, controller := NewHostFedReadableStream(vmInstance)
-	if len(data) > 0 {
-		controller.EnqueueBytes(data)
-	}
-	controller.Close()
-	return fb, streamVal
-}
-
-// boolToValue converts a bool to vm.Value
-func boolToValue(b bool) vm.Value {
-	if b {
-		return vm.True
-	}
-	return vm.False
-}
-
-// createResponseObject creates a Response object for the VM with async methods
-func createResponseObject(vmInstance *vm.VM, r *FetchResponse) vm.Value {
-	obj := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-	// Read-only properties
-	obj.SetOwn("ok", boolToValue(r.OK))
-	obj.SetOwn("status", vm.NumberValue(float64(r.Status)))
-	obj.SetOwn("statusText", vm.NewString(r.StatusText))
-	obj.SetOwn("url", vm.NewString(r.URL))
-	obj.SetOwn("headers", createHeadersObject(vmInstance, r.Headers))
-	obj.SetOwn("bodyUsed", boolToValue(r.bodyUsed))
-	obj.SetOwn("redirected", boolToValue(r.Redirected))
-	obj.SetOwn("type", vm.NewString(r.Type))
-	obj.SetOwn("body", r.bodyStream)
-
-	// drainBody waits for the body's full bytes - off the VM goroutine, if a
-	// real fetch() response is still streaming in (see fetchBody) - and
-	// settles a promise with transform's result. Shared by text()/json()/
-	// blob()/arrayBuffer()/bytes(); they only differ in transform.
-	drainBody := func(transform func([]byte) (vm.Value, error)) vm.Value {
-		// transform builds JS values (json() allocates objects, and on a parse
-		// error calls the SyntaxError constructor), so it only ever runs on
-		// the VM goroutine: inline when the body is already final, otherwise
-		// queued as a microtask from the waiting goroutine. The microtask is
-		// queued before EndExternalOp so the runtime can't go idle between
-		// the two (#238). A thrown JS exception rejects with its value, not
-		// its message string.
-		settle := func(data []byte, err error) (vm.Value, vm.Value, bool) {
-			if err != nil {
-				return vm.Undefined, vm.NewString(err.Error()), false
-			}
-			result, err := transform(data)
-			if err != nil {
-				if ee, ok := err.(vm.ExceptionError); ok {
-					return vm.Undefined, ee.GetExceptionValue(), false
-				}
-				return vm.Undefined, vm.NewString(err.Error()), false
-			}
-			return result, vm.Undefined, true
-		}
-		if r.bodyState.isDone() {
-			data, err := r.bodyState.wait() // already final; does not block
-			result, reason, ok := settle(data, err)
-			if !ok {
-				return vmInstance.NewRejectedPromise(reason)
-			}
-			return vmInstance.NewResolvedPromise(result)
-		}
-		promise := vmInstance.NewPendingPromise()
-		promiseObj := promise.AsPromise()
-		rt := vmInstance.GetAsyncRuntime()
-		rt.BeginExternalOp()
-		go func() {
-			defer rt.EndExternalOp()
-			data, err := r.bodyState.wait()
-			rt.ScheduleMicrotask(func() {
-				result, reason, ok := settle(data, err)
-				if !ok {
-					vmInstance.RejectPromise(promiseObj, reason)
-					return
-				}
-				vmInstance.ResolvePromise(promiseObj, result)
-			})
-		}()
-		return promise
-	}
-
-	// text() -> Promise<string>
-	obj.SetOwnNonEnumerable("text", vm.NewNativeFunction(0, false, "text", func(args []vm.Value) (vm.Value, error) {
-		if r.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		r.bodyUsed = true
-		// Update bodyUsed property on the object
-		obj.SetOwn("bodyUsed", vm.True)
-		return drainBody(func(data []byte) (vm.Value, error) {
-			return vm.NewString(string(data)), nil
-		}), nil
-	}))
-
-	// json() -> Promise<any>
-	obj.SetOwnNonEnumerable("json", vm.NewNativeFunction(0, false, "json", func(args []vm.Value) (vm.Value, error) {
-		if r.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		r.bodyUsed = true
-		obj.SetOwn("bodyUsed", vm.True)
-		// Same result as JSON.parse(await r.text()) (paserati#522).
-		return drainBody(func(data []byte) (vm.Value, error) {
-			return jsonParseText(vmInstance, string(data))
-		}), nil
-	}))
-
-	// blob() -> Promise<Blob>
-	obj.SetOwnNonEnumerable("blob", vm.NewNativeFunction(0, false, "blob", func(args []vm.Value) (vm.Value, error) {
-		if r.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		r.bodyUsed = true
-		obj.SetOwn("bodyUsed", vm.True)
-		mimeType := blobTypeFromContentType(r.Headers.headers.Get("Content-Type"))
-		return drainBody(func(data []byte) (vm.Value, error) {
-			return NewBlobValue(vmInstance, data, mimeType), nil
-		}), nil
-	}))
-
-	// arrayBuffer() -> Promise<ArrayBuffer>
-	obj.SetOwnNonEnumerable("arrayBuffer", vm.NewNativeFunction(0, false, "arrayBuffer", func(args []vm.Value) (vm.Value, error) {
-		if r.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		r.bodyUsed = true
-		obj.SetOwn("bodyUsed", vm.True)
-		return drainBody(func(data []byte) (vm.Value, error) {
-			arrayBufferValue := vm.NewArrayBuffer(len(data))
-			copy(arrayBufferValue.AsArrayBuffer().GetData(), data)
-			return arrayBufferValue, nil
-		}), nil
-	}))
-
-	// formData() -> Promise<FormData> (#397)
-	obj.SetOwnNonEnumerable("formData", vm.NewNativeFunction(0, false, "formData", func(args []vm.Value) (vm.Value, error) {
-		if r.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		r.bodyUsed = true
-		obj.SetOwn("bodyUsed", vm.True)
-		contentType := r.Headers.headers.Get("Content-Type")
-		return drainBody(func(data []byte) (vm.Value, error) {
-			return parseMultipartFormData(vmInstance, contentType, data)
-		}), nil
-	}))
-
-	// bytes() -> Promise<Uint8Array> (same as blob, but standard name)
-	obj.SetOwnNonEnumerable("bytes", vm.NewNativeFunction(0, false, "bytes", func(args []vm.Value) (vm.Value, error) {
-		if r.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		r.bodyUsed = true
-		obj.SetOwn("bodyUsed", vm.True)
-		return drainBody(func(data []byte) (vm.Value, error) {
-			return bytesToValue(data), nil
-		}), nil
-	}))
-
-	// clone() -> Response (creates a copy of the response)
-	obj.SetOwnNonEnumerable("clone", vm.NewNativeFunction(0, false, "clone", func(args []vm.Value) (vm.Value, error) {
-		if r.bodyUsed {
-			return vm.Undefined, vmInstance.NewTypeError("Response body is already used")
-		}
-		if !r.bodyState.isDone() {
-			// No tee() on the underlying ReadableStream primitive (#205 is
-			// deliberately scoped without one) - cloning a real fetch()
-			// response mid-stream has nothing safe to copy yet.
-			return vm.Undefined, vmInstance.NewTypeError("Response.clone(): cannot clone a response body that is still streaming")
-		}
-		data, _ := r.bodyState.wait() // isDone() above; does not block
-		clonedBodyState, clonedBodyStream := newImmediateFetchBody(vmInstance, data)
-
-		// Create a copy of the response with the same body bytes
-		clonedResponse := &FetchResponse{
-			vm:         r.vm,
-			OK:         r.OK,
-			Status:     r.Status,
-			StatusText: r.StatusText,
-			URL:        r.URL,
-			Headers:    &FetchHeaders{headers: r.Headers.headers.Clone(), immutable: r.Headers.immutable},
-			bodyState:  clonedBodyState,
-			bodyStream: clonedBodyStream,
-			bodyUsed:   false,
-			Redirected: r.Redirected,
-			Type:       r.Type,
-		}
-		return createResponseObject(vmInstance, clonedResponse), nil
-	}))
-
-	return vm.NewValueFromPlainObject(obj)
 }
 
 // newErrorValueWithPrototype builds an Error-shaped instance directly as
@@ -1004,25 +364,9 @@ func newTypeErrorValue(vmInstance *vm.VM, message string) vm.Value {
 	return newErrorValueWithPrototype(vmInstance.TypeErrorPrototype, "TypeError", message)
 }
 
-// newTypeError is newTypeErrorValue wrapped as a Go error via
-// vmInstance.NewExceptionError, for call sites inside doFetchRequestWithContext
-// that return (vm.Value, error) directly rather than settling a promise -
-// they too run on fetch()'s background goroutine, so they need the same
-// goroutine-safe construction (vmInstance.NewTypeError itself is not safe
-// here: it calls the TypeError constructor via vm.Call, which mutates
-// shared VM fields with no synchronization against the main interpreter
-// loop - see newErrorValueWithPrototype).
-func newTypeError(vmInstance *vm.VM, message string) error {
-	return vmInstance.NewExceptionError(newTypeErrorValue(vmInstance, message))
-}
-
-// bytesToValue wraps raw bytes as a Uint8Array, the representation bytes()
-// resolves to (blob() resolves to a real Blob - see NewBlobValue).
+// bytesToValue creates a Uint8Array with a copy of data.
 func bytesToValue(data []byte) vm.Value {
-	arrayBufferValue := vm.NewArrayBuffer(len(data))
-	buffer := arrayBufferValue.AsArrayBuffer()
-	copy(buffer.GetData(), data)
-	return vm.NewTypedArray(vm.TypedArrayUint8, buffer, 0, -1)
+	return vm.NewTypedArray(vm.TypedArrayUint8, newArrayBufferValue(data).AsArrayBuffer(), 0, -1)
 }
 
 // blobTypeFromContentType approximates the Fetch spec's Body.blob() "get the
@@ -1063,82 +407,14 @@ func blobTypeFromContentType(contentType string) string {
 // Resolving here, strictly before the `go func(){...}()` below even starts,
 // makes that ordering impossible instead of merely unlikely. The caller
 // must NOT resolve/reject promiseObj again in the success case.
-func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, rt runtime.AsyncRuntime, vmInstance *vm.VM, promiseObj *vm.PromiseObject, url string, init vm.Value, headers *FetchHeaders) error {
-	// Default options
-	method := "GET"
-	var body io.Reader
-	redirectMode := "follow" // "follow", "error", "manual"
-
-	// Parse init options if provided
-	if init.Type() != vm.TypeUndefined && init.Type() != vm.TypeNull {
-		var initObj interface {
-			GetOwn(string) (vm.Value, bool)
-		}
-
-		if init.Type() == vm.TypeObject {
-			initObj = init.AsPlainObject()
-		} else if init.Type() == vm.TypeDictObject {
-			initObj = init.AsDictObject()
-		}
-
-		if initObj != nil {
-			// Method
-			if m, exists := initObj.GetOwn("method"); exists && m.Type() == vm.TypeString {
-				method = strings.ToUpper(m.ToString())
-			}
-
-			// Body
-			if b, exists := initObj.GetOwn("body"); exists && b.Type() != vm.TypeUndefined {
-				switch b.Type() {
-				case vm.TypeString:
-					body = strings.NewReader(b.ToString())
-				default:
-					// For objects, check if we should auto-stringify
-					contentType := headers.headers.Get("Content-Type")
-					if strings.Contains(strings.ToLower(contentType), "application/json") {
-						// Auto-stringify objects for JSON content type
-						jsonBytes, err := b.MarshalJSON()
-						if err != nil {
-							return newTypeError(vmInstance, "failed to serialize body to JSON: "+err.Error())
-						}
-						body = bytes.NewReader(jsonBytes)
-					} else if b.Type() == vm.TypeObject || b.Type() == vm.TypeDictObject {
-						// Default to JSON for objects
-						jsonBytes, err := b.MarshalJSON()
-						if err != nil {
-							return newTypeError(vmInstance, "failed to serialize body to JSON: "+err.Error())
-						}
-						body = bytes.NewReader(jsonBytes)
-					} else {
-						body = strings.NewReader(b.ToString())
-					}
-				}
-			}
-
-			// Signal (AbortSignal): deliberately *not* re-checked here. This
-			// function runs on its own background goroutine (see the call
-			// site's doc comment), and "signal" is one of the exposed
-			// AbortSignal JS properties fetchFn's own addEventListener
-			// registration (in InitRuntime, before this goroutine was even
-			// started) already races safely - re-reading signalObj.GetOwn
-			// here instead, unsynchronized against a concurrent abort()'s
-			// SetOwn, used to be a real (if narrow) data race (#374).
-			// Both cases are already handled correctly elsewhere: an
-			// already-aborted signal is caught synchronously before this
-			// goroutine is ever spawned, and a concurrent/later abort
-			// cancels ctx (via that addEventListener registration), which
-			// client.Do below turns into an AbortError through ctx.Err().
-
-			// Redirect mode
-			if r, exists := initObj.GetOwn("redirect"); exists && r.Type() == vm.TypeString {
-				redirectMode = r.ToString()
-			}
-		}
-	}
-
+//
+// It does not look at the request's signal: this is a goroutine of its own,
+// and reading the signal here would race with abort(). A signal that was
+// already aborted is caught before the goroutine starts, and a later abort
+// cancels ctx (#374).
+func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, rt runtime.AsyncRuntime, vmInstance *vm.VM, promiseObj *vm.PromiseObject, responses *webClass[*FetchResponse], request *FetchRequest, body io.Reader) error {
 	// Track if we were redirected
 	redirected := false
-	originalURL := url
 
 	// Create HTTP client with a timeout on getting a response at all, but not
 	// on reading the body afterward - a real (e.g. SSE) stream can run far
@@ -1152,7 +428,7 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 			if len(via) > 0 {
 				redirected = true
 			}
-			switch redirectMode {
+			switch request.Redirect {
 			case "error":
 				return errors.New("fetch redirect not allowed")
 			case "manual":
@@ -1167,13 +443,13 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 	}
 
 	// Create request with context for cancellation support
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	req, err := http.NewRequestWithContext(ctx, request.Method, request.URL, body)
 	if err != nil {
 		return err
 	}
 
 	// Set headers
-	req.Header = headers.wire()
+	req.Header = request.Headers.wire()
 
 	// Perform request - blocks until headers arrive (or ResponseHeaderTimeout
 	// fires), not until the body is fully read.
@@ -1196,7 +472,7 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 	// Determine response type
 	responseType := "basic"
 	respURL := resp.Request.URL.String()
-	if respURL != originalURL {
+	if respURL != request.URL {
 		// Different origin after redirect
 		responseType = "cors"
 	}
@@ -1204,18 +480,14 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 	// Headers are in hand: hand off cancel/rt to the body-drain goroutine
 	// below instead of discharging them when this function returns.
 	bodyStream, controller := NewHostFedReadableStream(vmInstance)
-	bodyState := newFetchBody()
+	source := newBodySource()
 
 	response := &FetchResponse{
-		vm:         vmInstance,
-		OK:         resp.StatusCode >= 200 && resp.StatusCode < 300,
 		Status:     resp.StatusCode,
-		StatusText: resp.Status,
+		StatusText: strings.TrimSpace(strings.TrimPrefix(resp.Status, strconv.Itoa(resp.StatusCode))),
 		URL:        respURL,
 		Headers:    responseHeaders,
-		bodyState:  bodyState,
-		bodyStream: bodyStream,
-		bodyUsed:   false,
+		body:       &fetchBody{source: source, stream: bodyStream, state: controller.state},
 		Redirected: redirected,
 		Type:       responseType,
 	}
@@ -1225,11 +497,11 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 	// matters: this must happen-before that goroutine's rt.EndExternalOp()
 	// can possibly run, which is only guaranteed if it has not even been
 	// spawned yet.
-	vmInstance.ResolvePromise(promiseObj, createResponseObject(vmInstance, response))
+	vmInstance.ResolvePromise(promiseObj, responses.object(response))
 
 	// Stream the body in off the VM goroutine: enqueue each chunk on the
 	// ReadableStream as it arrives (for consumers reading response.body
-	// directly) and accumulate it in bodyState (for text()/json()/etc,
+	// directly) and accumulate it in source (for text()/json()/etc,
 	// which still want the whole thing at once). ctx/cancel/resp.Body and
 	// the external op all now live for exactly this goroutine's lifetime.
 	go func() {
@@ -1243,15 +515,15 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 			if n > 0 {
 				chunk := append([]byte(nil), buf[:n]...)
 				controller.EnqueueBytes(chunk)
-				bodyState.appendChunk(chunk)
+				source.appendChunk(chunk)
 			}
 			if readErr != nil {
 				if readErr == io.EOF {
 					controller.Close()
-					bodyState.finish(nil)
+					source.finish(nil)
 				} else {
 					controller.Error(vm.NewString(readErr.Error()))
-					bodyState.finish(readErr)
+					source.finish(readErr)
 				}
 				return
 			}
@@ -1259,264 +531,4 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 	}()
 
 	return nil
-}
-
-// FetchRequest represents the Request object
-type FetchRequest struct {
-	vm             *vm.VM
-	Method         string
-	URL            string
-	Headers        *FetchHeaders
-	body           []byte
-	bodyUsed       bool
-	Cache          string
-	Credentials    string
-	Destination    string
-	Integrity      string
-	Mode           string
-	Redirect       string
-	Referrer       string
-	ReferrerPolicy string
-	Signal         vm.Value
-}
-
-// valueToBytes converts various value types to bytes
-func valueToBytes(v vm.Value) []byte {
-	switch v.Type() {
-	case vm.TypeString:
-		return []byte(v.ToString())
-	case vm.TypeArrayBuffer:
-		if buf := v.AsArrayBuffer(); buf != nil {
-			data := make([]byte, len(buf.GetData()))
-			copy(data, buf.GetData())
-			return data
-		}
-	case vm.TypeTypedArray:
-		if ta := v.AsTypedArray(); ta != nil {
-			data := make([]byte, ta.GetLength())
-			for i := 0; i < ta.GetLength(); i++ {
-				data[i] = byte(ta.GetElement(i).ToFloat())
-			}
-			return data
-		}
-	case vm.TypeObject:
-		// Try to serialize as JSON
-		if jsonBytes, err := v.MarshalJSON(); err == nil {
-			return jsonBytes
-		}
-		return []byte(v.ToString())
-	default:
-		return []byte(v.ToString())
-	}
-	return []byte{}
-}
-
-// parseRequestInit parses RequestInit options from a PlainObject, except
-// headers
-func parseRequestInit(req *FetchRequest, initObj *vm.PlainObject) {
-	if m, exists := initObj.GetOwn("method"); exists && m.Type() == vm.TypeString {
-		req.Method = strings.ToUpper(m.ToString())
-	}
-	if b, exists := initObj.GetOwn("body"); exists && b.Type() != vm.TypeUndefined && b.Type() != vm.TypeNull {
-		req.body = valueToBytes(b)
-	}
-	if c, exists := initObj.GetOwn("cache"); exists && c.Type() == vm.TypeString {
-		req.Cache = c.ToString()
-	}
-	if c, exists := initObj.GetOwn("credentials"); exists && c.Type() == vm.TypeString {
-		req.Credentials = c.ToString()
-	}
-	if m, exists := initObj.GetOwn("mode"); exists && m.Type() == vm.TypeString {
-		req.Mode = m.ToString()
-	}
-	if r, exists := initObj.GetOwn("redirect"); exists && r.Type() == vm.TypeString {
-		req.Redirect = r.ToString()
-	}
-	if r, exists := initObj.GetOwn("referrer"); exists && r.Type() == vm.TypeString {
-		req.Referrer = r.ToString()
-	}
-	if r, exists := initObj.GetOwn("referrerPolicy"); exists && r.Type() == vm.TypeString {
-		req.ReferrerPolicy = r.ToString()
-	}
-	if s, exists := initObj.GetOwn("signal"); exists && s.Type() != vm.TypeUndefined {
-		req.Signal = s
-	}
-}
-
-// parseRequestInitDict parses RequestInit options from a DictObject, except
-// headers
-func parseRequestInitDict(req *FetchRequest, initObj *vm.DictObject) {
-	if m, exists := initObj.GetOwn("method"); exists && m.Type() == vm.TypeString {
-		req.Method = strings.ToUpper(m.ToString())
-	}
-	if b, exists := initObj.GetOwn("body"); exists && b.Type() != vm.TypeUndefined && b.Type() != vm.TypeNull {
-		req.body = valueToBytes(b)
-	}
-	if c, exists := initObj.GetOwn("cache"); exists && c.Type() == vm.TypeString {
-		req.Cache = c.ToString()
-	}
-	if c, exists := initObj.GetOwn("credentials"); exists && c.Type() == vm.TypeString {
-		req.Credentials = c.ToString()
-	}
-	if m, exists := initObj.GetOwn("mode"); exists && m.Type() == vm.TypeString {
-		req.Mode = m.ToString()
-	}
-	if r, exists := initObj.GetOwn("redirect"); exists && r.Type() == vm.TypeString {
-		req.Redirect = r.ToString()
-	}
-	if r, exists := initObj.GetOwn("referrer"); exists && r.Type() == vm.TypeString {
-		req.Referrer = r.ToString()
-	}
-	if r, exists := initObj.GetOwn("referrerPolicy"); exists && r.Type() == vm.TypeString {
-		req.ReferrerPolicy = r.ToString()
-	}
-	if s, exists := initObj.GetOwn("signal"); exists && s.Type() != vm.TypeUndefined {
-		req.Signal = s
-	}
-}
-
-// createRequestObject creates a Request object for the VM
-func createRequestObject(vmInstance *vm.VM, req *FetchRequest, _ *vm.PlainObject) vm.Value {
-	obj := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-	// Stash the underlying *FetchRequest behind an internal slot (same
-	// pattern createHeadersObject uses for *FetchHeaders) so fetch() can
-	// recover the full request - including its body bytes and Signal,
-	// neither of which round-trip through the JS-visible properties below
-	// ("body" is always exposed as null; "signal" here is whatever value
-	// was passed in, but reading it back this way is more direct and
-	// matches how headersFromInit already prefers internal state) -
-	// instead of stringifying the Request object itself into a URL.
-	obj.SetInternalSlots(req)
-
-	// Read-only properties
-	obj.SetOwn("method", vm.NewString(req.Method))
-	obj.SetOwn("url", vm.NewString(req.URL))
-	obj.SetOwn("headers", createHeadersObject(vmInstance, req.Headers))
-	obj.SetOwn("body", vm.Null) // Body is null for most requests
-	obj.SetOwn("bodyUsed", boolToValue(req.bodyUsed))
-	obj.SetOwn("cache", vm.NewString(req.Cache))
-	obj.SetOwn("credentials", vm.NewString(req.Credentials))
-	obj.SetOwn("destination", vm.NewString(req.Destination))
-	obj.SetOwn("integrity", vm.NewString(req.Integrity))
-	obj.SetOwn("mode", vm.NewString(req.Mode))
-	obj.SetOwn("redirect", vm.NewString(req.Redirect))
-	obj.SetOwn("referrer", vm.NewString(req.Referrer))
-	obj.SetOwn("referrerPolicy", vm.NewString(req.ReferrerPolicy))
-	obj.SetOwn("signal", req.Signal)
-
-	// clone() -> Request
-	obj.SetOwnNonEnumerable("clone", vm.NewNativeFunction(0, false, "clone", func(args []vm.Value) (vm.Value, error) {
-		if req.bodyUsed {
-			return vm.Undefined, vmInstance.NewTypeError("Request body is already used")
-		}
-
-		clonedReq := &FetchRequest{
-			vm:             vmInstance,
-			Method:         req.Method,
-			URL:            req.URL,
-			Headers:        req.Headers.clone(),
-			body:           req.body,
-			bodyUsed:       false,
-			Cache:          req.Cache,
-			Credentials:    req.Credentials,
-			Destination:    req.Destination,
-			Integrity:      req.Integrity,
-			Mode:           req.Mode,
-			Redirect:       req.Redirect,
-			Referrer:       req.Referrer,
-			ReferrerPolicy: req.ReferrerPolicy,
-			Signal:         req.Signal,
-		}
-		return createRequestObject(vmInstance, clonedReq, nil), nil
-	}))
-
-	// arrayBuffer() -> Promise<ArrayBuffer>
-	obj.SetOwnNonEnumerable("arrayBuffer", vm.NewNativeFunction(0, false, "arrayBuffer", func(args []vm.Value) (vm.Value, error) {
-		if req.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		req.bodyUsed = true
-		obj.SetOwn("bodyUsed", vm.True)
-
-		if req.body == nil {
-			return vmInstance.NewResolvedPromise(vm.NewArrayBuffer(0)), nil
-		}
-
-		arrayBuffer := vm.NewArrayBuffer(len(req.body))
-		buf := arrayBuffer.AsArrayBuffer()
-		copy(buf.GetData(), req.body)
-		return vmInstance.NewResolvedPromise(arrayBuffer), nil
-	}))
-
-	// blob() -> Promise<Blob>
-	obj.SetOwnNonEnumerable("blob", vm.NewNativeFunction(0, false, "blob", func(args []vm.Value) (vm.Value, error) {
-		if req.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		req.bodyUsed = true
-		obj.SetOwn("bodyUsed", vm.True)
-
-		mimeType := blobTypeFromContentType(req.Headers.headers.Get("Content-Type"))
-		if req.body == nil {
-			return vmInstance.NewResolvedPromise(NewBlobValue(vmInstance, nil, mimeType)), nil
-		}
-
-		return vmInstance.NewResolvedPromise(NewBlobValue(vmInstance, req.body, mimeType)), nil
-	}))
-
-	// json() -> Promise<any>
-	obj.SetOwnNonEnumerable("json", vm.NewNativeFunction(0, false, "json", func(args []vm.Value) (vm.Value, error) {
-		if req.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		req.bodyUsed = true
-		obj.SetOwn("bodyUsed", vm.True)
-
-		if req.body == nil {
-			return vmInstance.NewRejectedPromise(vm.NewString("Unexpected end of JSON input")), nil
-		}
-
-		// Same result as JSON.parse(await req.text()) (paserati#522):
-		// parseJSONToValue gave every object a null prototype.
-		parsed, err := jsonParseText(vmInstance, string(req.body))
-		if err != nil {
-			if ee, ok := err.(vm.ExceptionError); ok {
-				return vmInstance.NewRejectedPromise(ee.GetExceptionValue()), nil
-			}
-			return vmInstance.NewRejectedPromise(vm.NewString(err.Error())), nil
-		}
-		return vmInstance.NewResolvedPromise(parsed), nil
-	}))
-
-	// text() -> Promise<string>
-	obj.SetOwnNonEnumerable("text", vm.NewNativeFunction(0, false, "text", func(args []vm.Value) (vm.Value, error) {
-		if req.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		req.bodyUsed = true
-		obj.SetOwn("bodyUsed", vm.True)
-
-		if req.body == nil {
-			return vmInstance.NewResolvedPromise(vm.NewString("")), nil
-		}
-		return vmInstance.NewResolvedPromise(vm.NewString(string(req.body))), nil
-	}))
-
-	// formData() -> Promise<FormData> (#397)
-	obj.SetOwnNonEnumerable("formData", vm.NewNativeFunction(0, false, "formData", func(args []vm.Value) (vm.Value, error) {
-		if req.bodyUsed {
-			return vmInstance.NewRejectedPromise(vm.NewString("body already used")), nil
-		}
-		req.bodyUsed = true
-		obj.SetOwn("bodyUsed", vm.True)
-
-		fdValue, err := parseMultipartFormData(vmInstance, req.Headers.headers.Get("Content-Type"), req.body)
-		if err != nil {
-			return vmInstance.NewRejectedPromise(vm.NewString(err.Error())), nil
-		}
-		return vmInstance.NewResolvedPromise(fdValue), nil
-	}))
-
-	return vm.NewValueFromPlainObject(obj)
 }
