@@ -41,10 +41,7 @@ func (c *Checker) effectiveArguments(args []parser.Expression) []parser.Expressi
 			out = append(out, syntheticArgument(spread, t))
 		}
 		if tuple.RestElementType != nil {
-			rest := tuple.RestElementType
-			if _, isArray := rest.(*types.ArrayType); !isArray {
-				rest = &types.ArrayType{ElementType: rest}
-			}
+			rest := restArrayType(tuple.RestElementType)
 			out = append(out, &parser.SpreadElement{Token: spread.Token, Argument: syntheticArgument(spread, rest)})
 		}
 	}
