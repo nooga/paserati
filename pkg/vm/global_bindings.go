@@ -26,12 +26,17 @@ func (vm *VM) mirrorGlobalVar(idx int, name string, deletable bool) {
 		return
 	}
 	val, ok := vm.heap.Get(idx)
-	if !ok || val.typ == TypeUninitialized {
+	bound := ok && val.typ != TypeUninitialized
+	if !bound {
 		val = Undefined
 	}
 	if i := g.shape.lookupStringField(name); i >= 0 {
 		if g.shape.fields[i].isAccessor {
 			return // identifier access runs the accessor (setUnboundGlobal)
+		}
+		if !bound {
+			SyncGlobalProperty(g, name, true) // the property has the value
+			return
 		}
 		g.SetOwn(name, val)
 	} else {
@@ -39,6 +44,16 @@ func (vm *VM) mirrorGlobalVar(idx int, name string, deletable bool) {
 		g.DefineOwnProperty(name, val, &w, &e, &c)
 	}
 	vm.heap.watchGlobal(idx, g, name)
+}
+
+// globalBindingExists reports whether the global at slot idx exists, as a heap
+// slot in use or as an own property of the global object.
+func (vm *VM) globalBindingExists(idx int) bool {
+	if vm.heap.IsInitialized(idx) {
+		return true
+	}
+	name := vm.heap.GetNameByIndex(idx)
+	return name != "" && vm.GlobalObject != nil && vm.GlobalObject.shape.lookupStringField(name) >= 0
 }
 
 // unmirrorGlobalVar drops the mirror of a deleted heap slot.
