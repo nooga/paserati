@@ -88,6 +88,10 @@ func (c *Checker) isReadonlyProperty(t types.Type, name string, depth int) bool 
 	if t == nil || depth > 10 {
 		return false
 	}
+	if enum, ok := t.(*types.EnumType); ok {
+		_, member := enum.Members[name]
+		return member
+	}
 	t = c.apparentType(c.rel.GetWidenedType(t))
 	switch tt := t.(type) {
 	case *types.ReadonlyType:

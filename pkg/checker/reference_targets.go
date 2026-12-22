@@ -33,8 +33,8 @@ func (c *Checker) checkReferenceExpression(expr parser.Expression, code, msg, op
 }
 
 // checkAssignmentTargetName reports an assignment to a name that is not a
-// variable: `undefined` (TS2539), an enum (TS2628), a class (TS2629) or a
-// namespace (TS2631). It returns true when it reported one; tsc then treats the
+// variable: `undefined` (TS2539), an enum (TS2628), a class (TS2629), a
+// function (TS2630) or a namespace (TS2631). It returns true when it reported one; tsc then treats the
 // target as the error type, which silences the operator's other checks.
 func (c *Checker) checkAssignmentTargetName(expr parser.Expression) bool {
 	switch t := parser.UnwrapTypeAssertions(expr).(type) {
@@ -50,6 +50,8 @@ func (c *Checker) checkAssignmentTargetName(expr parser.Expression) bool {
 			code, what = errors.TS2629, "a class"
 		case BindingNamespace:
 			code, what = errors.TS2631, "a namespace"
+		case BindingFunction:
+			code, what = errors.TS2630, "a function"
 		default:
 			return false
 		}
