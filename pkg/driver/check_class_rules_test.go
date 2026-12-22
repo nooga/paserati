@@ -302,3 +302,19 @@ export {};
 		"a.ts:15 TS2322",
 		"a.ts:18 TS2345")
 }
+
+// ClassDecorator and the other legacy decorator types are function types.
+func TestLegacyDecoratorTypes(t *testing.T) {
+	wantCheck(t, map[string]string{"a.ts": `const c1: ClassDecorator = (t) => {};
+const c2: ClassDecorator = (t) => t;
+const c3: ClassDecorator = 1;
+function Injectable(): ClassDecorator { return (target) => {}; }
+@Injectable() class A {}
+declare const p: PropertyDecorator;
+declare const m: MethodDecorator;
+declare const q: ParameterDecorator;
+class B { x = p; f = m; g = q; }
+export {};
+`}, "a.ts",
+		"a.ts:3 TS2322")
+}

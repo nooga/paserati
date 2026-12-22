@@ -33,7 +33,6 @@ var ambientValueGlobals = []string{
 // have no Paserati type; they resolve to any.
 var ambientTypeGlobals = []string{
 	"PropertyDescriptorMap", "RegExpExecArray", "RegExpMatchArray",
-	"ClassDecorator", "MethodDecorator", "PropertyDecorator", "ParameterDecorator",
 	"ArrayBufferLike", "ArrayBufferView", "CallableFunction", "NewableFunction",
 	"PromiseConstructorLike", "SymbolConstructor", "CloseEvent", "MessageEvent",
 	"EventTarget", "EventListener", "AddEventListenerOptions", "RequestInit", "ResponseInit",
@@ -60,6 +59,7 @@ func declareAmbientLibGlobals(env *Environment) {
 		}
 	}
 	declareDecoratorContextTypes(env)
+	declareLegacyDecoratorTypes(env)
 	// lib.es5: type PropertyKey = string | number | symbol
 	if _, found := env.ResolveType("PropertyKey"); !found {
 		env.DefineTypeAlias("PropertyKey", types.NewUnionType(types.String, types.Number, types.Symbol))
@@ -207,6 +207,60 @@ func declareDecoratorContextTypes(env *Environment) {
 	env.DefineTypeAlias("DecoratorContext", types.NewUnionType(members...))
 	env.DefineTypeAlias("DecoratorMetadata", metadata)
 	env.DefineTypeAlias("DecoratorMetadataObject", metadata)
+}
+
+// declareLegacyDecoratorTypes declares lib.decorators.legacy.d.ts's aliases:
+//
+//	type ClassDecorator = <TFunction extends Function>(target: TFunction) => TFunction | void
+//	type PropertyDecorator = (target: Object, propertyKey: string | symbol) => void
+//	type MethodDecorator = <T>(target: Object, propertyKey: string | symbol,
+//	    descriptor: TypedPropertyDescriptor<T>) => TypedPropertyDescriptor<T> | void
+//	type ParameterDecorator = (target: Object, propertyKey: string | symbol | undefined,
+//	    parameterIndex: number) => void
+func declareLegacyDecoratorTypes(env *Environment) {
+	lib := func(name string) types.Type {
+		if t, found := env.ResolveType(name); found {
+			return t
+		}
+		return types.Any
+	}
+	define := func(name string, sig *types.Signature) {
+		sig.StrictVariance = true
+		t := types.NewFunctionType(sig)
+		t.DisplayName = name
+		env.DefineTypeAlias(name, t)
+	}
+	object := lib("Object")
+	key := types.NewUnionType(types.String, types.Symbol)
+	fnParam := &types.TypeParameter{Name: "TFunction", Constraint: lib("Function")}
+	fn := &types.TypeParameterType{Parameter: fnParam}
+	define("ClassDecorator", &types.Signature{
+		TypeParameters: []*types.TypeParameter{fnParam},
+		ParameterNames: []string{"target"},
+		ParameterTypes: []types.Type{fn},
+		ReturnType:     types.NewUnionType(fn, types.Void),
+	})
+	define("PropertyDecorator", &types.Signature{
+		ParameterNames: []string{"target", "propertyKey"},
+		ParameterTypes: []types.Type{object, key},
+		ReturnType:     types.Void,
+	})
+	var descriptor types.Type = types.Any
+	param := &types.TypeParameter{Name: "T"}
+	if g, ok := lib("TypedPropertyDescriptor").(*types.GenericType); ok {
+		descriptor = &types.InstantiatedType{Generic: g, TypeArguments: []types.Type{&types.TypeParameterType{Parameter: param}}}
+	}
+	define("MethodDecorator", &types.Signature{
+		TypeParameters: []*types.TypeParameter{param},
+		ParameterNames: []string{"target", "propertyKey", "descriptor"},
+		ParameterTypes: []types.Type{object, key, descriptor},
+		ReturnType:     types.NewUnionType(descriptor, types.Void),
+	})
+	define("ParameterDecorator", &types.Signature{
+		ParameterNames: []string{"target", "propertyKey", "parameterIndex"},
+		ParameterTypes: []types.Type{object, types.NewUnionType(key, types.Undefined), types.Number},
+		ReturnType:     types.Void,
+	})
 }
 
 // ambientTypeStubs is ambientTypeGlobals as a set.
