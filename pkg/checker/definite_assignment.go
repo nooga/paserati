@@ -100,11 +100,9 @@ func (c *Checker) analyzeDefiniteAssignmentScopeAt(stmts []parser.Statement, glo
 		a.collectCandidates(s)
 	}
 
-	if len(a.candidates) > 0 {
+	if len(a.candidates) > 0 || len(c.tdzReads) > 0 && !a.collectOnly {
 		assigned := map[string]bool{}
-		for _, s := range stmts {
-			a.walk(s, assigned)
-		}
+		a.walkStatements(stmts, assigned)
 	}
 
 	// Nested function bodies form their own scopes, analyzed independently.
@@ -453,11 +451,11 @@ func (a *definiteAssignment) walk(node parser.Node, assigned map[string]bool) {
 		unionSyntacticWrites(assigned, n.Body)
 		unionSyntacticWrites(assigned, n.Update)
 	case *parser.ForOfStatement:
-		a.walk(n.Iterable, assigned)
+		a.walkLoopHead(n.Variable, n.Iterable, assigned)
 		a.bindLoopVariable(n.Variable, assigned)
 		a.walkMayNotRun(n.Body, assigned)
 	case *parser.ForInStatement:
-		a.walk(n.Object, assigned)
+		a.walkLoopHead(n.Variable, n.Object, assigned)
 		a.bindLoopVariable(n.Variable, assigned)
 		a.walkMayNotRun(n.Body, assigned)
 
@@ -503,6 +501,9 @@ func (a *definiteAssignment) walk(node parser.Node, assigned map[string]bool) {
 			unionSyntacticWrites(assigned, sc.Body)
 		}
 
+	case *parser.BlockStatement:
+		a.walkStatements(n.Statements, assigned)
+
 	// --- Nested functions are separate scopes, skipped here ---
 	case *parser.FunctionLiteral, *parser.ArrowFunctionLiteral:
 		return
@@ -514,6 +515,14 @@ func (a *definiteAssignment) walk(node parser.Node, assigned map[string]bool) {
 		if !isIIFE || isAsyncOrGeneratorFunction(n.Function) {
 			// An async or generator function expression does not run its
 			// body to completion inline, so tsc does not inline its flow.
+			// A use before the declaration is still one of an unassigned
+			// variable.
+			if isIIFE && len(a.c.tdzReads) > 0 {
+				candidates := a.candidates
+				a.candidates = nil
+				a.walk(body, copyAssigned(assigned))
+				a.candidates = candidates
+			}
 			forEachChildInScope(node, func(child parser.Node) {
 				a.walk(child, assigned)
 			})
@@ -542,9 +551,11 @@ func (a *definiteAssignment) walk(node parser.Node, assigned map[string]bool) {
 	// --- there do not reach the enclosing flow. Only `extends` and static
 	// --- blocks, which run inline during class definition, belong to it.
 	case *parser.ClassDeclaration:
+		a.walkDecorators(n.Decorators, assigned)
 		a.walk(n.SuperClass, assigned)
 		a.walkStaticBlocks(n.Body, assigned)
 	case *parser.ClassExpression:
+		a.walkDecorators(n.Decorators, assigned)
 		a.walk(n.SuperClass, assigned)
 		a.walkStaticBlocks(n.Body, assigned)
 	case *parser.NamespaceDeclaration:
@@ -589,6 +600,23 @@ func assignmentDefinitelyWrites(op string) bool {
 	return op == "=" || op == "||=" || op == "??="
 }
 
+// walkStatements walks a statement list. What follows a statement that never
+// completes (return, throw, ...) is unreachable, and tsc reports no unassigned
+// variable there.
+func (a *definiteAssignment) walkStatements(stmts []parser.Statement, assigned map[string]bool) {
+	dead := false
+	for _, s := range stmts {
+		a.walkReachable(s, assigned, !dead)
+		dead = dead || !isNilNode(s) && blockAlwaysTerminates(s)
+	}
+}
+
+func (a *definiteAssignment) walkDecorators(decorators []*parser.Decorator, assigned map[string]bool) {
+	for _, d := range decorators {
+		a.walk(d.Expression, assigned)
+	}
+}
+
 func (a *definiteAssignment) walkStaticBlocks(body *parser.ClassBody, assigned map[string]bool) {
 	if body == nil {
 		return
@@ -624,6 +652,30 @@ func (a *definiteAssignment) walkDeclarators(decls []*parser.VarDeclarator, assi
 			// Declaration without initializer: explicitly unassigned from here.
 			delete(assigned, d.Name.Value)
 		}
+	}
+}
+
+// walkLoopHead walks the value a for-of or for-in loop iterates. The let or
+// const the loop declares is in its dead zone there (TS2448), but tsc's flow
+// does not take it for an unassigned variable.
+func (a *definiteAssignment) walkLoopHead(variable parser.Statement, value parser.Expression, assigned map[string]bool) {
+	var decls []*parser.VarDeclarator
+	switch v := variable.(type) {
+	case *parser.LetStatement:
+		decls = v.Declarations
+	case *parser.ConstStatement:
+		decls = v.Declarations
+	}
+	shadowed := map[string]bool{}
+	for _, d := range decls {
+		if d != nil && d.Name != nil && !assigned[d.Name.Value] {
+			shadowed[d.Name.Value] = true
+			assigned[d.Name.Value] = true
+		}
+	}
+	a.walk(value, assigned)
+	for name := range shadowed {
+		delete(assigned, name)
 	}
 }
 
@@ -702,8 +754,19 @@ func (a *definiteAssignment) walkReachable(node parser.Node, assigned map[string
 	a.walk(node, assigned)
 }
 
+// readInDeadZone reports whether id was reported as a use before its let or
+// const declaration (TS2448) of a type that does not admit undefined.
+func (a *definiteAssignment) readInDeadZone(id *parser.Identifier) bool {
+	env := a.c.tdzReads[id]
+	if env == nil || a.collectOnly {
+		return false
+	}
+	t, _, found := env.Resolve(id.Value)
+	return found && t != nil && !unassignedReadTypePermits(t)
+}
+
 func (a *definiteAssignment) reportIfUnassigned(id *parser.Identifier, assigned map[string]bool) {
-	if id == nil || !a.candidates[id.Value] || assigned[id.Value] || a.unreachable > 0 {
+	if id == nil || !a.candidates[id.Value] && !a.readInDeadZone(id) || assigned[id.Value] || a.unreachable > 0 {
 		return
 	}
 	if a.reported == nil {
@@ -1068,6 +1131,20 @@ func forEachChildInScope(node parser.Node, fn func(parser.Node)) {
 		visit(n.Value)
 	case *parser.ShorthandMethod:
 		visit(n.Body)
+	case *parser.JSXElement:
+		// A lower-case tag names an intrinsic element, not a variable.
+		if !isIntrinsicJSXTag(n.TagName) {
+			visit(n.TagName)
+		}
+		for _, attr := range n.Attributes {
+			if attr != nil {
+				visit(attr.Value)
+				visit(attr.Spread)
+			}
+		}
+		visitAll(n.Children)
+	case *parser.JSXExpressionContainer:
+		visit(n.Expression)
 	}
 }
 

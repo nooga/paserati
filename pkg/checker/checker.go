@@ -475,6 +475,9 @@ type Checker struct {
 	// used before being assigned (collectUnassignedReads).
 	unassignedReads map[*parser.Identifier]*parser.VarDeclarator
 	daCollectOnly   bool
+	// tdzReads are the uses of a let or const reported as TS2448, and the
+	// scope of each; one in the declaration's own flow is TS2454 as well.
+	tdzReads map[*parser.Identifier]*Environment
 	// loopEntryTypes holds the straight-line narrowings a loop about to be
 	// checked is entered with (its writes drop them from the overlay).
 	loopEntryTypes map[string]types.Type
@@ -563,9 +566,13 @@ type Checker struct {
 
 	// --- NEW: Current function context ---
 	// Track if we're currently inside an async or generator function
-	inAsyncFunction       bool
-	inGeneratorFunction   bool
-	functionNestingDepth  int // 0 = top level, >0 = inside function(s)
+	inAsyncFunction      bool
+	inGeneratorFunction  bool
+	functionNestingDepth int // 0 = top level, >0 = inside function(s)
+	// immediateFunctions counts the enclosing functions called on the spot;
+	// immediateBodies has the bodies of such functions.
+	immediateFunctions    int
+	immediateBodies       map[parser.Node]bool
 	nonArrowFunctionDepth int // >0 = inside a non-arrow function, where `arguments` exists
 	// innermostFunctionIsArrow is set while the nearest enclosing function is
 	// an arrow function.

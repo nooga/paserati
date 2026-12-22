@@ -51,7 +51,7 @@ func (c *Checker) declareBlockScoped(env *Environment, name string, tok *lexer.T
 	if existing := m[name]; existing != nil {
 		return existing // first declaration wins; duplicates are the binder's business
 	}
-	info := &blockScopedInfo{pos: tok.StartPos, kind: kind, fnDepth: c.functionNestingDepth}
+	info := &blockScopedInfo{pos: tok.StartPos, kind: kind, fnDepth: c.deferringFunctions()}
 	m[name] = info
 	return info
 }
@@ -142,7 +142,7 @@ func (c *Checker) reportUnresolvedOrTDZ(node *parser.Identifier) {
 		return
 	}
 	if info := c.blockScopedInfoFor(node.Value); info != nil && node.Token != nil {
-		if c.functionNestingDepth > info.fnDepth || c.deferredContextDepth > 0 {
+		if c.deferringFunctions() > info.fnDepth || c.deferredContextDepth > 0 {
 			return // used inside a function that runs later: the declaration will be there
 		}
 		if node.Token.StartPos < info.pos || info.initializing || info.inPattern {
@@ -196,6 +196,10 @@ func (c *Checker) reportBlockScopedUse(node *parser.Identifier, info *blockScope
 		c.addErrorWithCode(node, tsClassUsedBefore, fmt.Sprintf("Class '%s' used before its declaration.", node.Value))
 		return
 	}
+	if c.tdzReads == nil {
+		c.tdzReads = map[*parser.Identifier]*Environment{}
+	}
+	c.tdzReads[node] = c.env
 	c.addErrorWithCode(node, tsBlockScopedUsedBefore, fmt.Sprintf("Block-scoped variable '%s' used before its declaration.", node.Value))
 }
 
@@ -209,7 +213,7 @@ func (c *Checker) checkBlockScopedUse(node *parser.Identifier) {
 	if info == nil {
 		return
 	}
-	if c.functionNestingDepth > info.fnDepth || c.deferredContextDepth > 0 {
+	if c.deferringFunctions() > info.fnDepth || c.deferredContextDepth > 0 {
 		return // inside a function (or instance property initializer): runs later
 	}
 	if node.Token.StartPos >= info.pos && !info.initializing {
@@ -385,5 +389,22 @@ func (c *Checker) beginPatternTDZ(stmt parser.Statement) func() {
 		for _, info := range infos {
 			info.inPattern = false
 		}
+	}
+}
+
+// deferringFunctions is the number of enclosing functions that run later than
+// where they are written: not those called on the spot (an IIFE).
+func (c *Checker) deferringFunctions() int {
+	return c.functionNestingDepth - c.immediateFunctions
+}
+
+// noteImmediateFunction records the body of a function that is called where
+// it is written.
+func (c *Checker) noteImmediateFunction(callee parser.Expression) {
+	if body, ok := nestedFunctionBody(callee); ok {
+		if c.immediateBodies == nil {
+			c.immediateBodies = map[parser.Node]bool{}
+		}
+		c.immediateBodies[body] = true
 	}
 }

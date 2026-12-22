@@ -622,6 +622,10 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	c.switchDepth = 0
 	c.activeLabels = make(map[string]bool)
 	c.functionNestingDepth++
+	immediate := c.immediateBodies[ctx.Body]
+	if immediate {
+		c.immediateFunctions++
+	}
 	if !ctx.IsArrow {
 		c.nonArrowFunctionDepth++
 	}
@@ -796,6 +800,9 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	c.switchDepth = outerSwitchDepth
 	c.activeLabels = outerActiveLabels
 	c.functionNestingDepth--
+	if immediate {
+		c.immediateFunctions--
+	}
 	if !ctx.IsArrow {
 		c.nonArrowFunctionDepth--
 	}

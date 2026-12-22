@@ -570,6 +570,7 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 	}
 
 	c.noteIndirectCallCallee(node.Function)
+	c.noteImmediateFunction(node.Function)
 	var funcNodeType types.Type
 	isConstructCall := node.Function == c.presetCallee && c.presetCalleeType != nil
 	if isConstructCall {
