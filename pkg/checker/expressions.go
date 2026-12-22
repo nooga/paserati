@@ -1980,7 +1980,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 						}
 					}
 					if !superDenied {
-						c.validateMemberAccess(objectType, propertyName, node.Property)
+						c.checkMemberAccessible(obj, propertyName, node.Property, node.Object, false)
 					}
 
 					if fieldType == nil { // Should ideally not happen if checker populates correctly

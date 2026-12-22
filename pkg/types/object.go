@@ -770,29 +770,6 @@ func (ot *ObjectType) GetMemberAccessInfo(memberName string) *MemberAccessInfo {
 	return nil
 }
 
-// IsAccessibleFrom checks if a member is accessible from the given context
-func (ot *ObjectType) IsAccessibleFrom(memberName string, accessContext *AccessContext) bool {
-	if ot.ClassMeta != nil {
-		// First check if member exists in this class
-		if ot.ClassMeta.HasMember(memberName) {
-			return ot.ClassMeta.IsAccessibleFrom(memberName, accessContext)
-		}
-
-		// Then check parent classes
-		for _, baseType := range ot.Bases() {
-			if baseObj, ok := baseType.(*ObjectType); ok {
-				if baseObj.IsAccessibleFrom(memberName, accessContext) {
-					return true
-				}
-			}
-		}
-
-		// Member not found in class hierarchy
-		return false
-	}
-	return true // Non-class types have no access restrictions
-}
-
 // IsConstructable returns true if this ObjectType has constructor signatures
 func (ot *ObjectType) IsConstructable() bool {
 	return len(ot.ConstructSigs()) > 0

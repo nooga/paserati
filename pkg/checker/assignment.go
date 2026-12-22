@@ -34,8 +34,12 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 	// Visit LHS (Identifier, IndexExpr, MemberExpr)
 	c.visit(node.Left)
 	if m, ok := node.Left.(*parser.MemberExpression); ok && m.Property != nil {
-		if objT := m.Object.GetComputedType(); objT != nil {
-			c.validateMemberWrite(objT, c.extractPropertyName(m.Property), m.Property)
+		// The visit checked the getter of a get/set pair; this is its setter.
+		if obj, ok := m.Object.GetComputedType().(*types.ObjectType); ok {
+			name := c.extractPropertyName(m.Property)
+			if decls := memberDeclarations(obj, name, 0); len(decls) == 1 && decls[0].info.HasSetterAccess {
+				c.checkMemberAccessible(obj, name, m.Property, m.Object, true)
+			}
 		}
 	}
 	lhsType := node.Left.GetComputedType()
@@ -535,6 +539,7 @@ func (c *Checker) checkObjectDestructuringAssignment(node *parser.ObjectDestruct
 			switch rhsType := rhsType.(type) {
 			case *types.ObjectType:
 				if foundPropType, exists := c.resolveObjectMemberForDestructuring(rhsType, propName); exists {
+					c.checkMemberAccessible(rhsType, propName, prop.Key, node.Value, false)
 					propType = foundPropType
 				} else if prop.Default == nil {
 					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propName, rhsType.String()))

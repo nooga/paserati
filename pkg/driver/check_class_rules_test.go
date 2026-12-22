@@ -96,3 +96,41 @@ func TestJSDocOnClassMembers(t *testing.T) {
 			"c.f();\n",
 	}, "a.js", "a.js:7 TS2322", "a.js:16 TS2540", "a.js:17 TS2341", "a.js:18 TS2445")
 }
+
+// A protected member is reachable from the classes derived from the one that
+// declares it, nested classes included, but only through an instance of the
+// innermost such class (TS2446).
+func TestProtectedAccessThroughInstance(t *testing.T) {
+	wantCheck(t, map[string]string{
+		"a.ts": "class A { protected x = 1; protected static s = 1; private p = 1; }\n" +
+			"class B extends A {\n" +
+			"  m(a: A, b: B, c: C) {\n" +
+			"    a.x;\n" +
+			"    b.x; this.x; A.s;\n" +
+			"    c.x;\n" +
+			"    class D { f(a: A, b: B) { b.x; a.x; } }\n" +
+			"  }\n" +
+			"}\n" +
+			"class C extends A {}\n" +
+			"function ok(this: B) { this.x; }\n" +
+			"interface I extends A {}\n" +
+			"declare const i: I;\n" +
+			"i.x;\n" +
+			"i.p;\n",
+	}, "a.ts", "a.ts:4 TS2446", "a.ts:6 TS2446", "a.ts:7 TS2446", "a.ts:14 TS2445", "a.ts:15 TS2341")
+}
+
+// Destructuring reads members under the same rules, and the member of an
+// intersection base is public when any part's is.
+func TestAccessibilityInPatternsAndMixins(t *testing.T) {
+	wantCheck(t, map[string]string{
+		"a.ts": "class K { private p = 1; protected q = 1; m() { const { p, q } = this; } }\n" +
+			"const { p } = new K();\n" +
+			"function f({ q }: K) {}\n" +
+			"class Prot { constructor(...a: any[]) {} protected v = 1; }\n" +
+			"class Pub { constructor(...a: any[]) {} public v = 1; }\n" +
+			"declare function mix<T, U>(a: T, b: U): T & U;\n" +
+			"class M extends mix(Prot, Pub) {}\n" +
+			"new M().v;\n",
+	}, "a.ts", "a.ts:2 TS2341", "a.ts:3 TS2445")
+}

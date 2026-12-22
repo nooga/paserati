@@ -621,6 +621,7 @@ func (c *Checker) checkNestedObjectTargetForDeclaration(objectTarget *parser.Obj
 
 			if objType != nil {
 				if foundType, exists := c.resolveObjectMemberForDestructuring(objType, propName); exists {
+					c.checkMemberAccessible(objType, propName, prop.Key, nil, false)
 					propType = foundType
 				} else if namedKey && !hasDefault {
 					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propName, objType.String()))
