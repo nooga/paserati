@@ -173,3 +173,18 @@ func TestAmbientClassUsedAboveDeclaration(t *testing.T) {
 			"declare class D { v: number; }\n",
 	}, "a.ts", "a.ts:3 TS2322")
 }
+
+// `super` in a computed member name is its own error (TS2466), unless the
+// name sits where a super call is legal or in a function of its own.
+func TestSuperInComputedName(t *testing.T) {
+	wantCheck(t, map[string]string{"a.ts": `class Base { foo() { return "x"; } }
+class A extends Base { [(super(), "prop")]() { } }
+class B extends Base {
+  constructor() {
+    super();
+    const f = () => { const o = { [(super(), "prop")]() { } }; };
+    const g = () => { super(); };
+  }
+}
+`}, "a.ts", "a.ts:2 TS2466", "a.ts:6 TS2466", "a.ts:7 TS2337")
+}

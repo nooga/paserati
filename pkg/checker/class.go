@@ -2924,7 +2924,7 @@ func (c *Checker) checkSuperExpression(node *parser.SuperExpression) {
 	classInstanceType := c.currentClassInstanceType
 	if classInstanceType == nil || classInstanceType.ClassMeta == nil {
 		// Reached from a computed property name, outside the class body proper.
-		c.addErrorWithCode(node, "TS2466", "'super' cannot be referenced in a computed property name.")
+		c.reportSuperInComputedName(node)
 		node.SetComputedType(types.Any)
 		return
 	}

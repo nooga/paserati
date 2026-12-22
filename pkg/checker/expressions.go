@@ -514,7 +514,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 			continue
 		case *parser.ComputedPropertyName:
 			c.markContextualYield(key.Expr)
-			c.visit(key.Expr)
+			c.visitComputedName(key.Expr)
 			if literal, ok := key.Expr.(*parser.StringLiteral); ok {
 				keyName = literal.Value
 			} else if literal, ok := key.Expr.(*parser.NumberLiteral); ok {
@@ -893,7 +893,7 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 		case *parser.ComputedPropertyName:
 			// Handle computed properties: [expression]
 			c.markContextualYield(key.Expr)
-			c.visit(key.Expr)
+			c.visitComputedName(key.Expr)
 			// TS2464: computed property name must be string, number, symbol, or any.
 			c.validateComputedPropertyNameType(key.Expr, key)
 

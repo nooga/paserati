@@ -645,6 +645,9 @@ type Checker struct {
 	isModule           bool            // Source is a module, so strict mode comes from the module (TS1214)
 	// topLevelAwaitDisallowed: see SetTopLevelAwaitDisallowed.
 	topLevelAwaitDisallowed bool
+	// computedNameDepth is one more than the functionNestingDepth of the
+	// computed member name being checked, zero outside one.
+	computedNameDepth int
 	// ctorFunctionDepth is functionNestingDepth inside the body of the
 	// constructor being checked (0 outside one): a super call deeper than
 	// that is in a nested function (TS2337).
@@ -2659,7 +2662,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				c.deferredContextDepth++
 			}
 			c.forbiddenTypeParams = check.ownTypeParams
-			c.visit(check.expr)
+			c.visitComputedName(check.expr)
 			c.forbiddenTypeParams = nil
 			if check.typeContext {
 				c.deferredContextDepth--

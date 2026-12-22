@@ -313,7 +313,12 @@ func (c *Checker) checkSuperCallExpression(node *parser.CallExpression, superExp
 	// Super calls are only valid in constructors
 	nested := c.tscCompat && c.ctorFunctionDepth != 0 && c.functionNestingDepth != c.ctorFunctionDepth
 	if c.currentClassContext == nil || c.currentClassContext.ContextType != types.AccessContextConstructor || nested {
-		c.addErrorWithCode(node, errors.TS2337, "Super calls are not permitted outside constructors or in nested functions inside constructors.")
+		if c.computedNameDepth == c.functionNestingDepth+1 {
+			c.reportSuperInComputedName(superExpr)
+			node.SetComputedType(types.Any)
+			return
+		}
+		c.addErrorWithCode(superExpr, errors.TS2337, "Super calls are not permitted outside constructors or in nested functions inside constructors.")
 		node.SetComputedType(types.Any)
 		return
 	}
