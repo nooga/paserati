@@ -418,7 +418,7 @@ func (c *Checker) missingProperties(source, target types.Type) ([]string, bool) 
 	var missing []string
 	tgtProps := tgtObj.GetEffectiveProperties()
 	for _, name := range orderedEffectiveNames(tgtObj, tgtProps) {
-		if tgtObj.IsPropertyOptional(name) {
+		if tgtObj.IsPropertyOptional(name) || (strings.HasPrefix(name, "#") && tgtObj.IsClassConstructor()) {
 			continue
 		}
 		if _, has := srcProps[name]; !has {

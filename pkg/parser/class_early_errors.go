@@ -219,6 +219,10 @@ func (p *Parser) checkClassBodyEarlyErrors(body *ClassBody, scope *privateNameSc
 
 	for _, ref := range scope.refs {
 		if _, ok := declared[ref.Literal]; ok {
+			if p.privateNameDecls == nil {
+				p.privateNameDecls = map[*lexer.Token]*ClassBody{}
+			}
+			p.privateNameDecls[ref] = body
 			continue
 		}
 		p.bubblePrivateReference(ref)

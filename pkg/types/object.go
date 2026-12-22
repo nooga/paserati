@@ -1247,6 +1247,10 @@ func resolveBaseType(t Type) Type {
 	return t
 }
 
+// ResolveBaseType returns a base's structural type, instantiating a generic
+// base (`extends A<T>`).
+func ResolveBaseType(t Type) Type { return resolveBaseType(t) }
+
 // printOptionalUndefined is whether an optional member prints with
 // `| undefined` added (tsc does under strictNullChecks, where the member's
 // type includes it). The checker sets it from its options.

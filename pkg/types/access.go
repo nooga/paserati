@@ -73,8 +73,9 @@ type ClassMetadata struct {
 
 	// DeclPos is where the class was declared (file and offset), recorded
 	// on its instance type: unions print classes in declaration order.
-	DeclPosFile string
-	DeclPos     int
+	// DeclPosEnd is the body's end, plus one like DeclPos.
+	DeclPosFile         string
+	DeclPos, DeclPosEnd int
 
 	// Reference to the source class declaration (if available)
 	// This is used for inheritance checks and access validation

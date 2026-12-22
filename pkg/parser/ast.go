@@ -79,6 +79,9 @@ type Program struct {
 	// reference is inside a class body. Only set by parsers in
 	// tscDiagnostics mode, which leave these to the checker.
 	UnresolvedPrivateNames map[*lexer.Token]bool
+	// PrivateNameDecls maps the token of each private-name reference to the
+	// innermost enclosing class body that declares the name.
+	PrivateNameDecls map[*lexer.Token]*ClassBody
 	// JSDocDiagnostics are the checker errors about a JS file's JSDoc tags
 	// found while applying them (TS8024, ...): reported only when the file
 	// is type-checked.
