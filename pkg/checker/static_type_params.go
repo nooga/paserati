@@ -45,6 +45,11 @@ func (c *Checker) checkStaticTypeParameterRefs(typeParams []*parser.TypeParamete
 			walkTypeParamRefs(reflect.ValueOf(p), names, false, report)
 		}
 	}
+	for _, b := range body.StaticInitializers {
+		if b != nil {
+			walkTypeParamRefs(reflect.ValueOf(b), names, false, report)
+		}
+	}
 	for _, sig := range body.IndexSignatures {
 		if sig != nil && sig.IsStatic {
 			walkTypeParamRefs(reflect.ValueOf(sig), names, true, report)

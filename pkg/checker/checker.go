@@ -569,6 +569,9 @@ type Checker struct {
 	inAsyncFunction      bool
 	inGeneratorFunction  bool
 	functionNestingDepth int // 0 = top level, >0 = inside function(s)
+	// staticBlockDepth is functionNestingDepth inside the static block being
+	// checked.
+	staticBlockDepth int
 	// immediateFunctions counts the enclosing functions called on the spot;
 	// immediateBodies has the bodies of such functions.
 	immediateFunctions    int
