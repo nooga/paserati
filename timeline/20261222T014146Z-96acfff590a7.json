@@ -1,0 +1,1405 @@
+{
+  "version": 2,
+  "reducer": "mean",
+  "sample_count": 3,
+  "captured_at": "2026-12-22T01:46:01Z",
+  "captured_at_sha": "96acfff590a7",
+  "machine": {
+    "os": "linux",
+    "arch": "amd64",
+    "num_cpu": 4,
+    "cpu_model": "AMD EPYC 9V45 96-Core Processor",
+    "go_version": "go1.27.1"
+  },
+  "anchor": {
+    "name": "BenchmarkRatchetAnchor",
+    "package": "github.com/nooga/paserati/pkg/vm",
+    "ns_per_op": 0.9214000000000001,
+    "iterations": 1000000000,
+    "samples": [
+      {
+        "iterations": 1000000000,
+        "ns_per_op": 0.9009,
+        "bytes_per_op": 0,
+        "allocs_per_op": 0,
+        "captured_at": "2026-12-22T01:42:24Z"
+      },
+      {
+        "iterations": 1000000000,
+        "ns_per_op": 0.9577000000000001,
+        "bytes_per_op": 0,
+        "allocs_per_op": 0,
+        "captured_at": "2026-12-22T01:42:24Z"
+      },
+      {
+        "iterations": 1000000000,
+        "ns_per_op": 0.9056000000000001,
+        "bytes_per_op": 0,
+        "allocs_per_op": 0,
+        "captured_at": "2026-12-22T01:42:24Z"
+      }
+    ]
+  },
+  "benchmarks": {
+    "github.com/nooga/paserati/pkg/vm.BenchmarkCharCodeAtScan": {
+      "ns_per_op": 247015.66666666666,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 268087.3308733087,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 4856,
+          "ns_per_op": 247019.00000000003,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 268090.9485565444,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 4864,
+          "ns_per_op": 246322,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 267334.4909919687,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 4783,
+          "ns_per_op": 247706,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 268836.553071413,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkCharCodeAtScanNonASCII": {
+      "ns_per_op": 125452.33333333333,
+      "allocs_per_op": 0,
+      "bytes_per_op": 62,
+      "ratio_to_anchor": 136154.0409521742,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 9751,
+          "ns_per_op": 124093,
+          "bytes_per_op": 62,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 134678.74972867375,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 9589,
+          "ns_per_op": 124118.00000000001,
+          "bytes_per_op": 63,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 134705.88235294117,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 9520,
+          "ns_per_op": 128146.00000000001,
+          "bytes_per_op": 63,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 139077.49077490775,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=1/first": {
+      "ns_per_op": 4.196333333333333,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 4.554301425367194,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 285345751,
+          "ns_per_op": 4.211,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.570219231604081,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 291158234,
+          "ns_per_op": 4.178,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.534404167571087,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 289915846,
+          "ns_per_op": 4.2,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.558280876926416,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=1/last": {
+      "ns_per_op": 4.3340000000000005,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 4.703711742999783,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 283743033,
+          "ns_per_op": 4.367,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.739526807032775,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 289402760,
+          "ns_per_op": 4.259,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.622313870197526,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 281691650,
+          "ns_per_op": 4.376,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.749294551769047,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=1/round-robin": {
+      "ns_per_op": 4.425333333333334,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 4.802836263656754,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 263614980,
+          "ns_per_op": 4.641,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 5.036900369003689,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 276802593,
+          "ns_per_op": 4.366,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.738441502062079,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 280757974,
+          "ns_per_op": 4.269,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.633166919904493,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=16/first": {
+      "ns_per_op": 9.510333333333334,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 10.321612039649807,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 134274603,
+          "ns_per_op": 9.168,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.950075971347946,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 133497643,
+          "ns_per_op": 9.503,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.313653136531364,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 133014034,
+          "ns_per_op": 9.86,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.701107011070109,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=16/last": {
+      "ns_per_op": 9.209333333333333,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 9.994935243470081,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 131450619,
+          "ns_per_op": 9.23,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.017364879531147,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 131910512,
+          "ns_per_op": 9.232,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.01953548947254,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 131610962,
+          "ns_per_op": 9.166,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.947905361406555,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=16/round-robin": {
+      "ns_per_op": 9.662666666666668,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 10.486940163519282,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 122399478,
+          "ns_per_op": 9.635,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.456913392663337,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 125019541,
+          "ns_per_op": 9.707000000000003,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.535055350553508,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 125553858,
+          "ns_per_op": 9.646,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.468851747341002,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=32/first": {
+      "ns_per_op": 8.727666666666666,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 9.472180015917804,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 132184663,
+          "ns_per_op": 8.660000000000002,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.398741046233992,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 137663193,
+          "ns_per_op": 8.791,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.540915997395267,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 137501800,
+          "ns_per_op": 8.732,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.476883004124158,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=32/last": {
+      "ns_per_op": 8.877666666666668,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 9.634975761522321,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 136146734,
+          "ns_per_op": 8.711,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.454091599739526,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 135346086,
+          "ns_per_op": 8.917,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.677664423703058,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 135982598,
+          "ns_per_op": 9.005000000000003,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.773171261124377,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=32/round-robin": {
+      "ns_per_op": 9.479999999999999,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 10.288691122205337,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 127689216,
+          "ns_per_op": 9.386000000000001,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.186672454959844,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 127139070,
+          "ns_per_op": 9.524,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.336444540915995,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 126172608,
+          "ns_per_op": 9.53,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.342956370740175,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=4/first": {
+      "ns_per_op": 4.202000000000001,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 4.5604514868678105,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 285362173,
+          "ns_per_op": 4.183,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.53983069242457,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 286418398,
+          "ns_per_op": 4.172,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.5278923377469065,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 282444720,
+          "ns_per_op": 4.251,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.613631430431951,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=4/last": {
+      "ns_per_op": 11.08,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 12.025179075320164,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 100000000,
+          "ns_per_op": 11.39,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 12.361623616236162,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 100000000,
+          "ns_per_op": 10.900000000000002,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 11.829824180594748,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 100000000,
+          "ns_per_op": 10.950000000000001,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 11.884089429129585,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=4/round-robin": {
+      "ns_per_op": 7.703666666666667,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 8.360827725924317,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 155345238,
+          "ns_per_op": 7.76,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 8.421966572606902,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 154403900,
+          "ns_per_op": 7.618000000000001,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 8.267853266767963,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 156613636,
+          "ns_per_op": 7.7330000000000005,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 8.392663338398089,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=64/first": {
+      "ns_per_op": 8.718333333333334,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 9.462050502857968,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 135603411,
+          "ns_per_op": 8.713,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.456262209680919,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 137904069,
+          "ns_per_op": 8.741,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.486650748860429,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 138743304,
+          "ns_per_op": 8.701,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.443238550032559,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=64/last": {
+      "ns_per_op": 8.874333333333334,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 9.631358078286665,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 136296879,
+          "ns_per_op": 8.74,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.485565443889731,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 136528274,
+          "ns_per_op": 8.957000000000003,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.721076622530934,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 132739392,
+          "ns_per_op": 8.926,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 9.687432168439331,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=64/round-robin": {
+      "ns_per_op": 9.773666666666669,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 10.607409015266624,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 122621678,
+          "ns_per_op": 9.718000000000002,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.54699370523117,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 121518982,
+          "ns_per_op": 9.788000000000002,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.622965053179945,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 123276070,
+          "ns_per_op": 9.815000000000001,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 10.652268287388756,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=8/first": {
+      "ns_per_op": 4.181333333333334,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 4.538021850806743,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 279580135,
+          "ns_per_op": 4.185,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.542001302365964,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 290201036,
+          "ns_per_op": 4.112000000000001,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.462774039505102,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 288260221,
+          "ns_per_op": 4.247,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.6092902105491635,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=8/last": {
+      "ns_per_op": 19.35666666666667,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 21.00788654945373,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 62130346,
+          "ns_per_op": 19.490000000000002,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 21.152593878879966,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 60989034,
+          "ns_per_op": 19.420000000000005,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 21.076622530931196,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 62491719,
+          "ns_per_op": 19.16,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 20.79444323855003,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkGetOwn/n=8/round-robin": {
+      "ns_per_op": 12.063333333333333,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 13.092395629838649,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 100000000,
+          "ns_per_op": 11.81,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 12.817451703928803,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 100000000,
+          "ns_per_op": 12.450000000000001,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 13.512046885174733,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 100000000,
+          "ns_per_op": 11.93,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 12.947688300412414,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkIsObject": {
+      "ns_per_op": 4.147666666666667,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 4.501483250126618,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 270879027,
+          "ns_per_op": 4.201,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.559366181897112,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 284529201,
+          "ns_per_op": 4.102000000000001,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.451920989798134,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 270291085,
+          "ns_per_op": 4.140000000000001,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 4.49316257868461,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkScannerSubstring/n=16384": {
+      "ns_per_op": 10479.333333333334,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 11373.272556254973,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 126093,
+          "ns_per_op": 10153,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 11019.101367484262,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 120516,
+          "ns_per_op": 11010.000000000002,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 11949.207727371391,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 113816,
+          "ns_per_op": 10275,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 11151.508573909266,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkScannerSubstring/n=262144": {
+      "ns_per_op": 159468.66666666666,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 173072.13660371894,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 7624,
+          "ns_per_op": 162555.00000000003,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 176421.74951161278,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 7887,
+          "ns_per_op": 157956,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 171430.43195137833,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 7617,
+          "ns_per_op": 157895.00000000003,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 171364.22834816584,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkScannerSubstring/n=65536": {
+      "ns_per_op": 43320.666666666664,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 47016.13486723102,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 26576,
+          "ns_per_op": 45195,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 49050.35815064032,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 26632,
+          "ns_per_op": 45420,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 49294.551769047095,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 27558,
+          "ns_per_op": 39347,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 42703.494682005636,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/pkg/vm.BenchmarkToInteger": {
+      "ns_per_op": 55.25333333333334,
+      "allocs_per_op": 0,
+      "bytes_per_op": 0,
+      "ratio_to_anchor": 59.966717314231964,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 22025719,
+          "ns_per_op": 54.800000000000004,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 59.47471239418276,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 21665413,
+          "ns_per_op": 55.32,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 60.03907097894508,
+          "captured_at": "2026-12-22T01:42:24Z"
+        },
+        {
+          "iterations": 22655066,
+          "ns_per_op": 55.64000000000001,
+          "bytes_per_op": 0,
+          "allocs_per_op": 0,
+          "ratio_to_anchor": 60.38636856956805,
+          "captured_at": "2026-12-22T01:42:24Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkAdd": {
+      "ns_per_op": 132342202.33333333,
+      "allocs_per_op": 5,
+      "bytes_per_op": 3452,
+      "ratio_to_anchor": 143631650.02532375,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 8,
+          "ns_per_op": 133966365,
+          "bytes_per_op": 3452,
+          "allocs_per_op": 5,
+          "ratio_to_anchor": 145394361.8406772,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 8,
+          "ns_per_op": 133739092,
+          "bytes_per_op": 3452,
+          "allocs_per_op": 5,
+          "ratio_to_anchor": 145147701.32407203,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 8,
+          "ns_per_op": 129321150,
+          "bytes_per_op": 3452,
+          "allocs_per_op": 5,
+          "ratio_to_anchor": 140352886.91122204,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkArith": {
+      "ns_per_op": 67387191,
+      "allocs_per_op": 3,
+      "bytes_per_op": 1984,
+      "ratio_to_anchor": 73135653.35359235,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 18,
+          "ns_per_op": 66656209.00000001,
+          "bytes_per_op": 1934,
+          "allocs_per_op": 3,
+          "ratio_to_anchor": 72342314.9555025,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 18,
+          "ns_per_op": 67211803,
+          "bytes_per_op": 1934,
+          "allocs_per_op": 3,
+          "ratio_to_anchor": 72945303.88539179,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 16,
+          "ns_per_op": 68293561,
+          "bytes_per_op": 2086,
+          "allocs_per_op": 4,
+          "ratio_to_anchor": 74119341.21988277,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkFactorial": {
+      "ns_per_op": 497404241,
+      "allocs_per_op": 10,
+      "bytes_per_op": 10433,
+      "ratio_to_anchor": 539835295.2029519,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 2,
+          "ns_per_op": 503740144,
+          "bytes_per_op": 11648,
+          "allocs_per_op": 11,
+          "ratio_to_anchor": 546711682.2227045,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 3,
+          "ns_per_op": 486902901.00000006,
+          "bytes_per_op": 8005,
+          "allocs_per_op": 8,
+          "ratio_to_anchor": 528438138.7019753,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 2,
+          "ns_per_op": 501569678.00000006,
+          "bytes_per_op": 11648,
+          "allocs_per_op": 11,
+          "ratio_to_anchor": 544356064.6841762,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkMatrixMult": {
+      "ns_per_op": 2879713,
+      "allocs_per_op": 42,
+      "bytes_per_op": 180181,
+      "ratio_to_anchor": 3125366.8330800952,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 421,
+          "ns_per_op": 2862200,
+          "bytes_per_op": 180180,
+          "allocs_per_op": 42,
+          "ratio_to_anchor": 3106359.887128283,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 403,
+          "ns_per_op": 2888154,
+          "bytes_per_op": 180183,
+          "allocs_per_op": 42,
+          "ratio_to_anchor": 3134527.8923377465,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 418,
+          "ns_per_op": 2888785,
+          "bytes_per_op": 180180,
+          "allocs_per_op": 42,
+          "ratio_to_anchor": 3135212.719774256,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkPrototypeCacheHitRate": {
+      "ns_per_op": 183.03333333333333,
+      "allocs_per_op": 2,
+      "bytes_per_op": 464,
+      "ratio_to_anchor": 198.6469864698647,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 6610698,
+          "ns_per_op": 179.9,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 195.24636422834814,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 6367731,
+          "ns_per_op": 183.6,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 199.26199261992616,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 6294804,
+          "ns_per_op": 185.6,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 201.4326025613197,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkPrototypeMethodAccess/Baseline/ArrayPrototypeMethod": {
+      "ns_per_op": 280.7666666666667,
+      "allocs_per_op": 4,
+      "bytes_per_op": 768,
+      "ratio_to_anchor": 304.7174589392953,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 4306659,
+          "ns_per_op": 278,
+          "bytes_per_op": 768,
+          "allocs_per_op": 4,
+          "ratio_to_anchor": 301.71478185370086,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 4223256,
+          "ns_per_op": 280.5,
+          "bytes_per_op": 768,
+          "allocs_per_op": 4,
+          "ratio_to_anchor": 304.42804428044275,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 4220641,
+          "ns_per_op": 283.80000000000007,
+          "bytes_per_op": 768,
+          "allocs_per_op": 4,
+          "ratio_to_anchor": 308.0095506837422,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkPrototypeMethodAccess/Baseline/ObjectPrototypeChain": {
+      "ns_per_op": 1344.3333333333333,
+      "allocs_per_op": 13,
+      "bytes_per_op": 1728,
+      "ratio_to_anchor": 1459.0116489400186,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 855507,
+          "ns_per_op": 1311,
+          "bytes_per_op": 1728,
+          "allocs_per_op": 13,
+          "ratio_to_anchor": 1422.8348165834598,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 872193,
+          "ns_per_op": 1313.0000000000002,
+          "bytes_per_op": 1728,
+          "allocs_per_op": 13,
+          "ratio_to_anchor": 1425.0054265248536,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 784113,
+          "ns_per_op": 1409.0000000000002,
+          "bytes_per_op": 1728,
+          "allocs_per_op": 13,
+          "ratio_to_anchor": 1529.1947037117432,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkPrototypeMethodAccess/Baseline/StringPrototypeMethod": {
+      "ns_per_op": 183.63333333333335,
+      "allocs_per_op": 2,
+      "bytes_per_op": 464,
+      "ratio_to_anchor": 199.29816945228276,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 6400122,
+          "ns_per_op": 184.6,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 200.34729759062293,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 6347508,
+          "ns_per_op": 184.30000000000004,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 200.02170609941396,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 6411193,
+          "ns_per_op": 182.00000000000003,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 197.52550466681137,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkPrototypeMethodAccess/WithDetailedStats/ArrayPrototypeMethod": {
+      "ns_per_op": 280.4333333333334,
+      "allocs_per_op": 4,
+      "bytes_per_op": 768,
+      "ratio_to_anchor": 304.3556906157297,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 4419590,
+          "ns_per_op": 274.80000000000007,
+          "bytes_per_op": 768,
+          "allocs_per_op": 4,
+          "ratio_to_anchor": 298.2418059474713,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 4362327,
+          "ns_per_op": 283.80000000000007,
+          "bytes_per_op": 768,
+          "allocs_per_op": 4,
+          "ratio_to_anchor": 308.0095506837422,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 4276550,
+          "ns_per_op": 282.7,
+          "bytes_per_op": 768,
+          "allocs_per_op": 4,
+          "ratio_to_anchor": 306.8157152159756,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkPrototypeMethodAccess/WithDetailedStats/ObjectPrototypeChain": {
+      "ns_per_op": 1285.6666666666667,
+      "allocs_per_op": 13,
+      "bytes_per_op": 1728,
+      "ratio_to_anchor": 1395.340423992475,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 934551,
+          "ns_per_op": 1388,
+          "bytes_per_op": 1728,
+          "allocs_per_op": 13,
+          "ratio_to_anchor": 1506.4032993271107,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 950534,
+          "ns_per_op": 1227,
+          "bytes_per_op": 1728,
+          "allocs_per_op": 13,
+          "ratio_to_anchor": 1331.6691990449315,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 828216,
+          "ns_per_op": 1242.0000000000002,
+          "bytes_per_op": 1728,
+          "allocs_per_op": 13,
+          "ratio_to_anchor": 1347.9487736053832,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkPrototypeMethodAccess/WithDetailedStats/StringPrototypeMethod": {
+      "ns_per_op": 175.1,
+      "allocs_per_op": 2,
+      "bytes_per_op": 464,
+      "ratio_to_anchor": 190.03690036900366,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 6790705,
+          "ns_per_op": 175.40000000000003,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 190.36249186021274,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 6894828,
+          "ns_per_op": 174.20000000000002,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 189.0601258953766,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 6688063,
+          "ns_per_op": 175.7,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 190.6880833514217,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkPrototypeMethodAccess/WithPrototypeCache/ArrayPrototypeMethod": {
+      "ns_per_op": 286.23333333333335,
+      "allocs_per_op": 4,
+      "bytes_per_op": 768,
+      "ratio_to_anchor": 310.65045944577093,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 4168334,
+          "ns_per_op": 280.30000000000007,
+          "bytes_per_op": 768,
+          "allocs_per_op": 4,
+          "ratio_to_anchor": 304.2109832863035,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 4250796,
+          "ns_per_op": 286.4,
+          "bytes_per_op": 768,
+          "allocs_per_op": 4,
+          "ratio_to_anchor": 310.83134360755366,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 4195518,
+          "ns_per_op": 292,
+          "bytes_per_op": 768,
+          "allocs_per_op": 4,
+          "ratio_to_anchor": 316.90905144345555,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkPrototypeMethodAccess/WithPrototypeCache/ObjectPrototypeChain": {
+      "ns_per_op": 1325,
+      "allocs_per_op": 13,
+      "bytes_per_op": 1728,
+      "ratio_to_anchor": 1438.0290861732144,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 788012,
+          "ns_per_op": 1325,
+          "bytes_per_op": 1728,
+          "allocs_per_op": 13,
+          "ratio_to_anchor": 1438.0290861732144,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 782972,
+          "ns_per_op": 1337,
+          "bytes_per_op": 1728,
+          "allocs_per_op": 13,
+          "ratio_to_anchor": 1451.0527458215756,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 764346,
+          "ns_per_op": 1313.0000000000002,
+          "bytes_per_op": 1728,
+          "allocs_per_op": 13,
+          "ratio_to_anchor": 1425.0054265248536,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkPrototypeMethodAccess/WithPrototypeCache/StringPrototypeMethod": {
+      "ns_per_op": 183.93333333333337,
+      "allocs_per_op": 2,
+      "bytes_per_op": 464,
+      "ratio_to_anchor": 199.6237609434918,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 6441226,
+          "ns_per_op": 182.6,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 198.1766876492294,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 6823824,
+          "ns_per_op": 186.60000000000002,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 202.5179075320165,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 6539335,
+          "ns_per_op": 182.6,
+          "bytes_per_op": 464,
+          "allocs_per_op": 2,
+          "ratio_to_anchor": 198.1766876492294,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    },
+    "github.com/nooga/paserati/tests.BenchmarkSetIndex": {
+      "ns_per_op": 76002752.66666667,
+      "allocs_per_op": 15,
+      "bytes_per_op": 18097,
+      "ratio_to_anchor": 82486165.2557702,
+      "best_since_sha": "96acfff590a7",
+      "best_since_at": "2026-12-22T01:46:01Z",
+      "samples": [
+        {
+          "iterations": 15,
+          "ns_per_op": 75698932.00000001,
+          "bytes_per_op": 18097,
+          "allocs_per_op": 15,
+          "ratio_to_anchor": 82156427.17603648,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 15,
+          "ns_per_op": 76434972,
+          "bytes_per_op": 18097,
+          "allocs_per_op": 15,
+          "ratio_to_anchor": 82955255.0466681,
+          "captured_at": "2026-12-22T01:44:38Z"
+        },
+        {
+          "iterations": 15,
+          "ns_per_op": 75874354,
+          "bytes_per_op": 18097,
+          "allocs_per_op": 15,
+          "ratio_to_anchor": 82346813.54460603,
+          "captured_at": "2026-12-22T01:44:38Z"
+        }
+      ]
+    }
+  }
+}
