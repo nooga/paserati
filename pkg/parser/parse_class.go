@@ -322,8 +322,18 @@ func (p *Parser) parseClassBody() *ClassBody {
 					p.checkJSDocParamTags([2]int{ds, de}, fl)
 				}
 			}
+			if p.jsFile {
+				if ds, de, ok := p.l.DocRangeBefore(docPos); ok {
+					p.applyJSDocToClassMethod([2]int{ds, de}, methods[nMethods])
+				}
+			}
 		case len(properties) > nProps:
 			properties[nProps].Doc = doc
+			if p.jsFile {
+				if ds, de, ok := p.l.DocRangeBefore(docPos); ok {
+					p.applyJSDocToClassField([2]int{ds, de}, properties[nProps])
+				}
+			}
 		case len(methodSigs) > nMethodSigs:
 			methodSigs[nMethodSigs].Doc = doc
 		}
