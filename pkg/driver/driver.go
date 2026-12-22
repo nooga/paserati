@@ -1145,11 +1145,8 @@ func (p *Paserati) RunModule(filename string) bool {
 		moduleRecord.ReExports = p.compiler.GetReExports()
 	}
 
-	// Set the module path in the VM so import.meta.url works correctly
-	p.vmInstance.SetCurrentModulePath(moduleRecord.ResolvedPath)
-
 	// Execute the module
-	finalValue, runtimeErrs := p.vmInstance.Interpret(chunk)
+	finalValue, runtimeErrs := p.runLoadedModule(moduleRecord, chunk)
 	if len(runtimeErrs) > 0 {
 		// Get source code for error display
 		sourceCode := ""
@@ -1157,16 +1154,6 @@ func (p *Paserati) RunModule(filename string) bool {
 			sourceCode = moduleRecord.Source.Content
 		}
 		return p.DisplayResult(sourceCode, finalValue, runtimeErrs)
-	}
-
-	// After successful execution, collect exported values using this
-	// module's own recorded export indices (see collectExportedValuesForModule -
-	// paserati#165: p.compiler's *current* IsModuleMode()/export indices are
-	// not reliable here, since this call may be reentrant).
-	exportedValues := p.collectExportedValuesForModule(moduleRecord)
-	moduleRecord.ExportValues = exportedValues
-	if debugDriver {
-		debugPrintf("// [Driver] Collected %d exported values from module\n", len(exportedValues))
 	}
 
 	// Get source code for error display
@@ -1278,24 +1265,40 @@ func (p *Paserati) RunModuleWithValue(filename string) (vm.Value, []errors.Paser
 		moduleRecord.ReExports = p.compiler.GetReExports()
 	}
 
-	// Set the module path in the VM so import.meta.url works correctly
-	p.vmInstance.SetCurrentModulePath(moduleRecord.ResolvedPath)
-
 	// Execute the module and return the final value
-	finalValue, runtimeErrs := p.vmInstance.Interpret(chunk)
+	finalValue, runtimeErrs := p.runLoadedModule(moduleRecord, chunk)
+	return finalValue, []errors.PaseratiError{}, runtimeErrs
+}
 
-	// After successful execution, collect exported values using this
-	// module's own recorded export indices (see collectExportedValuesForModule -
-	// paserati#165: p.compiler's *current* IsModuleMode()/export indices are
-	// not reliable here, since this call may be reentrant, e.g. reached via a
-	// require() partway through executing an unrelated entry script).
-	exportedValues := p.collectExportedValuesForModule(moduleRecord)
-	moduleRecord.ExportValues = exportedValues
-	if debugDriver {
-		debugPrintf("// [Driver] Collected %d exported values from module\n", len(exportedValues))
+// runLoadedModule runs the code of a loaded module as the host's entry
+// module and collects its exports.
+func (p *Paserati) runLoadedModule(moduleRecord *modules.ModuleRecord, chunk *vm.Chunk) (vm.Value, []errors.PaseratiError) {
+	path := moduleRecord.ResolvedPath
+
+	// Set the module path in the VM so import.meta.url works correctly
+	p.vmInstance.SetCurrentModulePath(path)
+
+	// Modules that import this one back get this run of it, as in
+	// runAsModule, unless it was imported before.
+	registered := !p.vmInstance.HasModule(path)
+	if registered {
+		p.vmInstance.RegisterExecutingModule(path, chunk)
 	}
 
-	return finalValue, []errors.PaseratiError{}, runtimeErrs
+	finalValue, runtimeErrs := p.vmInstance.Interpret(chunk)
+
+	// Collect exported values using this module's own recorded export
+	// indices (see collectExportedValuesForModule - paserati#165:
+	// p.compiler's *current* IsModuleMode()/export indices are not reliable
+	// here, since this call may be reentrant, e.g. reached via a require()
+	// partway through executing an unrelated entry script).
+	moduleRecord.ExportValues = p.collectExportedValuesForModule(moduleRecord)
+	debugPrintf("// [Driver] Collected %d exported values from module\n", len(moduleRecord.ExportValues))
+	if registered {
+		p.vmInstance.FinishExecutingModule(path, moduleRecord.ExportValues)
+		p.vmInstance.SettleExecutingModule(path, runtimeErrs)
+	}
+	return finalValue, runtimeErrs
 }
 
 // RunStringWithModules runs TypeScript code that may contain import statements.
@@ -1321,6 +1324,12 @@ func containsImports(program *parser.Program) bool {
 // runAsModule runs code as a module with the given module name
 // This is the unified path for all module execution
 func (p *Paserati) runAsModule(sourceCode string, program *parser.Program, moduleName string) (vm.Value, []errors.PaseratiError) {
+	// A file goes by the same name however it was given to us, or a module
+	// importing it back would load and run a second copy.
+	if moduleName != "" {
+		moduleName = vm.ModuleReferrer(moduleName)
+	}
+
 	// Preload all native modules that might be imported
 	// This ensures their exports are registered with HeapAlloc before compilation
 	if err := p.preloadNativeModules(program); err != nil {
@@ -1380,16 +1389,24 @@ func (p *Paserati) runAsModule(sourceCode string, program *parser.Program, modul
 	// Execute the chunk
 	finalValue, runtimeErrs := p.vmInstance.Interpret(chunk)
 
-	// Drain async work (microtasks, timers, etc.) until idle
-	if isTopLevel {
-		p.vmInstance.DrainUntilIdle()
-	}
-
 	// Record the final exported values so a circular reference that read this module
 	// mid-execution (and got Undefined for anything not yet initialized) is corrected
 	// for any subsequent read, and so a later, separate call resolves correctly too.
-	if p.compiler.IsModuleMode() {
-		p.vmInstance.FinishExecutingModule(moduleName, p.collectExportedValues(moduleName))
+	finish := func() {
+		if p.compiler.IsModuleMode() {
+			p.vmInstance.FinishExecutingModule(moduleName, p.collectExportedValues(moduleName))
+		}
+	}
+
+	// The module is evaluated now: jobs that import() it need its exports
+	// and to be told.
+	finish()
+	p.vmInstance.SettleExecutingModule(moduleName, runtimeErrs)
+
+	// Drain async work (microtasks, timers, etc.) until idle
+	if isTopLevel {
+		p.vmInstance.DrainUntilIdle()
+		finish()
 	}
 
 	return finalValue, runtimeErrs

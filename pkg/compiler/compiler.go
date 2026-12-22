@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 
@@ -470,6 +471,9 @@ type Compiler struct {
 
 	// --- Module Import Deduplication ---
 	processedModules map[string]bool // Track modules already processed to avoid duplicate OpEvalModule
+	// moduleRequestPos is where in the source each of chunk.ModuleRequests is
+	// first requested, which is what orders them (see requestModule).
+	moduleRequestPos []int
 
 	// --- Type Error Handling ---
 	ignoreTypeErrors bool // When true, compilation continues despite type errors
@@ -919,6 +923,7 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 	if c.enclosing == nil && c.processedModules != nil {
 		c.processedModules = make(map[string]bool)
 	}
+	c.moduleRequestPos = nil
 	// Register exhaustion (RegisterAllocator.Alloc/AllocContiguous panicking
 	// once a function's 255-register budget is used up) and constant-pool
 	// exhaustion (Chunk.AddConstant panicking once a chunk's 65,536-entry
@@ -4994,7 +4999,7 @@ func (c *Compiler) compileImportDeclaration(node *parser.ImportDeclaration, hint
 		// with top-level await) are still evaluated now, since evaluating
 		// them later could not be synchronous.
 		for _, spec := range c.asyncModulesOfDeferredImport(sourceModulePath) {
-			c.emitEvalModule(spec, node.Token.Line)
+			c.emitEvalModule(spec, node.Token)
 		}
 		for _, spec := range node.Specifiers {
 			if ns, ok := spec.(*parser.ImportNamespaceSpecifier); ok && ns.Local != nil {
@@ -5005,7 +5010,7 @@ func (c *Compiler) compileImportDeclaration(node *parser.ImportDeclaration, hint
 	}
 	if !c.processedModules[sourceModulePath] {
 		debugPrintf("// [Compiler] Generating OpEvalModule for import from: %s\n", sourceModulePath)
-		c.emitEvalModule(sourceModulePath, node.Token.Line)
+		c.emitEvalModule(sourceModulePath, node.Token)
 		c.processedModules[sourceModulePath] = true
 	} else {
 		debugPrintf("// [Compiler] Module %s already processed, skipping OpEvalModule\n", sourceModulePath)
@@ -5063,7 +5068,7 @@ func (c *Compiler) compileImportDeclaration(node *parser.ImportDeclaration, hint
 func (c *Compiler) compileJSONImport(node *parser.ImportDeclaration, sourceModulePath string) (Register, errors.PaseratiError) {
 	// JSON modules can only have default imports
 	// Emit OpLoadJSONModule to load and parse the JSON file
-	c.emitLoadJSONModule(sourceModulePath, node.Token.Line)
+	c.emitLoadJSONModule(sourceModulePath, node.Token)
 
 	// Mark as processed so we don't try to eval it as a regular module
 	c.processedModules[sourceModulePath] = true
@@ -5183,7 +5188,7 @@ func (c *Compiler) compileExportNamedDeclaration(node *parser.ExportNamedDeclara
 			// Re-export: export { x } from "module"
 			sourceModule := node.Source.Value
 			debugPrintf("// [Compiler] Re-export from: %s\n", sourceModule)
-			c.emitEvalModule(sourceModule, node.Token.Line)
+			c.emitEvalModule(sourceModule, node.Token)
 
 			for _, spec := range node.Specifiers {
 				if exportSpec, ok := spec.(*parser.ExportNamedSpecifier); ok {
@@ -5261,7 +5266,7 @@ func (c *Compiler) compileExportNamedDeclaration(node *parser.ExportNamedDeclara
 						c.moduleBindings.DefineExport(localName, exportName, vm.Undefined, nil, globalIdx)
 
 						nsReg := c.regAlloc.Alloc()
-						c.emitEvalModule(importRef.SourceModule, node.Token.Line)
+						c.emitEvalModule(importRef.SourceModule, node.Token)
 						c.emitCreateNamespace(nsReg, importRef.SourceModule, node.Token.Line)
 						c.emitSetGlobal(uint16(globalIdx), nsReg, node.Token.Line)
 						c.regAlloc.Free(nsReg)
@@ -5405,7 +5410,7 @@ func (c *Compiler) compileExportAllDeclaration(node *parser.ExportAllDeclaration
 		c.moduleBindings.DefineExport(nsName, nsName, vm.Undefined, nil, globalIdx)
 
 		nsReg := c.regAlloc.Alloc()
-		c.emitEvalModule(sourceModule, node.Token.Line)
+		c.emitEvalModule(sourceModule, node.Token)
 		c.emitCreateNamespace(nsReg, sourceModule, node.Token.Line)
 		c.emitSetGlobal(uint16(globalIdx), nsReg, node.Token.Line)
 		c.regAlloc.Free(nsReg)
@@ -5488,7 +5493,7 @@ func (c *Compiler) compileExportAllDeclaration(node *parser.ExportAllDeclaration
 		c.moduleBindings.StarReExports[exportName] = sourceModule
 
 		tempReg := c.regAlloc.Alloc()
-		c.emitEvalModule(sourceModule, node.Token.Line)
+		c.emitEvalModule(sourceModule, node.Token)
 		c.emitGetModuleExport(tempReg, sourceModule, exportName, node.Token.Line)
 		globalIdxUint16 := c.GetOrAssignGlobalIndex(key)
 		c.emitSetGlobal(globalIdxUint16, tempReg, node.Token.Line)
@@ -5794,10 +5799,36 @@ func (c *Compiler) canonicalModulePath(specifier string) string {
 	return specifier
 }
 
-// emitEvalModule generates OpEvalModule bytecode to execute a module
-func (c *Compiler) emitEvalModule(modulePath string, line int) {
+// requestModule records that the module being compiled requests path in the
+// statement at source offset pos. Statements are not compiled in source order
+// (imports come first), but modules are evaluated in it.
+func (c *Compiler) requestModule(path string, pos int) {
+	for i, known := range c.chunk.ModuleRequests {
+		if known != path {
+			continue
+		}
+		if c.moduleRequestPos[i] <= pos {
+			return
+		}
+		c.chunk.ModuleRequests = slices.Delete(c.chunk.ModuleRequests, i, i+1)
+		c.moduleRequestPos = slices.Delete(c.moduleRequestPos, i, i+1)
+		break
+	}
+	at := len(c.moduleRequestPos)
+	for at > 0 && c.moduleRequestPos[at-1] > pos {
+		at--
+	}
+	c.chunk.ModuleRequests = slices.Insert(c.chunk.ModuleRequests, at, path)
+	c.moduleRequestPos = slices.Insert(c.moduleRequestPos, at, pos)
+}
+
+// emitEvalModule generates OpEvalModule bytecode to execute a module, which
+// the statement starting at the given token requests.
+func (c *Compiler) emitEvalModule(modulePath string, at *lexer.Token) {
+	line := at.Line
 	// Add module path as a string constant
 	modulePath = c.canonicalModulePath(modulePath)
+	c.requestModule(modulePath, at.StartPos)
 	modulePathValue := vm.String(modulePath)
 	constantIdx := c.chunk.AddConstant(modulePathValue)
 
@@ -5811,10 +5842,10 @@ func (c *Compiler) emitEvalModule(modulePath string, line int) {
 
 // emitLoadJSONModule emits bytecode to load a JSON module
 // JSON modules use the same OpEvalModule but are handled specially in the VM
-func (c *Compiler) emitLoadJSONModule(modulePath string, line int) {
+func (c *Compiler) emitLoadJSONModule(modulePath string, at *lexer.Token) {
 	// JSON modules use the same loading mechanism as regular modules
 	// The VM will detect that it's a JSON module and handle it appropriately
-	c.emitEvalModule(modulePath, line)
+	c.emitEvalModule(modulePath, at)
 }
 
 // deferredNamespaceImport is the import name recorded for an

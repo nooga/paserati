@@ -9,6 +9,9 @@ import (
 // --- Bytecode Emission Helpers ---
 
 func (c *Compiler) emitOpCode(op vm.OpCode, line int) {
+	if op == vm.OpAwait {
+		c.chunk.HasAwait = true
+	}
 	c.chunk.WriteOpCode(op, line)
 }
 

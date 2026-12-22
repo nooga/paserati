@@ -65,10 +65,21 @@ func (vm *VM) executeAsyncFunction(calleeVal Value, thisValue Value, args []Valu
 			}
 			fmt.Printf("[ASYNC-DEBUG] func=%s completed sync, result=%s\n", funcName, result.Inspect())
 		}
-		vm.resolvePromise(promiseObj, result)
+		vm.resolveAsyncBody(promiseObj, result)
 	}
 
 	return promiseVal
+}
+
+// resolveAsyncBody resolves the promise of an async function whose body
+// returned result. Module code run as one (startAsyncModule) has no result:
+// what it left behind is a completion value, which must not be awaited even
+// if it is a promise.
+func (vm *VM) resolveAsyncBody(p *PromiseObject, result Value) {
+	if p.Function.Type() == TypeClosure && p.Function.AsClosure().Fn.Chunk.IsModule {
+		result = Undefined
+	}
+	vm.resolvePromise(p, result)
 }
 
 // executeAsyncFunctionBody executes the body of an async function
