@@ -466,6 +466,7 @@ func (c *Checker) detectTypeGuard(condition parser.Expression) *TypeGuard {
 							VariableName: key,
 							NarrowedType: &types.ObjectTypeMarker{},
 							IsNegated:    false,
+							Instanceof:   true,
 						}
 					default:
 						// Generic constructor lookup: resolve the constructor from the environment
@@ -974,7 +975,7 @@ func (c *Checker) applyPositiveTypeNarrowing(guard *TypeGuard) *Environment {
 						// `{}` (an unknown narrowed by truthiness or a
 						// null check) narrows to `object`.
 						objectMembers = append(objectMembers, types.NonPrimitive)
-					} else if c.isObjectLikeType(memberType) {
+					} else if c.passesObjectGuard(memberType, guard) {
 						objectMembers = append(objectMembers, memberType)
 					}
 				}
@@ -1494,15 +1495,15 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 			if _, isObjectMarker := guard.NarrowedType.(*types.ObjectTypeMarker); isObjectMarker {
 				var nonObjectMembers []types.Type
 				for _, memberType := range unionType.Types {
-					if !c.isObjectLikeType(memberType) {
+					if !c.passesObjectGuard(memberType, guard) {
 						nonObjectMembers = append(nonObjectMembers, memberType)
 					}
 				}
-				if len(nonObjectMembers) < len(unionType.Types) && len(nonObjectMembers) > 0 {
-					var narrowedType types.Type
+				if len(nonObjectMembers) < len(unionType.Types) {
+					var narrowedType types.Type = types.Never
 					if len(nonObjectMembers) == 1 {
 						narrowedType = nonObjectMembers[0]
-					} else {
+					} else if len(nonObjectMembers) > 1 {
 						narrowedType = types.NewUnionType(nonObjectMembers...)
 					}
 					narrowedEnv := NewEnclosedEnvironment(c.env)
@@ -1662,6 +1663,14 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 	// A primitive whose typeof the guard matches leaves nothing in the else
 	// branch: `typeof x === "number"` on number.
 	if base := c.rel.GetWidenedType(originalType); guard.NarrowedType != nil && !guard.Predicate && !guard.Instanceof && isTypeofPrimitive(base) && base == guard.NarrowedType {
+		narrowedEnv := NewEnclosedEnvironment(c.env)
+		if narrowedEnv.Define(guard.VariableName, types.Never, isConst) {
+			return narrowedEnv
+		}
+	}
+
+	// So does `typeof x === "object"` on `object`.
+	if originalType == types.NonPrimitive && isObjectMarker(guard.NarrowedType) {
 		narrowedEnv := NewEnclosedEnvironment(c.env)
 		if narrowedEnv.Define(guard.VariableName, types.Never, isConst) {
 			return narrowedEnv

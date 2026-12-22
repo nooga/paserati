@@ -187,6 +187,9 @@ func (c *Checker) targetObjects(target types.Type) []*types.ObjectType {
 				out = append(out, objs...)
 				continue
 			}
+			if m == types.NonPrimitive {
+				continue // `object & T` has T's properties
+			}
 			mm, ok := m.(*types.ObjectType)
 			if !ok {
 				return nil
@@ -392,6 +395,9 @@ func (c *Checker) assignableToFresh(expr parser.Expression, source, target types
 // source lacks (getUnmatchedProperties). ok is false when the target or
 // source is not a plain object relation.
 func (c *Checker) missingProperties(source, target types.Type) ([]string, bool) {
+	if source == types.NonPrimitive {
+		source = types.NewObjectType() // the apparent type of `object`
+	}
 	srcObj, ok := c.resolveStructural(source).(*types.ObjectType)
 	if !ok {
 		return nil, false
