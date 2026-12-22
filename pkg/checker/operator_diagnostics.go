@@ -85,18 +85,26 @@ func (c *Checker) isPrimitiveOperandType(t types.Type) bool {
 	return false
 }
 
+// operandType is the type an operator judges its operand by. A type parameter
+// that is not in scope was left behind by an inference that found nothing for
+// it, and is not a type the program can name.
+func (c *Checker) operandType(t types.Type) types.Type {
+	if t == nil {
+		return types.Any
+	}
+	if tp, ok := t.(*types.TypeParameterType); ok && tp.Parameter != nil && !c.env.IsTypeParameterInScope(tp.Parameter.Name) {
+		return types.Any
+	}
+	return t
+}
+
 // checkArithmeticOperator checks an arithmetic, bitwise or shift operator the
 // way tsc's checkBinaryLikeExpression does: `&`, `|` and `^` on two booleans
 // suggest the logical operator (TS2447); otherwise each operand must on its own
 // be assignable to number | bigint (TS2362/TS2363), and bigint operands must
 // not mix with number ones (TS2365).
 func (c *Checker) checkArithmeticOperator(b binaryOperands, leftType, rightType types.Type) types.Type {
-	if leftType == nil {
-		leftType = types.Any
-	}
-	if rightType == nil {
-		rightType = types.Any
-	}
+	leftType, rightType = c.operandType(leftType), c.operandType(rightType)
 	op := strings.TrimSuffix(b.op, "=") // `x &= y` checks as `x & y`
 	switch op {
 	case "&", "|", "^":
@@ -203,6 +211,7 @@ func (c *Checker) checkRelationalOperator(b binaryOperands, leftType, rightType 
 	if leftType == nil || rightType == nil {
 		return
 	}
+	leftType, rightType = c.operandType(leftType), c.operandType(rightType)
 	if c.reportSymbolBinaryOperand(b, leftType, rightType) {
 		return
 	}
@@ -338,12 +347,7 @@ func isUnionType(t types.Type) bool {
 // to number, two bigints to bigint, a string on either side concatenates, and
 // an any operand gives any; anything else is TS2365.
 func (c *Checker) checkAdditionOperator(b binaryOperands, leftType, rightType types.Type) types.Type {
-	if leftType == nil {
-		leftType = types.Any
-	}
-	if rightType == nil {
-		rightType = types.Any
-	}
+	leftType, rightType = c.operandType(leftType), c.operandType(rightType)
 	l, r := leftType, rightType
 	if !c.assignableToKind(l, kindStringLike, false) && !c.assignableToKind(r, kindStringLike, false) {
 		l, r = nonNullOperandType(l), nonNullOperandType(r)

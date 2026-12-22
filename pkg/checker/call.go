@@ -24,6 +24,29 @@ func iifeParameters(callee parser.Expression) []*parser.Parameter {
 	return nil
 }
 
+// iifeSignature makes the untyped parameters of an immediately invoked
+// function optional when it has more parameters than the call has arguments,
+// counted as written (tsc's getSignatureFromDeclaration).
+func iifeSignature(callee parser.Expression, sig *types.Signature, argCount int) *types.Signature {
+	params := iifeParameters(callee)
+	if len(params) != len(sig.ParameterTypes) {
+		return sig
+	}
+	count := len(params)
+	if sig.IsVariadic || sig.RestParameterType != nil {
+		count++
+	}
+	if count <= argCount {
+		return sig
+	}
+	cp := *sig
+	cp.OptionalParams = make([]bool, len(params))
+	for i, p := range params {
+		cp.OptionalParams[i] = p.TypeAnnotation == nil || i < len(sig.OptionalParams) && sig.OptionalParams[i]
+	}
+	return &cp
+}
+
 // formatArityError renders a TypeScript-style TS2554 "Expected N arguments,
 // but got M." message. When min < max (some trailing parameters are
 // optional), the expected count is rendered as a "min-max" range, matching
@@ -36,141 +59,29 @@ func formatArityError(min, max, actual int) string {
 	return fmt.Sprintf("Expected %d arguments, but got %d.", min, actual)
 }
 
-// calculateEffectiveArgCount calculates the effective number of arguments,
-// expanding spread elements based on tuple types (following TypeScript behavior)
+// calculateEffectiveArgCount is the number of effective arguments (see
+// effectiveArguments), or -1 when a spread of unknown length is among them.
 func (c *Checker) calculateEffectiveArgCount(arguments []parser.Expression) int {
-	count := 0
-	for i, arg := range arguments {
-		if spreadElement, isSpread := arg.(*parser.SpreadElement); isSpread {
-			debugPrintf("// [Checker EffectiveArgCount] Found spread element at index %d\n", i)
-			// Visit the spread argument to get its type
-			c.visit(spreadElement.Argument)
-			argType := spreadElement.Argument.GetComputedType()
-			debugPrintf("// [Checker EffectiveArgCount] Spread argument type: %T (%v)\n", argType, argType)
-
-			if argType != nil {
-				// Check for tuple types first (they have known length)
-				if tupleType, isTuple := argType.(*types.TupleType); isTuple {
-					elemCount := len(tupleType.ElementTypes)
-					debugPrintf("// [Checker EffectiveArgCount] Tuple type with %d elements\n", elemCount)
-					count += elemCount
-				} else if _, isArray := argType.(*types.ArrayType); isArray {
-					// For direct array literals, TypeScript allows them (infers as tuple)
-					if arrayLit, isArrayLit := spreadElement.Argument.(*parser.ArrayLiteral); isArrayLit {
-						elemCount := len(arrayLit.Elements)
-						debugPrintf("// [Checker EffectiveArgCount] Array literal with %d elements (treated as tuple)\n", elemCount)
-						count += elemCount
-					} else {
-						// For array variables/expressions, we can't determine length at compile time
-						// Return -1 to signal that arity checking should be skipped
-						debugPrintf("// [Checker EffectiveArgCount] Array type (not tuple) - unknown length, skipping arity check\n")
-						return -1 // Signal: arity check should be skipped
-					}
-				} else if c.isSpreadableIterableType(argType) {
-					debugPrintf("// [Checker EffectiveArgCount] Iterable type - unknown length, skipping arity check\n")
-					return -1
-				} else {
-					// Spread on non-array/tuple type - error
-					debugPrintf("// [Checker EffectiveArgCount] Spread on non-array type %T, adding 1\n", argType)
-					count += 1
-				}
-			} else {
-				// Error getting type - count as 1 to continue error checking
-				debugPrintf("// [Checker EffectiveArgCount] Error getting spread type, adding 1\n")
-				count += 1
-			}
-		} else {
-			// Regular argument
-			debugPrintf("// [Checker EffectiveArgCount] Regular argument at index %d\n", i)
-			count += 1
-		}
+	if spreadArgumentIndex(arguments) >= 0 {
+		return -1
 	}
-	debugPrintf("// [Checker EffectiveArgCount] Total effective count: %d\n", count)
-	return count
+	return len(arguments)
 }
 
-// validateSpreadArgument checks if a spread argument is valid according to TypeScript rules
-// It now supports contextual typing to infer array literals as tuples when appropriate
-func (c *Checker) validateSpreadArgument(spreadElement *parser.SpreadElement, isVariadicFunction bool, expectedParamTypes []types.Type, currentParamIndex int) bool {
-	// Try contextual typing for array literals in non-variadic functions
-	if !isVariadicFunction {
-		if arrayLit, isArrayLit := spreadElement.Argument.(*parser.ArrayLiteral); isArrayLit {
-			// Calculate how many parameters remain from current position
-			remainingParamCount := len(expectedParamTypes) - currentParamIndex
-			if remainingParamCount > 0 && len(arrayLit.Elements) <= remainingParamCount {
-				// Create a tuple type from the remaining parameter types
-				var tupleElementTypes []types.Type
-				for i := 0; i < len(arrayLit.Elements) && currentParamIndex+i < len(expectedParamTypes); i++ {
-					tupleElementTypes = append(tupleElementTypes, expectedParamTypes[currentParamIndex+i])
-				}
-
-				if len(tupleElementTypes) == len(arrayLit.Elements) {
-					// Create tuple type for contextual typing
-					expectedTupleType := &types.TupleType{
-						ElementTypes: tupleElementTypes,
-					}
-
-					if checkerDebug {
-						debugPrintf("// [Checker SpreadValidation] Using contextual tuple type: %s for array literal\n", expectedTupleType.String())
-					}
-
-					// Use contextual typing to check the array literal
-					c.visitWithContext(spreadElement.Argument, &ContextualType{
-						ExpectedType: expectedTupleType,
-						IsContextual: true,
-					})
-
-					argType := spreadElement.Argument.GetComputedType()
-					if argType != nil {
-						if _, isTuple := argType.(*types.TupleType); isTuple {
-							return true // Successfully inferred as tuple
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// Fallback: visit normally and check traditional rules
+// validateSpreadArgument visits the operand of a spread of unknown length and
+// reports one that cannot be iterated. Whether the call takes a spread there
+// is reportSpreadArity's question.
+func (c *Checker) validateSpreadArgument(spreadElement *parser.SpreadElement) bool {
 	c.visit(spreadElement.Argument)
 	argType := spreadElement.Argument.GetComputedType()
-
 	if argType == nil {
 		return false // Error already reported
 	}
-
-	// Check if it's a tuple type (always valid)
-	if _, isTuple := argType.(*types.TupleType); isTuple {
-		return true
+	if c.isDefinitelyNotIterable(argType) {
+		c.reportNotIterable(spreadElement.Argument, argType)
+		return false
 	}
-
-	// Check if it's a direct array literal (TypeScript treats as tuple)
-	if _, isArray := argType.(*types.ArrayType); isArray {
-		if _, isArrayLit := spreadElement.Argument.(*parser.ArrayLiteral); isArrayLit {
-			return true // Direct array literals are treated as tuples
-		}
-	}
-
-	// If it's a variadic function, arrays are allowed (rest parameters)
-	if isVariadicFunction {
-		if _, isArray := argType.(*types.ArrayType); isArray {
-			return true
-		}
-	}
-
-	// Arrays can be spread into fixed parameters - JavaScript allows this
-	// The runtime will use as many elements as there are parameters
-	if _, isArray := argType.(*types.ArrayType); isArray {
-		return true // Allow spreading arrays into fixed parameters
-	}
-
-	if isVariadicFunction && currentParamIndex >= len(expectedParamTypes) && c.isSpreadableIterableType(argType) {
-		return true
-	}
-
-	// Only reject if it's not an array or tuple at all
-	c.reportBadSpreadArgument(spreadElement, argType)
-	return false
+	return true
 }
 
 // checkFixedArgumentsWithSpread checks fixed parameters against arguments,
@@ -188,58 +99,31 @@ func (c *Checker) checkFixedArgumentsWithSpread(arguments []parser.Expression, p
 
 	for _, argNode := range arguments {
 		if spreadElement, isSpread := argNode.(*parser.SpreadElement); isSpread {
-			// Validate the spread argument first
-			if !c.validateSpreadArgument(spreadElement, isVariadicFunction, paramTypes, effectiveArgIndex) {
+			if !c.validateSpreadArgument(spreadElement) {
 				allOk = false
 				effectiveArgIndex += 1 // Conservative estimate for error recovery
 				continue
 			}
 
 			// Handle spread element type checking
-			argType := spreadElement.Argument.GetComputedType()
+			argType := spreadOperandType(spreadElement.Argument.GetComputedType())
 
-			if tupleType, isTuple := argType.(*types.TupleType); isTuple {
-				// Check each tuple element against the corresponding parameter
-				for j, elemType := range tupleType.ElementTypes {
-					if effectiveArgIndex+j < len(paramTypes) {
-						paramType := paramTypes[effectiveArgIndex+j]
-						if !c.rel.IsAssignable(elemType, paramType) {
-							c.addErrorWithCode(spreadElement, errors.TS2345, c.argumentNotAssignableMessage(elemType, paramType))
-							allOk = false
-						}
-					}
+			// What is left after effectiveArguments is a spread of unknown
+			// length: its element type meets the parameter at the spread
+			// (tsc's checkSpreadExpression).
+			if effectiveArgIndex < len(paramTypes) {
+				elem, paramType := c.getSpreadElementType(argType), paramTypes[effectiveArgIndex]
+				if effectiveArgIndex < len(isOptional) && isOptional[effectiveArgIndex] {
+					paramType = types.NewUnionType(paramType, types.Undefined)
 				}
-				effectiveArgIndex += len(tupleType.ElementTypes)
-			} else if _, isArray := argType.(*types.ArrayType); isArray {
-				// Must be a direct array literal (validated above)
-				if arrayLit, isArrayLit := spreadElement.Argument.(*parser.ArrayLiteral); isArrayLit {
-					// Check each element against the corresponding parameter
-					for j, element := range arrayLit.Elements {
-						if effectiveArgIndex+j < len(paramTypes) {
-							c.visit(element)
-							elemType := element.GetComputedType()
-							paramType := paramTypes[effectiveArgIndex+j]
-
-							if elemType != nil && !c.rel.IsAssignable(elemType, paramType) {
-								c.addError(element, fmt.Sprintf("spread element %d: cannot assign type '%s' to parameter of type '%s'", j+1, elemType.String(), paramType.String()))
-								allOk = false
-							}
-						}
+				if !c.isArgumentAssignableWithExpansion(elem, paramType) {
+					if allOk {
+						c.addErrorWithCode(spreadElement, errors.TS2345, c.argumentNotAssignableMessage(elem, paramType))
 					}
-					effectiveArgIndex += len(arrayLit.Elements)
-				} else {
-					// This should not happen due to validation above
 					allOk = false
-					effectiveArgIndex += 1
 				}
-			} else if c.isSpreadableIterableType(argType) {
-				// Iterator protocol values have unknown length and element type here.
-				effectiveArgIndex = len(paramTypes)
-			} else {
-				// This should not happen due to validation above
-				allOk = false
-				effectiveArgIndex += 1
 			}
+			effectiveArgIndex++
 		} else {
 			// Regular argument
 			// Use contextual typing if we have a matching parameter type
@@ -420,19 +304,20 @@ func (c *Checker) checkSuperCallExpression(node *parser.CallExpression, superExp
 	}
 
 	// Type-check and validate arguments against constructor signature
+	written := node.Arguments
+	node.Arguments = c.effectiveArguments(written)
+	defer func() { node.Arguments = written }()
 	if len(finalConstructor.ConstructSigs()) > 0 {
 		constructorSig := finalConstructor.ConstructSigs()[0]
 
 		// First validate all spread arguments
-		hasSpreadErrors := false
-		currentArgIndex := 0
+		hasSpreadErrors := c.reportSpreadArity(node.Arguments, constructorSig)
 		for _, arg := range node.Arguments {
 			if spreadElement, isSpread := arg.(*parser.SpreadElement); isSpread {
-				if !c.validateSpreadArgument(spreadElement, constructorSig.IsVariadic, constructorSig.ParameterTypes, currentArgIndex) {
+				if !c.validateSpreadArgument(spreadElement) {
 					hasSpreadErrors = true
 				}
 			}
-			currentArgIndex += 1
 		}
 
 		// If there are spread errors, skip detailed arity checking
@@ -459,7 +344,7 @@ func (c *Checker) checkSuperCallExpression(node *parser.CallExpression, superExp
 				}
 
 				if !skipArityCheck && actualArgCount < minExpectedArgs {
-					c.addError(node, fmt.Sprintf("Constructor expected at least %d arguments but got %d.", minExpectedArgs, actualArgCount))
+					c.addErrorWithCode(node, errors.TS2555, fmt.Sprintf("Expected at least %d arguments, but got %d.", minExpectedArgs, actualArgCount))
 				} else {
 					// Check fixed arguments
 					fixedArgsOk := c.checkFixedArgumentsWithSpread(node.Arguments, constructorSig.ParameterTypes, constructorSig.IsVariadic)
@@ -479,7 +364,7 @@ func (c *Checker) checkSuperCallExpression(node *parser.CallExpression, superExp
 								argNode := node.Arguments[i]
 
 								if spreadElement, isSpread := argNode.(*parser.SpreadElement); isSpread {
-									if !c.validateSpreadArgument(spreadElement, true, []types.Type{}, 0) {
+									if !c.validateSpreadArgument(spreadElement) {
 										continue
 									}
 
@@ -587,15 +472,8 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 	// declare an explicit `this` parameter.
 	savedReceiver := c.callReceiver
 	c.callReceiver = nil
-	switch fn := node.Function.(type) {
-	case *parser.MemberExpression:
-		if fn.Object != nil {
-			c.callReceiver = fn.Object.GetComputedType()
-		}
-	case *parser.ChainBase:
-		if fn.Receiver != nil {
-			c.callReceiver = fn.Receiver.GetComputedType()
-		}
+	if receiver := calleeReceiver(node.Function); receiver != nil {
+		c.callReceiver = receiver.GetComputedType()
 	}
 	if c.callReceiver != nil {
 		c.callReceiver = types.RemoveNullishTypes(c.callReceiver)
@@ -637,6 +515,9 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 			funcNodeType = resolved
 		}
 	}
+	written := node.Arguments
+	node.Arguments = c.effectiveArguments(written)
+	defer func() { node.Arguments = written }()
 	c.markContextuallyTypedArguments(node.Arguments, funcNodeType)
 	if c.noImplicitAny {
 		c.markFunctionsUnder(node.Function, 5) // an immediately invoked function takes its parameter types from the arguments
@@ -881,18 +762,25 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 		}
 	}
 
+	funcSignature = iifeSignature(node.Function, funcSignature, len(written))
+	if c.reportSpreadArity(node.Arguments, funcSignature) {
+		for _, arg := range node.Arguments {
+			c.visit(arg)
+		}
+		c.skipArgContexts = nil
+		node.SetComputedType(funcSignature.ReturnType)
+		return
+	}
+
 	// --- MODIFIED Arity and Argument Type Checking ---
 	// First validate all spread arguments
 	hasSpreadErrors := false
-	currentArgIndex := 0
 	for _, arg := range node.Arguments {
 		if spreadElement, isSpread := arg.(*parser.SpreadElement); isSpread {
-			if !c.validateSpreadArgument(spreadElement, funcSignature.IsVariadic, funcSignature.ParameterTypes, currentArgIndex) {
+			if !c.validateSpreadArgument(spreadElement) {
 				hasSpreadErrors = true
 			}
 		}
-		// For simplicity, assume each argument takes one slot for this validation pass
-		currentArgIndex += 1
 	}
 
 	// If there are spread errors, skip detailed arity checking as it's meaningless
@@ -971,12 +859,12 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 						if spreadElement, isSpread := argNode.(*parser.SpreadElement); isSpread {
 							// Validate the spread argument for variadic functions
 							// For variadic functions, pass empty slice since we don't use contextual typing
-							if !c.validateSpreadArgument(spreadElement, true, []types.Type{}, 0) {
+							if !c.validateSpreadArgument(spreadElement) {
 								continue // Error already reported
 							}
 
 							c.visit(spreadElement.Argument)
-							argType := spreadElement.Argument.GetComputedType()
+							argType := spreadOperandType(spreadElement.Argument.GetComputedType())
 							if argType == nil {
 								continue
 							}
@@ -1036,18 +924,6 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 			minRequiredArgs--
 		}
 
-		if params := iifeParameters(node.Function); params != nil && len(params) == expectedArgCount {
-			// An immediately invoked function's untyped parameters past the
-			// supplied arguments are optional (tsc's isOptionalParameter).
-			required := 0
-			for i, p := range params {
-				optional := i < len(funcSignature.OptionalParams) && funcSignature.OptionalParams[i]
-				if !optional && !(p.TypeAnnotation == nil && i >= actualArgCount) {
-					required = i + 1
-				}
-			}
-			minRequiredArgs = required
-		}
 		if !skipArityCheck && actualArgCount < minRequiredArgs {
 			c.addErrorWithCode(node, errors.TS2554, formatArityError(minRequiredArgs, expectedArgCount, actualArgCount))
 			// Continue checking assignable args anyway? Let's stop if arity wrong.
@@ -1129,6 +1005,9 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 		argType := argNode.GetComputedType()
 		if argType == nil {
 			argType = types.Any
+		}
+		if _, isSpread := argNode.(*parser.SpreadElement); isSpread {
+			argType = c.getSpreadElementType(argType)
 		}
 		// An empty array literal has no context here to give it an element
 		// type; like tsc's `never[]` it fits any array parameter.
@@ -1219,14 +1098,16 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 		for i, signature := range objType.CallSigs() {
 			// Check if this signature can accept the given arguments
 			var isMatching bool
+			if !acceptsArgumentCount(signature, node.Arguments) {
+				continue
+			}
 
 			if signature.IsVariadic {
-				// For variadic signatures, check minimum required arguments (fixed parameters)
-				minRequiredArgs := len(signature.ParameterTypes)
-				if len(argTypes) >= minRequiredArgs {
+				fixedArgs := min(len(signature.ParameterTypes), len(argTypes))
+				{
 					// Check fixed parameters first
 					fixedMatch := true
-					for j := 0; j < minRequiredArgs; j++ {
+					for j := 0; j < fixedArgs; j++ {
 						if !c.overloadArgMatches(node, j, argTypes[j], signature.ParameterTypes[j]) {
 							fixedMatch = false
 							break
@@ -1244,7 +1125,7 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 
 							// Check all remaining arguments against element type
 							variadicMatch := true
-							for j := minRequiredArgs; j < len(argTypes); j++ {
+							for j := fixedArgs; j < len(argTypes); j++ {
 								if !c.overloadArgMatches(node, j, argTypes[j], elementType) {
 									variadicMatch = false
 									break
@@ -1257,11 +1138,6 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 					}
 				}
 			} else {
-				minRequiredArgs := requiredParameterCount(signature)
-				if len(argTypes) < minRequiredArgs || len(argTypes) > len(signature.ParameterTypes) {
-					continue // Argument count mismatch
-				}
-
 				// Check if all argument types are assignable to parameter types
 				allMatch := true
 				for j, argType := range argTypes {
@@ -1295,7 +1171,7 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 		var result types.Type = types.Any
 		var withArity []*types.Signature
 		for _, sig := range objType.CallSigs() {
-			if len(argTypes) >= requiredParameterCount(sig) && (sig.IsVariadic || len(argTypes) <= len(sig.ParameterTypes)) {
+			if acceptsArgumentCount(sig, node.Arguments) {
 				withArity = append(withArity, sig)
 			}
 		}
@@ -3477,7 +3353,7 @@ func (c *Checker) markFunctionsAgainst(node parser.Node, expected types.Type, de
 	}
 	switch n := node.(type) {
 	case *parser.ArrowFunctionLiteral, *parser.FunctionLiteral, *parser.ShorthandMethod, *parser.MethodDefinition:
-		if mayGiveSignature(expected) {
+		if mayGiveSignature(expected) && !c.markContextualPrefix(n, expected) {
 			c.markFunctionsUnder(n, depth)
 		}
 	case *parser.ObjectLiteral:
@@ -3649,6 +3525,42 @@ func (c *Checker) markFunctionsUnder(node parser.Node, depth int) {
 	case *parser.TypeAssertionExpression:
 		c.markFunctionsUnder(n.Expression, depth+1)
 	}
+}
+
+// markContextualPrefix marks the parameters of fn that the single signature of
+// expected has a counterpart for; those past its end stay implicitly any. It
+// reports false when expected is not one signature of fixed length.
+func (c *Checker) markContextualPrefix(fn parser.Node, expected types.Type) bool {
+	obj, ok := expected.(*types.ObjectType)
+	if !ok || len(obj.CallSigs()) != 1 {
+		return false
+	}
+	sig := obj.CallSigs()[0]
+	if sig.IsVariadic || sig.RestParameterType != nil {
+		return false
+	}
+	var params []*parser.Parameter
+	switch n := fn.(type) {
+	case *parser.ArrowFunctionLiteral:
+		params = n.Parameters
+	case *parser.FunctionLiteral:
+		params = n.Parameters
+	case *parser.ShorthandMethod:
+		params = n.Parameters
+	case *parser.MethodDefinition:
+		if n.Value != nil {
+			params = n.Value.Parameters
+		}
+	}
+	count := len(sig.ParameterTypes)
+	if len(params) > 0 && params[0].IsThis {
+		count++
+	}
+	if len(params) <= count {
+		return false
+	}
+	c.markParametersContextual(params[:count], nil)
+	return true
 }
 
 func (c *Checker) markParametersContextual(params []*parser.Parameter, rest *parser.RestParameter) {
@@ -4077,6 +3989,20 @@ func (c *Checker) withReturnContextInferences(callNode *parser.CallExpression, g
 	return types.NewObjectType().WithCallSignature(&cp)
 }
 
+// calleeReceiver is the object a call passes as `this`: the one its callee is
+// read from, through `!` and type assertions (tsc's getThisArgumentOfCall).
+func calleeReceiver(callee parser.Expression) parser.Expression {
+	switch fn := parser.UnwrapTypeAssertions(callee).(type) {
+	case *parser.MemberExpression:
+		return fn.Object
+	case *parser.IndexExpression:
+		return fn.Left
+	case *parser.ChainBase:
+		return fn.Receiver
+	}
+	return nil
+}
+
 // checkCallThisContext is tsc's check of a call's this argument against the
 // signature's explicit `this` parameter (TS2684): the receiver of a method
 // call, void for a plain call.
@@ -4093,12 +4019,9 @@ func (c *Checker) checkCallThisContext(node *parser.CallExpression, callee types
 	}
 	var errorNode parser.Node = node
 	thisArg := receiver
-	switch f := node.Function.(type) {
-	case *parser.MemberExpression:
-		errorNode = f.Object
-	case *parser.ChainBase:
-		errorNode = f.Receiver
-	default:
+	if object := calleeReceiver(node.Function); object != nil {
+		errorNode = object
+	} else {
 		thisArg = types.Void
 	}
 	if thisArg == nil || thisArg == types.Any || c.typeContainsTypeParameter(thisArg) {

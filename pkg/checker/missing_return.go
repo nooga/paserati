@@ -212,6 +212,9 @@ func (c *Checker) switchIsExhaustive(s *parser.SwitchStatement) bool {
 	if s.Expression == nil {
 		return false
 	}
+	if typeof, ok := s.Expression.(*parser.TypeofExpression); ok {
+		return c.typeofSwitchIsExhaustive(s, typeof.Operand)
+	}
 	// FIXME: indexing or destructuring a union of tuples yields any here, not
 	// the element union; claiming such a switch exhaustive avoids a false
 	// TS7030 at the cost of missing a true one on a genuine any.
@@ -386,4 +389,94 @@ func findJump(node parser.Node, label string, wantBreak, wantContinue bool) bool
 		return false
 	}
 	return scan(node, false, false)
+}
+
+// typeofSwitchIsExhaustive reports whether the cases of `switch (typeof x)`
+// name the typeof result of everything x can be.
+func (c *Checker) typeofSwitchIsExhaustive(s *parser.SwitchStatement, operand parser.Expression) bool {
+	cases := map[string]bool{}
+	for _, cs := range s.Cases {
+		if cs == nil || cs.Condition == nil {
+			continue
+		}
+		text, ok := staticStringLiteralValue(cs.Condition)
+		if !ok {
+			return false
+		}
+		cases[text] = true
+	}
+	return c.typeofResultsIn(operand.GetComputedType(), cases, 0)
+}
+
+// typeofResultsIn reports whether typeof gives one of results for every value
+// of type t.
+func (c *Checker) typeofResultsIn(t types.Type, results map[string]bool, depth int) bool {
+	if t == nil || depth > 8 {
+		return false
+	}
+	t = c.resolveTypeAlias(c.resolveTypeofTypeIfNeeded(t))
+	if ref, ok := t.(*types.TypeAliasForwardReference); ok {
+		if resolved, found := c.env.ResolveType(ref.AliasName); found && resolved != t {
+			return c.typeofResultsIn(resolved, results, depth+1)
+		}
+		return false
+	}
+	everyDefined := results["object"] && results["function"] && results["string"] && results["number"] &&
+		results["boolean"] && results["bigint"] && results["symbol"]
+	switch tt := t.(type) {
+	case *types.UnionType:
+		for _, m := range tt.Types {
+			if !c.typeofResultsIn(m, results, depth+1) {
+				return false
+			}
+		}
+		return true
+	case *types.TypeParameterType:
+		return tt.Parameter != nil && c.typeofResultsIn(tt.Parameter.Constraint, results, depth+1)
+	case *types.IntersectionType:
+		for _, m := range tt.Types {
+			if c.typeofResultsIn(m, results, depth+1) {
+				return true
+			}
+		}
+		return false
+	case *types.ObjectType:
+		if tt.IsCallable() || tt.IsConstructable() {
+			return results["function"]
+		}
+		if len(tt.Props()) == 0 && !tt.IsClassInstance() { // {} is anything but null and undefined
+			return everyDefined
+		}
+		return results["object"]
+	case *types.ArrayType, *types.TupleType, *types.ReadonlyType, *types.InstantiatedType, *types.MappedType:
+		return results["object"]
+	case *types.EnumMemberType:
+		if _, isString := tt.Value.(string); isString {
+			return results["string"]
+		}
+		return results["number"]
+	}
+	switch c.rel.GetWidenedType(t) {
+	case types.Any, types.Unknown:
+		return everyDefined && results["undefined"]
+	case types.String:
+		return results["string"]
+	case types.Number:
+		return results["number"]
+	case types.Boolean:
+		return results["boolean"]
+	case types.BigInt:
+		return results["bigint"]
+	case types.Symbol:
+		return results["symbol"]
+	case types.Undefined, types.Void:
+		return results["undefined"]
+	case types.Null:
+		return results["object"]
+	case types.NonPrimitive:
+		return results["object"] && results["function"]
+	case types.Never:
+		return true
+	}
+	return false
 }

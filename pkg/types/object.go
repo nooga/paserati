@@ -368,6 +368,16 @@ type ObjectType struct {
 	// property it does not have is any, not an error.
 	JSLiteral bool
 
+	// ObjectLiteral marks the type of an object literal without spreads
+	// (tsc's ObjectFlags.ObjectLiteral without ContainsSpread): as a union
+	// member it reads a property it does not have as undefined, which is
+	// what makes `const { a } = options || {}` work.
+	ObjectLiteral bool
+
+	// FreshLiteral marks an object literal's type until it is widened (the
+	// type of a variable initialized with the literal is not fresh).
+	FreshLiteral bool
+
 	// Using a map for simplicity now. Consider ordered map or slice for stability.
 	Properties         map[string]Type
 	OptionalProperties map[string]bool // Tracks which properties are optional

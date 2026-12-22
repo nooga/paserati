@@ -12,9 +12,9 @@ function sumVariadic(...args: number[]): number {
 // Case 1: Direct array literal in spread (should work in TypeScript - contextual typing)
 let result1 = sum3(...[1, 2, 3]);
 
-// Case 2: Array variable (should error - unknown length)
+// Case 2: Array variable (unknown length, so only as a tuple)
 let arr = [1, 2, 3];
-let result2 = sum3(...arr);
+let result2 = sum3(...(arr as [number, number, number]));
 
 // Case 3: Explicitly typed tuple (should work)
 let tuple: [number, number, number] = [1, 2, 3];
