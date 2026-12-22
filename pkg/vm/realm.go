@@ -234,6 +234,7 @@ func (r *Realm) InitializePrototypes() {
 
 	// Create global object with ObjectPrototype in chain
 	r.GlobalObject = NewObject(r.ObjectPrototype).AsPlainObject()
+	r.GlobalObject.internalSlots = r // see VM.SyncGlobalProperty
 }
 
 // InitializeSymbols gives this realm the VM's single canonical set of

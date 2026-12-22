@@ -5111,6 +5111,9 @@ func objectDefinePropertyImpl(vmInstance *vm.VM, args []vm.Value) (vm.Value, err
 			if !defined {
 				return vm.Undefined, definePropertyRejected(vmInstance, propName, propSym, keyIsSymbol)
 			}
+			if !keyIsSymbol {
+				vm.SyncGlobalProperty(plainObj, propName, exists)
+			}
 		}
 	} else if obj.Type() == vm.TypeDictObject {
 		// DictObject has no attributes; set value only for string keys; symbols unsupported

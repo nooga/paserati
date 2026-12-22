@@ -29,7 +29,10 @@ func (vm *VM) mirrorGlobalVar(idx int, name string, deletable bool) {
 	if !ok || val.typ == TypeUninitialized {
 		val = Undefined
 	}
-	if _, exists := g.GetOwn(name); exists {
+	if i := g.shape.lookupStringField(name); i >= 0 {
+		if g.shape.fields[i].isAccessor {
+			return // identifier access runs the accessor (setUnboundGlobal)
+		}
 		g.SetOwn(name, val)
 	} else {
 		w, e, c := true, true, deletable
@@ -152,6 +155,9 @@ func (vm *VM) declareGlobal(idx int, name string, flags byte, value Value) {
 			return
 		}
 		if g != nil {
+			if i := g.shape.lookupStringField(name); i >= 0 && g.shape.fields[i].isAccessor {
+				return // the slot stays empty, see SyncGlobalProperty
+			}
 			if v, exists := g.GetOwn(name); exists {
 				_ = h.Set(idx, v)
 				vm.mirrorGlobalVar(idx, name, deletable)
@@ -215,3 +221,167 @@ func (h *Heap) unwatchGlobal(index int, g *PlainObject) string {
 // UnmirrorGlobalVar is unmirrorGlobalVar for builtins deleting a global
 // object property backed by heap slot idx.
 func (vm *VM) UnmirrorGlobalVar(idx int) { vm.unmirrorGlobalVar(idx) }
+
+// SyncGlobalProperty brings the heap slot behind the own property name of a
+// global object back in step after the property was written or redefined
+// through the object (Object.defineProperty, Reflect.set, ...). It is a no-op
+// for every other object. existed says whether the object already had the
+// property: when it had not and the slot is in use, the slot belongs to a
+// top-level let, const or class, which lives in the global environment's
+// declarative record and is not affected by a same-named property.
+//
+// A data property is held by the slot as well, so identifier reads stay a slot
+// read. An accessor empties its slot: identifier reads and writes then find no
+// slot value and go through the property, running its getter or setter.
+func SyncGlobalProperty(po *PlainObject, name string, existed bool) {
+	if po.internalSlots == nil {
+		return
+	}
+	r, ok := po.internalSlots.(*Realm)
+	if !ok || r.GlobalObject != po {
+		return
+	}
+	h := r.Heap
+	idx, ok := h.nameToIndex[name]
+	if !ok || (!existed && h.IsInitialized(idx)) {
+		return
+	}
+	i := po.shape.lookupStringField(name)
+	if i < 0 {
+		return
+	}
+	f := po.shape.fields[i]
+	if f.isAccessor {
+		h.unwatchGlobal(idx, po)
+		if h.IsInitialized(idx) {
+			h.values[idx] = heapEmptySlot
+		}
+		return
+	}
+	_ = h.Set(idx, po.properties[f.offset])
+	_ = h.SetConfigurable(idx, f.configurable)
+	_ = h.SetWritable(idx, f.writable)
+	h.watchGlobal(idx, po, name)
+}
+
+// globalReadsSlot reports whether globalThis.name is answered by heap slot
+// idx, which holds a value. It is not when the slot belongs to a top-level
+// let, const or class: those are not properties of the global object.
+func (vm *VM) globalReadsSlot(idx int, name string) bool {
+	h := vm.heap
+	if idx < h.builtinCount || (idx < len(h.watch) && len(h.watch[idx]) > 0) {
+		return true
+	}
+	return vm.GlobalObject.shape.lookupStringField(name) >= 0
+}
+
+// setUnboundGlobal performs PutValue for an identifier whose heap slot idx is
+// empty, when the global object (or its prototype chain) has a property of
+// that name that decides the outcome: an accessor, or a non-writable or
+// already existing data property. handled is false when there is none, and the
+// caller then creates the binding as usual.
+func (vm *VM) setUnboundGlobal(idx int, value Value, strict bool) (handled bool, err error) {
+	g := vm.GlobalObject
+	name := vm.heap.GetNameByIndex(idx)
+	if g == nil || name == "" || strings.Contains(name, "\x00") {
+		return false, nil
+	}
+	for po := g; ; {
+		if i := po.shape.lookupStringField(name); i >= 0 {
+			f := po.shape.fields[i]
+			if f.isAccessor {
+				_, setter, _, _, _ := po.GetOwnAccessor(name)
+				if setter.Type() == TypeUndefined {
+					if strict {
+						return true, vm.NewTypeError("Cannot set property " + name + " of #<Object> which has only a getter")
+					}
+					return true, nil
+				}
+				_, err := vm.Call(setter, NewValueFromPlainObject(g), []Value{value})
+				return true, err
+			}
+			if !f.writable {
+				if strict {
+					return true, vm.NewTypeError("Cannot assign to read only property '" + name + "' of object '#<Object>'")
+				}
+				return true, nil
+			}
+			if po != g {
+				return false, nil // shadowed by a new own property
+			}
+			g.SetOwn(name, value)
+			SyncGlobalProperty(g, name, true)
+			return true, nil
+		}
+		proto := po.prototype
+		if proto.Type() != TypeObject {
+			return false, nil
+		}
+		po = proto.AsPlainObject()
+	}
+}
+
+// storeOutcome is what the run loop does after storeUnboundGlobal.
+type storeOutcome uint8
+
+const (
+	storeContinue storeOutcome = iota // stored: go on with the next instruction
+	storeReload                       // a handler caught an exception: reload the frame
+	storeExit                         // the exception left this run loop
+)
+
+// storeUnboundGlobal assigns to the global at slot idx, which is empty, as an
+// identifier assignment does. It is kept out of run() so its locals don't grow
+// the dispatch loop's frame.
+//
+//go:noinline
+func (vm *VM) storeUnboundGlobal(frame *CallFrame, ip, idx int, value Value, chunk *Chunk) storeOutcome {
+	frame.ip = ip
+	g := vm.GlobalObject
+	readFromObject := vm.globalsFromGlobalObject[uint16(idx)]
+	// ECMA-262 9.1.1.2.5 SetMutableBinding: in strict code a binding that was
+	// there when it was read and is gone now (its getter deleted it) is a
+	// ReferenceError. HasBinding of the global object is [[HasProperty]], so
+	// an inherited property (bare hasOwnProperty, #246) counts.
+	if chunk.IsStrict && readFromObject && g != nil {
+		if name := vm.heap.GetNameByIndex(idx); name != "" && !g.Has(name) {
+			vm.ThrowReferenceError("Cannot assign to deleted binding '" + name + "' in strict mode")
+			if vm.unwinding {
+				return storeExit
+			}
+			return storeReload
+		}
+	}
+	vm.helperCallDepth++
+	handled, err := vm.setUnboundGlobal(idx, value, chunk.IsStrict)
+	vm.helperCallDepth--
+	if vm.unwinding {
+		return storeExit
+	}
+	if vm.handlerFound {
+		vm.handlerFound = false
+		return storeReload
+	}
+	if err != nil {
+		if excErr, ok := err.(ExceptionError); ok {
+			vm.throwException(excErr.GetExceptionValue())
+		} else {
+			vm.ThrowTypeError(err.Error())
+		}
+		if vm.unwinding || vm.frameCount == 0 {
+			return storeExit
+		}
+		return storeReload
+	}
+	if handled {
+		return storeContinue
+	}
+	_ = vm.heap.Set(idx, value)
+	// A sloppy assignment to an unresolvable name creates a configurable
+	// property of the global object; so does any assignment to an inherited
+	// one. The top-level bindings of a module are not properties.
+	if !chunk.IsModule || readFromObject {
+		vm.mirrorGlobalVar(idx, vm.heap.GetNameByIndex(idx), true)
+	}
+	return storeContinue
+}

@@ -337,6 +337,7 @@ func reflectCreateOrUpdateDataProperty(vmInstance *vm.VM, receiver vm.Value, pro
 	switch receiver.Type() {
 	case vm.TypeObject:
 		receiver.AsPlainObject().SetOwn(propKey, value)
+		vm.SyncGlobalProperty(receiver.AsPlainObject(), propKey, found)
 		return true, nil
 	case vm.TypeDictObject:
 		receiver.AsDictObject().SetOwn(propKey, value)

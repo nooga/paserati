@@ -24,6 +24,7 @@ type Heap struct {
 	size         int            // Current size of the heap
 	// optional name -> index map to enable VM.GetGlobal(name)
 	nameToIndex map[string]int
+	names       []string // index -> name, filled on demand by GetNameByIndex
 	// builtinCount tracks how many globals are builtins (indices 0 to builtinCount-1)
 	// Used to preserve builtins during Reset() while clearing user-defined globals
 	builtinCount int
@@ -149,6 +150,32 @@ func (h *Heap) Size() int {
 // GetNameByIndex returns the name of a global variable by its heap index
 // Returns empty string if the index doesn't have a name mapping
 func (h *Heap) GetNameByIndex(index int) string {
+	if index < 0 {
+		return ""
+	}
+	// names caches the reverse mapping; a name is trusted only while
+	// nameToIndex, which several places write, still agrees.
+	if index < len(h.names) {
+		if name := h.names[index]; name != "" {
+			if idx, ok := h.nameToIndex[name]; ok && idx == index {
+				return name
+			}
+		}
+	}
+	if len(h.names) <= index || h.names[index] == "" {
+		for name, idx := range h.nameToIndex {
+			for idx >= len(h.names) {
+				h.names = append(h.names, "")
+			}
+			if idx >= 0 {
+				h.names[idx] = name
+			}
+		}
+		if index < len(h.names) {
+			return h.names[index]
+		}
+		return ""
+	}
 	for name, idx := range h.nameToIndex {
 		if idx == index {
 			return name

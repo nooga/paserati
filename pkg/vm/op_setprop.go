@@ -254,9 +254,12 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 			if globalIdx, exists := vm.heap.nameToIndex[propName]; exists {
 				// Check if the property is writable before updating
 				// Global constants like undefined, NaN, Infinity are non-writable
-				if i := po.shape.lookupStringField(propName); i >= 0 {
+				i := po.shape.lookupStringField(propName)
+				ordinary := false
+				if i >= 0 {
 					f := po.shape.fields[i]
-					if !f.writable {
+					ordinary = f.isAccessor // run the setter below
+					if !ordinary && !f.writable {
 						// Property is non-writable
 						// In strict mode, throw TypeError; in non-strict mode, silently fail
 						if vm.IsInStrictMode() {
@@ -269,12 +272,25 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 						// Non-strict mode: silently succeed without modifying
 						return true, InterpretOK, *valueToSet
 					}
+				} else {
+					// No such property yet. A slot in use is a top-level let,
+					// const or class of that name, which the new property does
+					// not touch; anything on the prototype chain (an inherited
+					// setter) or a non-extensible global object also needs the
+					// ordinary [[Set]].
+					ordinary = vm.heap.IsInitialized(globalIdx) || !po.IsExtensible() || po.Has(propName)
 				}
-				// Update existing global in heap AND the PlainObject
-				// Both need to be in sync so reads via bracket notation work
-				_ = vm.heap.Set(globalIdx, *valueToSet)
-				po.SetOwn(propName, *valueToSet)
-				return true, InterpretOK, *valueToSet
+				if !ordinary {
+					// Update the property and its heap slot together: identifier
+					// reads take the slot, bracket notation the property.
+					po.SetOwn(propName, *valueToSet)
+					if i < 0 {
+						SyncGlobalProperty(po, propName, false)
+					} else {
+						_ = vm.heap.Set(globalIdx, *valueToSet)
+					}
+					return true, InterpretOK, *valueToSet
+				}
 			}
 			// If not in heap, we could allocate a new global slot here
 			// For now, fall through to normal property setting for new properties on globalThis
