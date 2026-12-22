@@ -2211,11 +2211,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 				resultType = types.Any
 			} else {
 				// One member is left: the access is the plain one on it.
-				base := &parser.ChainBase{Token: parser.GetTokenFromNode(node.Object), Receiver: node.Object, Operand: node.Object}
-				base.SetComputedType(remaining)
-				access := &parser.MemberExpression{Token: node.Token, Object: base, Property: node.Property}
-				c.checkMemberExpression(access)
-				node.SetComputedType(access.GetComputedType())
+				c.checkMemberExpressionOn(node, remaining)
 				return
 			}
 			if len(unionMembers) == 0 {
@@ -2442,12 +2438,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 					if checkerDebug {
 						debugPrintf("// [Checker MemberExpr] Resolved type alias '%s' to: %T = %s\n", obj.AliasName, resolvedAlias, resolvedAlias.String())
 					}
-					savedObjectType := node.Object.GetComputedType()
-					node.Object.SetComputedType(resolvedAlias)
-					c.checkMemberExpression(node)
-					resultType = node.GetComputedType()
-					node.Object.SetComputedType(savedObjectType)
-					node.SetComputedType(resultType)
+					c.checkMemberExpressionOn(node, resolvedAlias)
 					return // Skip setting the computed type again at the end
 				}
 			}
@@ -5038,4 +5029,15 @@ func markObjectLiteral(t *types.ObjectType, node *parser.ObjectLiteral) {
 	}
 	t.ObjectLiteral = true
 	t.FreshLiteral = true
+}
+
+// checkMemberExpressionOn checks node as an access on a value of type t, what
+// the type of its object stands for. The object is not visited again: that
+// would give it back the type t was made from.
+func (c *Checker) checkMemberExpressionOn(node *parser.MemberExpression, t types.Type) {
+	base := &parser.ChainBase{Token: parser.GetTokenFromNode(node.Object), Receiver: node.Object, Operand: node.Object}
+	base.SetComputedType(t)
+	access := &parser.MemberExpression{Token: node.Token, Object: base, Property: node.Property}
+	c.checkMemberExpression(access)
+	node.SetComputedType(access.GetComputedType())
 }

@@ -114,3 +114,20 @@ func TestOptionalChainNarrowing(t *testing.T) {
 			"}\n",
 	}, "a.ts"), "a.ts:5 TS2322", "a.ts:5 TS2322", "a.ts:12 TS18048", "a.ts:13 TS18048")
 }
+
+// An alias another module keeps to itself is read through where a value of it
+// is used: `s.config.root` with `config: Hidden`.
+func TestMemberOfUnexportedAliasType(t *testing.T) {
+	wantDiagnostics(t, checkJSFiles(t, map[string]string{
+		"lib.d.ts": "export interface Server { config: Hidden; next?: Hidden }\n" +
+			"interface Base { z: 1; port: number }\n" +
+			"type Hidden = Readonly<Omit<Base, 'z'> & { root: string }>;\n" +
+			"export declare function serve(): Server;\n",
+		"a.ts": "import { serve } from \"./lib\";\n" +
+			"const s = serve();\n" +
+			"let ok1: string = s.config.root, ok2: number = s.config.port, ok3: string | undefined = s.next?.root;\n" +
+			"let bad1: number = s.config.root;\n" +
+			"let bad2: number = s.next?.root;\n" +
+			"s.config.nope;\n",
+	}, "a.ts"), "a.ts:4 TS2322", "a.ts:5 TS2322", "a.ts:6 TS2339")
+}
