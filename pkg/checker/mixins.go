@@ -110,10 +110,13 @@ func (c *Checker) wireDeferredClassBases() {
 		if check.base != nil {
 			c.env = check.env
 			var t types.Type
+			// Bindings the expression reads are inferred on demand too.
+			c.eagerPendingInits = true
 			c.speculate(func() {
 				c.visit(check.base)
 				t = check.base.GetComputedType()
 			})
+			c.eagerPendingInits = false
 			if t == nil || t == types.Any {
 				if c.awaitingBase == nil {
 					c.awaitingBase = map[*types.ObjectType]bool{}
@@ -173,17 +176,28 @@ func (c *Checker) runDeferredMethodBody(deferred deferredMethodBodyCheck) {
 
 // runPostponedMethodBodies wires the bases that waited for Pass 3 (a const
 // initialized by a call of a function whose return type its body gives)
-// and checks the method bodies of their classes.
-func (c *Checker) runPostponedMethodBodies(globalEnv *Environment) {
+// and checks the method bodies of their classes. In a JS file a base may be a
+// property the statements of Pass 5 assign (`UI.Element = class { ... }`):
+// unless final is set, classes whose base is still unknown then keep waiting.
+func (c *Checker) runPostponedMethodBodies(globalEnv *Environment, final bool) {
 	if len(c.awaitingBase) == 0 && len(c.postponedMethodBodies) == 0 {
 		return
 	}
 	c.wireDeferredClassBases()
-	c.awaitingBase = nil
+	waiting := c.awaitingBase
+	if final || !c.jsSource {
+		waiting = nil
+	}
+	var postponed []deferredMethodBodyCheck
 	for _, deferred := range c.postponedMethodBodies {
+		if waiting[deferred.instanceType] {
+			postponed = append(postponed, deferred)
+			continue
+		}
 		c.runDeferredMethodBody(deferred)
 	}
-	c.postponedMethodBodies = nil
+	c.postponedMethodBodies = postponed
+	c.awaitingBase = waiting
 	c.env = globalEnv
 }
 
