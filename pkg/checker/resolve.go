@@ -1296,17 +1296,7 @@ func (c *Checker) resolveGenericFunctionType(node *parser.FunctionTypeExpression
 		c.env = originalEnvForThis
 	}
 
-	// Create the function type
-	functionType := types.NewFunctionType(sig)
-
-	// Wrap in a GenericType
-	genericType := &types.GenericType{
-		Name:           "Function", // Generic function type
-		TypeParameters: typeParams,
-		Body:           functionType,
-	}
-
-	return genericType
+	return types.NewFunctionType(sig)
 }
 
 // extractCallSignaturesFromType returns the call signatures of a function type

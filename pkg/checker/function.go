@@ -438,7 +438,7 @@ func (c *Checker) checkGeneratorAnnotation(annotation parser.Expression, declare
 // call signature: nil when the expected type gives none (not callable,
 // overloads that disagree on their parameters, an annotated parameter, or
 // more parameters than the signature can take).
-func contextualParameterTypes(expected types.Type, params []*parser.Parameter, rest *parser.RestParameter) []types.Type {
+func (c *Checker) contextualParameterTypes(expected types.Type, params []*parser.Parameter, rest *parser.RestParameter) []types.Type {
 	obj, ok := expected.(*types.ObjectType)
 	if !ok || !obj.IsCallable() || len(obj.CallSigs()) == 0 {
 		return nil
@@ -476,10 +476,22 @@ func contextualParameterTypes(expected types.Type, params []*parser.Parameter, r
 	if n > len(sig.ParameterTypes) && restElem == nil {
 		return nil
 	}
+	declared := make([]*parser.Parameter, 0, n)
+	for _, p := range params {
+		if p != nil && !p.IsThis {
+			declared = append(declared, p)
+		}
+	}
 	out := make([]types.Type, 0, n)
 	for i := 0; i < n; i++ {
 		if i < len(sig.ParameterTypes) {
-			out = append(out, sig.ParameterTypes[i])
+			pt := sig.ParameterTypes[i]
+			// An optional parameter may be missing, unless this function
+			// gives it a default.
+			if c.rel.StrictNullChecks && i < len(sig.OptionalParams) && sig.OptionalParams[i] && pt != nil && declared[i].DefaultValue == nil {
+				pt = types.NewUnionType(pt, types.Undefined)
+			}
+			out = append(out, pt)
 		} else {
 			out = append(out, restElem)
 		}

@@ -87,28 +87,28 @@ func (a *ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		// Make callback-based methods generic (these are the important ones!)
 		WithProperty("find", a.createGenericMethod("find", tParam,
 			types.NewSimpleFunction([]types.Type{
-				types.NewOptionalFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown, []bool{false, true, true})},
+				types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown)},
 				types.NewUnionType(tType, types.Undefined)))).
 		WithProperty("findIndex", a.createGenericMethod("findIndex", tParam,
 			types.NewSimpleFunction([]types.Type{
-				types.NewOptionalFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown, []bool{false, true, true})},
+				types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown)},
 				types.Number))).
 		WithProperty("filter", a.createGenericMethod("filter", tParam,
 			types.NewSimpleFunction([]types.Type{
-				types.NewOptionalFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown, []bool{false, true, true})},
+				types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown)},
 				tArrayType))).
 		WithProperty("map", a.createGenericMapMethod(tParam)).
 		WithProperty("forEach", a.createGenericMethod("forEach", tParam,
 			types.NewSimpleFunction([]types.Type{
-				types.NewOptionalFunction([]types.Type{tType, types.Number, tArrayType}, types.Void, []bool{false, true, true})},
+				types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, types.Void)},
 				types.Void))).
 		WithProperty("every", a.createGenericMethod("every", tParam,
 			types.NewSimpleFunction([]types.Type{
-				types.NewOptionalFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown, []bool{false, true, true})},
+				types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown)},
 				types.Boolean))).
 		WithProperty("some", a.createGenericMethod("some", tParam,
 			types.NewSimpleFunction([]types.Type{
-				types.NewOptionalFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown, []bool{false, true, true})},
+				types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown)},
 				types.Boolean))).
 		// Keep reduce non-generic for now since it's complex
 		WithProperty("reduce", types.NewOptionalFunction([]types.Type{types.NewSimpleFunction([]types.Type{types.Any, types.Any, types.Number, &types.ArrayType{ElementType: types.Any}}, types.Any), types.Any}, types.Any, []bool{false, true})).
@@ -129,15 +129,15 @@ func (a *ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		// at: (index: number) => T | undefined
 		WithProperty("at", a.createGenericMethod("at", tParam,
 			types.NewSimpleFunction([]types.Type{types.Number}, types.NewUnionType(tType, types.Undefined)))).
-		// findLast: (predicate: (value: T, index?: number, array?: T[]) => boolean) => T | undefined
+		// findLast: (predicate: (value: T, index: number, array: T[]) => boolean) => T | undefined
 		WithProperty("findLast", a.createGenericMethod("findLast", tParam,
 			types.NewSimpleFunction([]types.Type{
-				types.NewOptionalFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown, []bool{false, true, true})},
+				types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown)},
 				types.NewUnionType(tType, types.Undefined)))).
-		// findLastIndex: (predicate: (value: T, index?: number, array?: T[]) => boolean) => number
+		// findLastIndex: (predicate: (value: T, index: number, array: T[]) => boolean) => number
 		WithProperty("findLastIndex", a.createGenericMethod("findLastIndex", tParam,
 			types.NewSimpleFunction([]types.Type{
-				types.NewOptionalFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown, []bool{false, true, true})},
+				types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown)},
 				types.Number))).
 		// copyWithin: (target: number, start?: number, end?: number) => T[]
 		WithProperty("copyWithin", a.createGenericMethod("copyWithin", tParam,
@@ -150,7 +150,7 @@ func (a *ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		// flatMap: (callback: (value: T, index: number, array: T[]) => any) => any[]
 		WithProperty("flatMap", a.createGenericMethod("flatMap", tParam,
 			types.NewSimpleFunction([]types.Type{
-				types.NewOptionalFunction([]types.Type{tType, types.Number, tArrayType}, types.Any, []bool{false, true, true})},
+				types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, types.Any)},
 				&types.ArrayType{ElementType: types.Any}))).
 		// toSorted: (comparefn?: (a: T, b: T) => number) => T[]
 		WithProperty("toSorted", a.createGenericMethod("toSorted", tParam,
@@ -2705,11 +2705,8 @@ func (a *ArrayInitializer) createGenericMapMethod(tParam *types.TypeParameter) t
 	tArrayType := &types.ArrayType{ElementType: tType}
 	uArrayType := &types.ArrayType{ElementType: uType}
 
-	// map<U>((value: T, index?: number, array?: T[]) => U): U[]
-	callbackType := types.NewOptionalFunction(
-		[]types.Type{tType, types.Number, tArrayType},
-		uType,
-		[]bool{false, true, true})
+	// map<U>((value: T, index: number, array: T[]) => U): U[]
+	callbackType := types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, uType)
 
 	methodType := types.NewSimpleFunction([]types.Type{callbackType}, uArrayType)
 

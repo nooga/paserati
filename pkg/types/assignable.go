@@ -1224,10 +1224,11 @@ func (r *Relation) instantiateSignatureInContextOf(source, target *Signature) *S
 }
 
 // canonicalSignature replaces a generic signature's type parameters with
-// fresh canonical ones, which relate only to themselves.
-func canonicalSignature(sig *Signature) *Signature {
+// fresh canonical ones, which relate only to themselves, and returns the
+// substitution it made.
+func canonicalSignature(sig *Signature) (*Signature, map[*TypeParameter]Type) {
 	if sig == nil || len(sig.TypeParameters) == 0 {
-		return sig
+		return sig, nil
 	}
 	subs := make(map[*TypeParameter]Type, len(sig.TypeParameters))
 	fresh := make([]*TypeParameter, len(sig.TypeParameters))
@@ -1238,7 +1239,7 @@ func canonicalSignature(sig *Signature) *Signature {
 	out := substituteSignature(sig, subs)
 	out.ParameterNames = sig.ParameterNames
 	out.TypeParameters = fresh
-	return out
+	return out, subs
 }
 
 func eraseSignatureTypeParams(sig *Signature) *Signature {
@@ -1284,7 +1285,15 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 		// either way can expand without end, so the signatures are related
 		// as written (type parameters of one name relate).
 	case !callbackParams && (len(target.TypeParameters) == 0 || !sigMentionsGenericInstance(source)):
-		target = canonicalSignature(target)
+		var subs map[*TypeParameter]Type
+		target, subs = canonicalSignature(target)
+		if len(subs) > 0 && len(source.TypeParameters) == 0 {
+			// A function contextually typed by target has target's own type
+			// parameters in its parameters and return type.
+			names := source.ParameterNames
+			source = substituteSignature(source, subs)
+			source.ParameterNames = names
+		}
 		source = r.instantiateSignatureInContextOf(source, target)
 	default:
 		source = eraseSignatureTypeParams(source)
