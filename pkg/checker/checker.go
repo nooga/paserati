@@ -405,6 +405,9 @@ type Checker struct {
 	privateWriteTargets map[*parser.MemberExpression]bool
 	privateWriteProgram *parser.Program
 
+	// classExtents holds each file's class bodies; see noteClassExtent.
+	classExtents map[string][]classExtent
+
 	// --- NEW: Current class instance type being built ---
 	// Used to set proper 'this' context in class methods
 	currentClassInstanceType *types.ObjectType
@@ -1361,40 +1364,6 @@ func (c *Checker) checkInheritanceChain(classType *types.ObjectType, targetClass
 	return false
 }
 
-// validateMemberAccess checks if a member access is allowed given the current context
-func (c *Checker) validateMemberAccess(objectType types.Type, memberName string, accessLocation parser.Node) {
-	if strings.HasPrefix(memberName, "#") {
-		return // checkPrivateNameAccess judges private names
-	}
-	// Only check access for class instance types
-	if objType, ok := objectType.(*types.ObjectType); ok && (objType.IsClassInstance() || objType.IsClassConstructor()) {
-		// Check if member is accessible from current context
-		if !objType.IsAccessibleFrom(memberName, c.currentClassContext) {
-			c.createAccessError(objType, memberName, accessLocation)
-		}
-	}
-}
-
-// validateMemberWrite reports an assignment to a get/set pair whose setter
-// is less accessible than its getter (which validateMemberAccess checked)
-// from where the write happens.
-func (c *Checker) validateMemberWrite(objectType types.Type, memberName string, node parser.Node) {
-	objType, ok := objectType.(*types.ObjectType)
-	if !ok || objType.ClassMeta == nil || !objType.IsClassInstance() {
-		return
-	}
-	info := objType.ClassMeta.GetMemberAccess(memberName)
-	if info == nil || !info.HasSetterAccess || objType.ClassMeta.IsWritableFrom(memberName, c.currentClassContext) {
-		return
-	}
-	className := objType.GetClassName()
-	if info.SetterAccessLevel == types.AccessProtected {
-		c.addErrorWithCode(node, errors.TS2445, fmt.Sprintf("Property '%s' is protected and only accessible within class '%s' and its subclasses.", memberName, className))
-		return
-	}
-	c.addErrorWithCode(node, errors.TS2341, fmt.Sprintf("Property '%s' is private and only accessible within class '%s'.", memberName, className))
-}
-
 // declaringClassName is the class in objType's hierarchy that declares
 // memberName.
 func declaringClassName(objType *types.ObjectType, memberName string) string {
@@ -1412,56 +1381,6 @@ func declaringClassName(objType *types.ObjectType, memberName string) string {
 		}
 	}
 	return ""
-}
-
-func reversed(names []string) []string {
-	out := make([]string, len(names))
-	for i, n := range names {
-		out[len(names)-1-i] = n
-	}
-	return out
-}
-
-// classDeclaresMember reports whether the class named className declares
-// memberName as an instance or static member.
-func (c *Checker) classDeclaresMember(className, memberName string) bool {
-	if t, ok := c.env.ResolveType(className); ok {
-		if obj, isObj := t.(*types.ObjectType); isObj && obj.GetMemberAccessInfo(memberName) != nil {
-			return true
-		}
-	}
-	if t, _, ok := c.env.Resolve(className); ok {
-		if obj, isObj := t.(*types.ObjectType); isObj && obj.GetMemberAccessInfo(memberName) != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// createAccessError creates a TypeScript-style access control error
-func (c *Checker) createAccessError(objType *types.ObjectType, memberName string, node parser.Node) {
-	memberInfo := objType.GetMemberAccessInfo(memberName)
-	// tsc names the class that declares the member, as its declared type.
-	className := objType.GetClassName()
-	if decl := memberDeclaringClass(objType, memberName, 0); decl != nil && decl.ClassMeta != nil {
-		className = decl.ClassMeta.DisplayName()
-	}
-
-	var errorMsg string
-	var code string
-	if memberInfo != nil {
-		if memberInfo.AccessLevel == types.AccessProtected {
-			code = errors.TS2445
-			errorMsg = fmt.Sprintf("Property '%s' is protected and only accessible within class '%s' and its subclasses.", memberName, className)
-		} else {
-			code = errors.TS2341
-			errorMsg = fmt.Sprintf("Property '%s' is private and only accessible within class '%s'.", memberName, className)
-		}
-	} else {
-		errorMsg = fmt.Sprintf("Property '%s' does not exist on type '%s'", memberName, className)
-	}
-
-	c.addErrorWithCode(node, code, errorMsg)
 }
 
 // getCurrentClassName returns the current class name being checked, or empty string
@@ -5475,6 +5394,7 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 			propName = keyName
 			if objType != nil {
 				if pt, exists := c.resolveObjectMemberForDestructuring(objType, propName); exists {
+					c.checkMemberAccessible(objType, propName, prop.Key, node.Value, false)
 					propType = pt
 				} else if prop.Default == nil {
 					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propName, objType.String()))
@@ -7365,25 +7285,6 @@ func tupleCandidatesByArity(lit *parser.ArrayLiteral, candidates []types.Type) [
 		return candidates
 	}
 	return kept
-}
-
-// memberDeclaringClass is the class in obj's chain whose own members include
-// memberName, as GetMemberAccessInfo finds it.
-func memberDeclaringClass(obj *types.ObjectType, memberName string, depth int) *types.ObjectType {
-	if obj == nil || obj.ClassMeta == nil || depth > 16 {
-		return nil
-	}
-	if obj.ClassMeta.GetMemberAccess(memberName) != nil {
-		return obj
-	}
-	for _, baseType := range obj.Bases() {
-		if baseObj, ok := baseType.(*types.ObjectType); ok {
-			if d := memberDeclaringClass(baseObj, memberName, depth+1); d != nil {
-				return d
-			}
-		}
-	}
-	return nil
 }
 
 // reportImplicitAnyAmbientVars reports TS7005 for an ambient variable without

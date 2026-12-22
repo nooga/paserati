@@ -1060,6 +1060,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 	c.currentClassInstanceType = instanceType
 	defer func() { c.currentClassInstanceType = prevInstanceType }()
 	c.recordInstanceDeclSite(instanceType.ClassMeta, body)
+	c.noteClassExtent(body, instanceType)
 
 	// Handle inheritance relationships
 	if superClass != nil {

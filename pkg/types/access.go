@@ -223,48 +223,6 @@ func (cm *ClassMetadata) IsSubclassOf(targetClass string, getClassMeta func(stri
 	return false
 }
 
-// IsAccessibleFrom checks if a member is accessible from a given class context
-func (cm *ClassMetadata) IsAccessibleFrom(memberName string, accessContext *AccessContext) bool {
-	memberInfo := cm.GetMemberAccess(memberName)
-	if memberInfo == nil {
-		return false // Member doesn't exist
-	}
-	return cm.levelAccessibleFrom(memberInfo.AccessLevel, accessContext)
-}
-
-// IsWritableFrom is IsAccessibleFrom for an assignment: a get/set pair is
-// written through its setter's accessibility.
-func (cm *ClassMetadata) IsWritableFrom(memberName string, accessContext *AccessContext) bool {
-	memberInfo := cm.GetMemberAccess(memberName)
-	if memberInfo == nil {
-		return false
-	}
-	if memberInfo.HasSetterAccess {
-		return cm.levelAccessibleFrom(memberInfo.SetterAccessLevel, accessContext)
-	}
-	return cm.levelAccessibleFrom(memberInfo.AccessLevel, accessContext)
-}
-
-func (cm *ClassMetadata) levelAccessibleFrom(level AccessModifier, accessContext *AccessContext) bool {
-	switch level {
-	case AccessPublic:
-		return true // Always accessible
-
-	case AccessPrivate:
-		// Only accessible within the same class (lexically: a class nested
-		// in its body counts)
-		return accessContext != nil && accessContext.Within(cm.SourceClassName)
-
-	case AccessProtected:
-		// Accessible within the same class or subclasses
-		return accessContext != nil &&
-			(accessContext.Within(cm.SourceClassName) ||
-				accessContext.IsSubclassOf(cm.SourceClassName))
-	}
-
-	return false
-}
-
 // AccessContext represents the context from which a member is being accessed
 type AccessContext struct {
 	// Name of the class currently being checked
