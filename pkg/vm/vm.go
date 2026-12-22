@@ -5854,7 +5854,13 @@ startExecution:
 							}
 							goto reloadFrame
 						}
-						_ = vm.heap.Set(globalIdx, value)
+						if vm.heap.IsInitialized(globalIdx) {
+							_ = vm.heap.Set(globalIdx, value)
+						} else if o := vm.storeUnboundGlobal(frame, ip, globalIdx, value, function.Chunk); o == storeReload {
+							goto reloadFrame
+						} else if o == storeExit {
+							return InterpretRuntimeError, Undefined
+						}
 					}
 				} else {
 					// No global with this name - use innermost with-object
@@ -6207,7 +6213,13 @@ startExecution:
 				if localReg == 255 {
 					// LocalR255 means this is a global variable, set via heap or GlobalObject
 					if globalIdx, exists := vm.heap.nameToIndex[propName]; exists {
-						_ = vm.heap.Set(globalIdx, value)
+						if vm.heap.IsInitialized(globalIdx) {
+							_ = vm.heap.Set(globalIdx, value)
+						} else if o := vm.storeUnboundGlobal(frame, ip, globalIdx, value, function.Chunk); o == storeReload {
+							goto reloadFrame
+						} else if o == storeExit {
+							return InterpretRuntimeError, Undefined
+						}
 					} else {
 						// Set on GlobalObject directly
 						vm.GlobalObject.SetOwn(propName, value)
@@ -6409,7 +6421,13 @@ startExecution:
 				if localReg == 255 {
 					// No local fallback - use global assignment
 					if globalIdx, hasGlobal := vm.heap.nameToIndex[propName]; hasGlobal {
-						_ = vm.heap.Set(globalIdx, value)
+						if vm.heap.IsInitialized(globalIdx) {
+							_ = vm.heap.Set(globalIdx, value)
+						} else if o := vm.storeUnboundGlobal(frame, ip, globalIdx, value, function.Chunk); o == storeReload {
+							goto reloadFrame
+						} else if o == storeExit {
+							return InterpretRuntimeError, Undefined
+						}
 					} else {
 						// Undeclared variable in strict mode should throw ReferenceError
 						isStrict := function != nil && function.Chunk != nil && function.Chunk.IsStrict
@@ -14399,54 +14417,19 @@ startExecution:
 			// Use module-scoped global table
 			value := registers[srcReg]
 
-			// Per ECMAScript 9.1.1.1.5 SetMutableBinding:
-			// In strict mode, if the binding doesn't exist (was deleted), throw ReferenceError
-			// This handles the case where a GlobalObject property was deleted by a getter
-			// Only apply this check if we previously read this global from GlobalObject (not a declared variable)
-			isStrict := function != nil && function.Chunk != nil && function.Chunk.IsStrict
-			if isStrict && !heapExists && vm.globalsFromGlobalObject[globalIdx] {
-				varName := vm.heap.GetNameByIndex(int(globalIdx))
-				if varName != "" && vm.GlobalObject != nil {
-					// Check if the binding still exists on GlobalObject. Per ECMAScript
-					// 9.1.1.2.1 HasBinding, an object environment record's binding test
-					// is [[HasProperty]] - prototype-chain inclusive, not own-properties-only -
-					// so an inherited-only binding (e.g. bare Object.prototype methods like
-					// hasOwnProperty, see #246) still counts as present here and a plain
-					// assignment should create an own property, not throw.
-					if !vm.GlobalObject.Has(varName) {
-						frame.ip = ip
-						vm.ThrowReferenceError(fmt.Sprintf("Cannot assign to deleted binding '%s' in strict mode", varName))
-						if vm.unwinding {
-							return InterpretRuntimeError, Undefined
-						}
-						goto reloadFrame
-					}
-					// Property exists on GlobalObject - set it there (with setter support)
-					frame.ip = ip
-					vm.helperCallDepth++
-					err := vm.SetProperty(NewValueFromPlainObject(vm.GlobalObject), varName, value)
-					vm.helperCallDepth--
-					if vm.unwinding {
-						return InterpretRuntimeError, Undefined
-					}
-					if vm.handlerFound {
-						vm.handlerFound = false
-						goto reloadFrame
-					}
-					if err != nil {
-						vm.runtimeError("Error setting property: %v", err)
-						return InterpretRuntimeError, Undefined
-					}
-					continue // Don't also set in heap
+			// An empty slot: the name may still be a property of the global
+			// object, or have to become one.
+			if !heapExists {
+				switch vm.storeUnboundGlobal(frame, ip, int(globalIdx), value, function.Chunk) {
+				case storeReload:
+					goto reloadFrame
+				case storeExit:
+					return InterpretRuntimeError, Undefined
 				}
+				continue
 			}
 
 			vm.setGlobalInTable(globalIdx, value)
-			// A sloppy assignment to an unresolvable name creates a
-			// configurable property of the global object.
-			if !heapExists && !function.Chunk.IsModule {
-				vm.mirrorGlobalVar(int(globalIdx), vm.heap.GetNameByIndex(int(globalIdx)), true)
-			}
 
 			// Debug output (disabled)
 			// if globalIdx == 21 {
@@ -14810,27 +14793,9 @@ startExecution:
 				seen := make(map[string]bool)
 				cur := objValue.AsPlainObject()
 
-				// Special handling for the global object: include heap variables (var declarations)
-				// ECMAScript requires global var declarations to be enumerable properties on the global object
-				if cur == vm.GlobalObject {
-					for name, idx := range vm.heap.nameToIndex {
-						// A module-scope class's heap slot is keyed as "modulePath\x00Name"
-						// rather than its plain name, to keep same-named classes in unrelated
-						// modules from aliasing the same slot (#103). That key is an internal
-						// heap-allocator detail, never a real property name - skip it here so
-						// it can't leak into for-in enumeration of the global object.
-						if strings.Contains(name, "\x00") {
-							continue
-						}
-						// Global var declarations are enumerable
-						// Builtins are typically non-enumerable, but we include user-defined globals
-						// Check if the variable is user-defined (index >= builtinCount) AND initialized
-						if idx >= vm.heap.builtinCount && vm.heap.IsInitialized(idx) {
-							keys = append(keys, name)
-							seen[name] = true
-						}
-					}
-				}
+				// The global object needs nothing special: var and function
+				// declarations are own properties of it (see global_bindings.go),
+				// and top-level let/const/class are not properties at all.
 
 				for cur != nil {
 					// Add enumerable properties that haven't been shadowed by earlier objects

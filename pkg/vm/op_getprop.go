@@ -32,7 +32,7 @@ func (vm *VM) opGetProp(frame *CallFrame, ip int, objVal *Value, propName string
 				if debugVM {
 					fmt.Printf("[DEBUG opGetProp globalThis] Found '%s' at heap index %d\n", propName, globalIdx)
 				}
-				if value, ok := vm.heap.Get(globalIdx); ok {
+				if value, ok := vm.heap.Get(globalIdx); ok && vm.globalReadsSlot(globalIdx, propName) {
 					*dest = value
 					return true, InterpretOK, *dest
 				}
