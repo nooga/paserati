@@ -19,6 +19,16 @@ func entityNameText(expr parser.Expression) string {
 				return left + "." + id.Value
 			}
 		}
+	case *parser.OptionalChainingExpression:
+		if id, ok := e.Property.(*parser.Identifier); ok && e.Continuation == nil {
+			if left := entityNameText(e.Object); left != "" {
+				return left + "." + id.Value
+			}
+		}
+	case *parser.ChainBase:
+		if e.Operand != nil {
+			return entityNameText(e.Operand)
+		}
 	}
 	return ""
 }

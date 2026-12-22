@@ -2357,13 +2357,15 @@ func (c *Checker) extractParameterTypes(fn *parser.FunctionLiteral) []types.Type
 		c.env = typeParamEnv
 	}
 
+	scope := c.functionSignatureScope(c.env, fn.Parameters, nil, nil)
 	for _, param := range fn.Parameters {
 		if param.IsThis {
 			continue // the receiver is not an argument
 		}
 		if param.TypeAnnotation != nil {
 			// Use explicit type annotation
-			paramType := c.resolveTypeAnnotation(param.TypeAnnotation)
+			paramType := scope.resolve(param.TypeAnnotation)
+			scope.defineParam(param, paramType)
 			if paramType != nil {
 				paramTypes = append(paramTypes, paramType)
 			} else {
@@ -2436,7 +2438,7 @@ func (c *Checker) extractRestParameterType(fn *parser.FunctionLiteral) types.Typ
 		}
 
 		// Use explicit type annotation
-		restType := c.resolveTypeAnnotation(fn.RestParameter.TypeAnnotation)
+		restType := c.definedFunctionScope(fn, fn.RestParameter.TypeAnnotation).resolve(fn.RestParameter.TypeAnnotation)
 
 		// Restore original environment
 		c.env = originalEnv
@@ -3146,7 +3148,7 @@ func (c *Checker) inferReturnType(fn *parser.FunctionLiteral) types.Type {
 		}
 
 		// Use explicit return type annotation
-		returnType := c.resolveTypeAnnotation(fn.ReturnTypeAnnotation)
+		returnType := c.definedFunctionScope(fn, fn.ReturnTypeAnnotation).resolve(fn.ReturnTypeAnnotation)
 
 		// Restore original environment
 		c.env = originalEnv

@@ -6,7 +6,7 @@ let obj1 = { name: "Alice", age: 30 };
 console.log("Test 1 - existing property:", obj1?.name); // Should print "Alice"
 
 // Test 2: Optional chaining with missing property
-console.log("Test 2 - missing property:", obj1?.missing); // Should print undefined
+console.log("Test 2 - missing property:", (obj1 as any)?.missing); // Should print undefined
 
 // Test 3: Optional chaining with null object
 let obj2 = null;
@@ -53,7 +53,7 @@ let nullObj2 = null;
 console.log("Test 12 - chained null:", nullObj2?.level1?.level2?.value); // Should print undefined
 
 // Test 13: Chained optional chaining - MISSING property case
-console.log("Test 13 - chained missing:", nestedObj?.missing?.level2?.value); // Should print undefined
+console.log("Test 13 - chained missing:", (nestedObj as any)?.missing?.level2?.value); // Should print undefined
 
 console.log("All optional chaining tests completed!");
 

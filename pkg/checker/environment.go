@@ -28,6 +28,7 @@ type Environment struct {
 
 	// --- Scope type tracking for var hoisting ---
 	isFunctionScope bool // True if this is a function scope (for var hoisting)
+	isClosure       bool // a function scope opened by a function expression or arrow
 
 	// Child namespaces pre-bound from earlier declarations of the enclosing
 	// namespace (see checkNamespaceDeclaration).

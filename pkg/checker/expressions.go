@@ -1064,9 +1064,11 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 		} else if shorthandMethod, isShorthandMethod := prop.Value.(*parser.ShorthandMethod); isShorthandMethod {
 			// Create preliminary function signature for shorthand methods
 			paramTypes := make([]types.Type, len(shorthandMethod.Parameters))
+			scope := c.functionSignatureScope(c.env, shorthandMethod.Parameters, nil, shorthandMethod.ReturnTypeAnnotation)
 			for i, param := range shorthandMethod.Parameters {
 				if param.TypeAnnotation != nil {
-					paramType := c.resolveTypeAnnotation(param.TypeAnnotation)
+					paramType := scope.resolve(param.TypeAnnotation)
+					scope.defineParam(param, paramType)
 					if paramType != nil {
 						paramTypes[i] = paramType
 					} else {
@@ -1079,7 +1081,7 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 
 			var returnType types.Type
 			if shorthandMethod.ReturnTypeAnnotation != nil {
-				returnType = c.resolveTypeAnnotation(shorthandMethod.ReturnTypeAnnotation)
+				returnType = scope.resolve(shorthandMethod.ReturnTypeAnnotation)
 			}
 			if returnType == nil {
 				returnType = types.Any // We'll infer this later during body checking
@@ -2180,8 +2182,17 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 				resultType = types.Any
 			} else if remainingUnion, isUnion := remaining.(*types.UnionType); isUnion {
 				unionMembers = remainingUnion.Types
+			} else if remaining == nil || remaining == types.Never {
+				unionMembers = nil
+				resultType = types.Any
 			} else {
-				unionMembers = []types.Type{remaining}
+				// One member is left: the access is the plain one on it.
+				base := &parser.ChainBase{Token: parser.GetTokenFromNode(node.Object), Receiver: node.Object, Operand: node.Object}
+				base.SetComputedType(remaining)
+				access := &parser.MemberExpression{Token: node.Token, Object: base, Property: node.Property}
+				c.checkMemberExpression(access)
+				node.SetComputedType(access.GetComputedType())
+				return
 			}
 			if len(unionMembers) == 0 {
 				break
@@ -2225,6 +2236,9 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 					if fieldType, exists := member.EffectiveProperty(propertyName); exists {
 						memberHasProperty = true
 						memberResultType = fieldType
+						if member.IsPropertyOptional(propertyName) {
+							memberResultType = types.NewUnionType(fieldType, types.Undefined)
+						}
 					} else {
 						// Check index signatures as fallback
 						for _, sig := range member.IndexSigs() {
@@ -2271,6 +2285,12 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 						case lit.Value.Type() == vm.TypeBigInt:
 							primMember = types.BigInt
 						}
+					} else if em, ok := memberType.(*types.EnumMemberType); ok {
+						// An enum's value has the members of a number or string.
+						primMember = types.Number
+						if _, isString := em.Value.(string); isString {
+							primMember = types.String
+						}
 					}
 					switch primMember {
 					case types.BigInt:
@@ -2286,7 +2306,10 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 					case types.RegExp:
 						prototypeName = "RegExp"
 					}
-					if prototypeName != "" {
+					if prototypeName == "string" && propertyName == "length" {
+						memberHasProperty = true
+						memberResultType = types.Number
+					} else if prototypeName != "" {
 						if methodType := c.env.GetPrimitivePrototypeMethodType(prototypeName, propertyName); methodType != nil {
 							memberHasProperty = true
 							memberResultType = methodType
@@ -2378,7 +2401,13 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 			// Handle property access on type alias forward reference
 			// Resolve the forward reference to the actual type
 			debugPrintf("// [Checker MemberExpr] TypeAliasForwardReference: %s, property: %s\n", obj.AliasName, propertyName)
-			if resolvedAlias, found := c.env.ResolveType(obj.AliasName); found {
+			resolvedAlias, found := c.env.ResolveType(obj.AliasName)
+			if !found && obj.Resolve != nil {
+				// An alias of another module, which this one does not name.
+				resolvedAlias = obj.Resolve()
+				found = resolvedAlias != nil
+			}
+			if found {
 				if _, stillForward := resolvedAlias.(*types.TypeAliasForwardReference); !stillForward {
 					// Type has been resolved - recursively check property access
 					if checkerDebug {
@@ -2914,205 +2943,29 @@ func (c *Checker) checkIndexExpression(node *parser.IndexExpression) {
 
 // checkOptionalChainingExpression handles optional chaining property access (e.g., obj?.prop)
 func (c *Checker) checkOptionalChainingExpression(node *parser.OptionalChainingExpression) {
-	// 1. Visit the object part
 	c.visit(node.Object)
-	objectType := node.Object.GetComputedType()
-	if objectType == nil {
-		// If visiting the object failed, checker should have added error.
-		// Set objectType to Any to prevent cascading nil errors here.
-		objectType = types.Any
-	}
-
-	// 2. Get the property name (Property can be Identifier or ComputedPropertyName)
-	propertyName := c.extractPropertyName(node.Property)
-
-	// 3. Widen the object type for checks
-	widenedObjectType := c.apparentType(c.rel.GetWidenedType(objectType))
-	if ro, ok := widenedObjectType.(*types.ReadonlyType); ok {
-		widenedObjectType = c.rel.GetWidenedType(ro.InnerType)
-	}
-
-	var baseResultType types.Type = types.Never // Default to Never if property not found/invalid access
-
-	// 4. Handle different base types (similar to MemberExpression but more permissive)
-	if widenedObjectType == types.Any {
-		baseResultType = types.Any // Property access on 'any' results in 'any'
-	} else if widenedObjectType == types.Null || widenedObjectType == types.Undefined {
-		// Optional chaining on null/undefined is safe and returns undefined
-		baseResultType = types.Undefined
-	} else if widenedObjectType == types.String {
-		if propertyName == "length" {
-			baseResultType = types.Number // string.length is number
-		} else {
-			// Check prototype registry for String methods
-			if methodType := c.env.GetPrimitivePrototypeMethodType("string", propertyName); methodType != nil {
-				baseResultType = methodType
-			} else {
-				// Property not found - for optional chaining, this is OK, just return undefined
-				baseResultType = types.Undefined
-			}
-		}
-	} else {
-		// Use a type switch for struct-based types
-		switch obj := widenedObjectType.(type) {
-		case *types.UnionType:
-			// Handle union types - for optional chaining, we need to handle each type in the union
-			var nonNullUndefinedTypes []types.Type
-
-			// Separate null/undefined types from others
-			for _, t := range obj.Types {
-				if t == types.Null || t == types.Undefined {
-					// Skip null/undefined types - they are handled by optional chaining
-				} else {
-					nonNullUndefinedTypes = append(nonNullUndefinedTypes, t)
-				}
-			}
-
-			if len(nonNullUndefinedTypes) == 0 {
-				// Union contains only null/undefined types
-				baseResultType = types.Undefined
-			} else if len(nonNullUndefinedTypes) == 1 {
-				// Union has one non-null/undefined type - use that for property access
-				nonNullType := nonNullUndefinedTypes[0]
-				baseResultType = c.getPropertyTypeFromType(nonNullType, propertyName, true) // true for optional chaining
-			} else {
-				// Union has multiple non-null/undefined types - this is complex
-				// For now, try to access the property on each type and create a union of results
-				var resultTypes []types.Type
-				for _, t := range nonNullUndefinedTypes {
-					propType := c.getPropertyTypeFromType(t, propertyName, true)
-					if propType != types.Never {
-						resultTypes = append(resultTypes, propType)
-					}
-				}
-				if len(resultTypes) == 0 {
-					baseResultType = types.Undefined
-				} else {
-					baseResultType = types.NewUnionType(resultTypes...)
-				}
-			}
-		case *types.ArrayType:
-			if propertyName == "length" {
-				baseResultType = types.Number // Array.length is number
-			} else if methodType := c.env.GetPrimitivePrototypeMethodType("array", propertyName); methodType != nil {
-				baseResultType = c.instantiateGenericMethod(methodType, obj.ElementType)
-			} else {
-				// Array methods should be resolved through the builtins system
-				c.reportPropertyNotFound(node.Property, node.Object, propertyName, obj.String())
-				// baseResultType remains types.Never
-			}
-		case *types.ObjectType:
-			// Look for the property in the object's fields
-			fieldType, exists := obj.Props()[propertyName]
-			if exists {
-				// Property found
-				if fieldType == nil { // Should ideally not happen if checker populates correctly
-					c.addError(node.Property, fmt.Sprintf("internal checker error: property '%s' has nil type in ObjectType", propertyName))
-					baseResultType = types.Never
-				} else {
-					baseResultType = fieldType
-				}
-			} else if inherited, ok := obj.EffectiveProperty(propertyName); ok && inherited != nil {
-				baseResultType = inherited
-			} else if indexed := stringIndexValueType(obj); indexed != nil && !obj.IsCallable() {
-				// `r?.p` over `Record<string, V>` reads V, as `r.p` does.
-				baseResultType = indexed
-			} else if obj.IsCallable() || obj.IsConstructable() {
-				// Check for function prototype methods if this is a callable object
-				if methodType := c.env.GetPrimitivePrototypeMethodType("function", propertyName); methodType != nil {
-					baseResultType = methodType
-					if checkerDebug {
-						debugPrintf("// [Checker OptionalChaining] Found function prototype method '%s': %s\n", propertyName, methodType.String())
-					}
-				} else {
-					// Property not found - for optional chaining, this is OK, just return undefined
-					// Don't add an error like regular member access would
-					baseResultType = types.Undefined
-				}
-			} else {
-				// Property not found - for optional chaining, this is OK, just return undefined
-				// Don't add an error like regular member access would
-				baseResultType = types.Undefined
-			}
-		case *types.TypeParameterType:
-			// Handle property access on type parameters
-			if obj.Parameter != nil && obj.Parameter.Constraint != nil {
-				// If the type parameter has a constraint, check property access on the constraint
-				constraintType := obj.Parameter.Constraint
-				baseResultType = c.getPropertyTypeFromType(constraintType, propertyName, true)
-			} else {
-				// For unconstrained type parameters, allow property access but return 'any'
-				// This is because the type parameter could be instantiated with any type that has this property
-				baseResultType = types.Any
-			}
-		case *types.ObjectTypeMarker:
-			// typeof x === "object" narrows to object type marker
-			// Property access on object type returns any (same as TypeScript)
-			baseResultType = types.Any
-		default:
-			// This covers cases where widenedObjectType was not String, Any, ArrayType, ObjectType, etc.
-			// FIXME: optional chaining on a type kind not modelled here
-			// (indexed access, typeof this, ...) is unresolved; treated as any.
-			baseResultType = types.Any
-		}
-	}
-
-	// 5. For optional chaining, the result type is always a union with undefined
-	// unless the object is already null/undefined (in which case it's just undefined)
-	var resultType types.Type
-	if widenedObjectType == types.Null || widenedObjectType == types.Undefined {
-		resultType = types.Undefined
-	} else if baseResultType == types.Never {
-		// If property access failed, optional chaining still returns undefined instead of error
-		resultType = types.Undefined
-	} else if baseResultType == types.Any {
-		// `any | undefined` is `any`
-		resultType = types.Any
-	} else {
-		// Create union type: baseResultType | undefined
-		resultType = &types.UnionType{
-			Types: []types.Type{baseResultType, types.Undefined},
-		}
-	}
-
-	// 6. Set the computed type on the OptionalChainingExpression node itself
-	resultType = c.checkOptionalContinuation(node.Continuation, resultType, node.Object)
-	node.SetComputedType(resultType)
-	if checkerDebug {
-		debugPrintf("// [Checker OptionalChaining] ObjectType: %s, Property: %s, ResultType: %s\n", objectType.String(), propertyName, resultType.String())
-	}
+	// The access is typed as `obj.prop` on the non-nullish object.
+	result, short := c.checkOptionalLink(node.Object.GetComputedType(), func(base *parser.ChainBase) parser.Expression {
+		base.Receiver, base.Operand = node.Object, node.Object
+		return &parser.MemberExpression{Token: node.Token, Object: base, Property: node.Property}
+	})
+	node.SetComputedType(c.checkOptionalContinuation(node.Continuation, result, short, node.Object, &parser.OptionalChainingExpression{Token: node.Token, Object: node.Object, Property: node.Property}))
 }
 
 // checkOptionalIndexExpression handles optional computed property access (e.g., obj?.[expr])
 func (c *Checker) checkOptionalIndexExpression(node *parser.OptionalIndexExpression) {
 	c.visit(node.Object)
-	objectType := node.Object.GetComputedType()
-	if objectType == nil {
-		objectType = types.Any
-	}
 	// The access is typed as `obj[expr]` on the non-nullish object.
-	resultType := c.checkOptionalLink(objectType, func(base *parser.ChainBase) parser.Expression {
+	result, short := c.checkOptionalLink(node.Object.GetComputedType(), func(base *parser.ChainBase) parser.Expression {
+		base.Operand = node.Object
 		return &parser.IndexExpression{Token: node.Token, Left: base, Index: node.Index}
 	})
-	indexType := node.Index.GetComputedType()
-	if indexType == nil {
-		indexType = types.Any
-	}
-
-	resultType = c.checkOptionalContinuation(node.Continuation, resultType, nil)
-	node.SetComputedType(resultType)
-	if checkerDebug {
-		debugPrintf("// [Checker OptionalIndex] ObjectType: %s, IndexType: %s, ResultType: %s\n", objectType.String(), indexType.String(), resultType.String())
-	}
+	node.SetComputedType(c.checkOptionalContinuation(node.Continuation, result, short, nil, &parser.OptionalIndexExpression{Token: node.Token, Object: node.Object, Index: node.Index}))
 }
 
 // checkOptionalCallExpression handles optional function calls (e.g., func?.())
 func (c *Checker) checkOptionalCallExpression(node *parser.OptionalCallExpression) {
 	c.visit(node.Function)
-	functionType := node.Function.GetComputedType()
-	if functionType == nil {
-		functionType = types.Any
-	}
 	var receiver parser.Expression
 	switch fn := node.Function.(type) {
 	case *parser.MemberExpression:
@@ -3125,7 +2978,7 @@ func (c *Checker) checkOptionalCallExpression(node *parser.OptionalCallExpressio
 	// The call is typed as `func(args)` on the non-nullish callee.
 	var call *parser.CallExpression
 	defer func() { delete(c.returnContexts, call) }()
-	resultType := c.checkOptionalLink(functionType, func(base *parser.ChainBase) parser.Expression {
+	result, short := c.checkOptionalLink(node.Function.GetComputedType(), func(base *parser.ChainBase) parser.Expression {
 		base.Receiver = receiver
 		call = &parser.CallExpression{Token: node.Token, Function: base, Arguments: node.Arguments}
 		if expected := c.optionalCallContexts[node]; expected != nil {
@@ -3137,11 +2990,7 @@ func (c *Checker) checkOptionalCallExpression(node *parser.OptionalCallExpressio
 		return call
 	})
 
-	resultType = c.checkOptionalContinuation(node.Continuation, resultType, nil)
-	node.SetComputedType(resultType)
-	if checkerDebug {
-		debugPrintf("// [Checker OptionalCall] FunctionType: %s, ResultType: %s\n", functionType.String(), resultType.String())
-	}
+	node.SetComputedType(c.checkOptionalContinuation(node.Continuation, result, short, nil, nil))
 }
 
 // reportFirstUnassignableArgument reports the first argument that does not
@@ -4537,10 +4386,33 @@ func (c *Checker) classHasExtendsClause(className string) bool {
 	return instance == nil || instance.ClassMeta == nil || instance.ClassMeta.HasExtendsClause
 }
 
+// nullishConstraintsExposed replaces the type parameters among t's members
+// whose constraint admits null or undefined by that constraint, so that both
+// can be removed (tsc's NonNullable<T> reads the members T's constraint has).
+func nullishConstraintsExposed(t types.Type) types.Type {
+	changed := false
+	members := append([]types.Type(nil), unionMembers(t)...)
+	for i, m := range members {
+		if tp, ok := m.(*types.TypeParameterType); ok && tp.Parameter != nil && tp.Parameter.Constraint != nil {
+			if hasNull, hasUndefined, _ := nullishFacts(tp.Parameter.Constraint); hasNull || hasUndefined {
+				members[i], changed = tp.Parameter.Constraint, true
+			}
+		}
+	}
+	if !changed {
+		return t
+	}
+	return types.NewUnionType(members...)
+}
+
 // checkOptionalLink types one `?.` link: build makes the plain access or
-// call on a stand-in for the non-nullish head, and the result gains
-// undefined when the head can be nullish.
-func (c *Checker) checkOptionalLink(head types.Type, build func(*parser.ChainBase) parser.Expression) types.Type {
+// call on a stand-in for the non-nullish head. short reports whether the head
+// can be nullish, which ends the chain and makes the whole of it undefined.
+func (c *Checker) checkOptionalLink(head types.Type, build func(*parser.ChainBase) parser.Expression) (result types.Type, short bool) {
+	if head == nil {
+		head = types.Any
+	}
+	head = nullishConstraintsExposed(head)
 	nonNullish := types.RemoveNullishTypes(head)
 	onlyNullish := nonNullish == nil || nonNullish == types.Never
 	base := &parser.ChainBase{}
@@ -4553,34 +4425,37 @@ func (c *Checker) checkOptionalLink(head types.Type, build func(*parser.ChainBas
 	link := build(base)
 	base.Token = parser.GetTokenFromNode(link)
 	c.visit(link)
-	result := link.GetComputedType()
 	if onlyNullish {
-		return types.Undefined
+		return types.Undefined, true
 	}
-	if result == nil || result == types.Any || head == types.Any {
-		return types.Any
+	if result = link.GetComputedType(); result == nil {
+		result = types.Any
 	}
-	if nonNullish != head {
-		return types.NewUnionType(result, types.Undefined)
-	}
-	return result
+	hasNull, hasUndefined, _ := nullishFacts(head)
+	return result, hasNull || hasUndefined
 }
 
 // checkOptionalContinuation types the rest of an optional chain (`.c`, `[i]`,
-// `(args)` after `a?.b`) against the non-nullish type of its head and returns
-// the type of the whole chain. The continuation's root receiver is nil in the
+// `(args)` after `a?.b`) against its head's type and returns the type of the
+// whole chain, which gains undefined when the head may be skipped (short). The continuation's root receiver is nil in the
 // tree; a ChainBase carrying the head type stands in for it while it is typed.
-func (c *Checker) checkOptionalContinuation(cont parser.Expression, head types.Type, receiver parser.Expression) types.Type {
-	if cont == nil {
-		return head
+// receiver is the head's own object (a call's `this`), operand the head itself.
+func (c *Checker) checkOptionalContinuation(cont parser.Expression, head types.Type, short bool, receiver, operand parser.Expression) types.Type {
+	whole := func(t types.Type) types.Type {
+		if t == nil || t == types.Any {
+			return types.Any
+		}
+		if short {
+			return types.NewUnionType(t, types.Undefined)
+		}
+		return t
 	}
-	nonNullish := types.RemoveNullishTypes(head)
-	if nonNullish == nil || nonNullish == types.Never {
-		return types.Undefined
+	if cont == nil || head == types.Undefined && short {
+		return whole(head)
 	}
 
-	base := &parser.ChainBase{Token: parser.GetTokenFromNode(cont), Receiver: receiver}
-	base.SetComputedType(nonNullish)
+	base := &parser.ChainBase{Token: parser.GetTokenFromNode(cont), Receiver: receiver, Operand: operand}
+	base.SetComputedType(head)
 
 	var restore func()
 	// Find the innermost link, whose receiver slot is nil.
@@ -4612,7 +4487,7 @@ func (c *Checker) checkOptionalContinuation(cont parser.Expression, head types.T
 				continue
 			}
 		default:
-			return head
+			return whole(head)
 		}
 		break
 	}
@@ -4620,14 +4495,10 @@ func (c *Checker) checkOptionalContinuation(cont parser.Expression, head types.T
 	if c.chainLinkReceivers == nil {
 		c.chainLinkReceivers = map[parser.Expression]types.Type{}
 	}
-	c.chainLinkReceivers[cur] = nonNullish
+	c.chainLinkReceivers[cur] = types.RemoveNullishTypes(head)
 
 	c.visit(cont)
-	result := cont.GetComputedType()
-	if result == nil || result == types.Any {
-		return types.Any
-	}
-	return types.NewUnionType(result, types.Undefined)
+	return whole(cont.GetComputedType())
 }
 
 // builtinGenericCtorResult types `new Map<K, V>()` and its siblings. Built-in

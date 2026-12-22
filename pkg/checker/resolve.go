@@ -72,6 +72,18 @@ func (c *Checker) resolveTypeAnnotation(node parser.Expression) types.Type {
 	return c.settleType(t)
 }
 
+// aliasPlaceholder is a reference to a type alias of env that is not resolved
+// yet, and is looked up there once it is.
+func aliasPlaceholder(env *Environment, name string) *types.TypeAliasForwardReference {
+	return &types.TypeAliasForwardReference{
+		AliasName: name,
+		Resolve: func() types.Type {
+			t, _ := env.ResolveType(name)
+			return t
+		},
+	}
+}
+
 // settleType re-evaluates the parts of t that were deferred because their
 // inputs did not exist yet: aliases resolve in Pass 1, before classes are
 // filled in, so `ZodNumber["_output"]` met the empty class placeholder and
@@ -455,14 +467,7 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 			debugPrintf("// [Checker resolveTypeAnno Ident] Detected recursive reference to '%s', creating placeholder\n", node.Value)
 			// Create a placeholder type for forward reference
 			// This will be resolved later when the full type is available
-			env, name := c.env, node.Value
-			return &types.TypeAliasForwardReference{
-				AliasName: name,
-				Resolve: func() types.Type {
-					t, _ := env.ResolveType(name)
-					return t
-				},
-			}
+			return aliasPlaceholder(c.env, node.Value)
 		}
 
 		// --- PRIORITIZE TYPE ALIASES: Check type alias first before checking value bindings ---
@@ -1153,20 +1158,22 @@ func (c *Checker) resolveFunctionTypeSignature(node *parser.FunctionTypeExpressi
 	}
 
 	// Non-generic function type - use existing logic
+	scope := c.newSignatureScope(c.env, node.ParameterNames, node.Parameters, []parser.Expression{node.RestParameter, node.ReturnType})
 	paramTypes := []types.Type{}
-	for _, paramNode := range node.Parameters {
-		paramType := c.resolveTypeAnnotation(paramNode)
+	for i, paramNode := range node.Parameters {
+		paramType := scope.resolve(paramNode)
 		if paramType == nil {
 			// Error should have been added by resolveTypeAnnotation
 			return nil // Indicate error by returning nil
 		}
 		paramTypes = append(paramTypes, paramType)
+		scope.defineAt(node.ParameterNames, node.OptionalParams, i, paramType)
 	}
 
 	// Handle rest parameter if present
 	var restParameterType types.Type
 	if node.RestParameter != nil {
-		resolvedRestType := c.resolveTypeAnnotation(node.RestParameter)
+		resolvedRestType := scope.resolve(node.RestParameter)
 		if resolvedRestType != nil {
 			// Validate that rest parameter type is an array or tuple type
 			if !isValidRestParameterType(resolvedRestType) {
@@ -1178,11 +1185,12 @@ func (c *Checker) resolveFunctionTypeSignature(node *parser.FunctionTypeExpressi
 			resolvedRestType = &types.ArrayType{ElementType: types.Any}
 		}
 		restParameterType = resolvedRestType
+		scope.defineAt(node.ParameterNames, nil, len(node.Parameters), restParameterType)
 	}
 
 	var returnType types.Type = types.Any
 	if node.ReturnType != nil {
-		resolvedReturnType := c.resolveTypeAnnotation(node.ReturnType)
+		resolvedReturnType := scope.resolve(node.ReturnType)
 		if resolvedReturnType == nil {
 			// Error should have been added by resolveTypeAnnotation
 			return nil // Indicate error by returning nil
@@ -1240,20 +1248,22 @@ func (c *Checker) resolveGenericFunctionType(node *parser.FunctionTypeExpression
 	}
 
 	// Resolve parameter types and return type in the new environment
+	scope := c.newSignatureScope(typeParamEnv, node.ParameterNames, node.Parameters, []parser.Expression{node.RestParameter, node.ReturnType})
 	paramTypes := []types.Type{}
-	for _, paramNode := range node.Parameters {
-		paramType := c.resolveTypeAnnotation(paramNode)
+	for i, paramNode := range node.Parameters {
+		paramType := scope.resolve(paramNode)
 		if paramType == nil {
 			c.env = originalEnv // Restore environment
 			return nil
 		}
 		paramTypes = append(paramTypes, paramType)
+		scope.defineAt(node.ParameterNames, node.OptionalParams, i, paramType)
 	}
 
 	// Handle rest parameter if present
 	var restParameterType types.Type
 	if node.RestParameter != nil {
-		resolvedRestType := c.resolveTypeAnnotation(node.RestParameter)
+		resolvedRestType := scope.resolve(node.RestParameter)
 		if resolvedRestType != nil {
 			if !isValidRestParameterType(resolvedRestType) {
 				c.addErrorWithCode(node.RestParameter, errors.TS2370, "A rest parameter must be of an array type.")
@@ -1263,11 +1273,12 @@ func (c *Checker) resolveGenericFunctionType(node *parser.FunctionTypeExpression
 			resolvedRestType = &types.ArrayType{ElementType: types.Any}
 		}
 		restParameterType = resolvedRestType
+		scope.defineAt(node.ParameterNames, nil, len(node.Parameters), restParameterType)
 	}
 
 	var returnType types.Type = types.Any
 	if node.ReturnType != nil {
-		resolvedReturnType := c.resolveTypeAnnotation(node.ReturnType)
+		resolvedReturnType := scope.resolve(node.ReturnType)
 		if resolvedReturnType == nil {
 			c.env = originalEnv // Restore environment
 			return nil
@@ -1607,19 +1618,21 @@ func (c *Checker) resolveConstructorTypeSignature(node *parser.ConstructorTypeEx
 		defer func() { c.env = originalEnv }()
 	}
 
+	scope := c.newSignatureScope(c.env, node.ParameterNames, node.Parameters, []parser.Expression{node.RestParameter, node.ReturnType})
 	paramTypes := []types.Type{}
-	for _, paramNode := range node.Parameters {
-		paramType := c.resolveTypeAnnotation(paramNode)
+	for i, paramNode := range node.Parameters {
+		paramType := scope.resolve(paramNode)
 		if paramType == nil {
 			// Error should have been added by resolveTypeAnnotation
 			return nil // Indicate error by returning nil
 		}
 		paramTypes = append(paramTypes, paramType)
+		scope.defineAt(node.ParameterNames, node.OptionalParams, i, paramType)
 	}
 
 	var restParameterType types.Type
 	if node.RestParameter != nil {
-		resolvedRestType := c.resolveTypeAnnotation(node.RestParameter)
+		resolvedRestType := scope.resolve(node.RestParameter)
 		if resolvedRestType != nil {
 			if !isValidRestParameterType(resolvedRestType) {
 				c.addErrorWithCode(node.RestParameter, errors.TS2370, "A rest parameter must be of an array type.")
@@ -1629,11 +1642,12 @@ func (c *Checker) resolveConstructorTypeSignature(node *parser.ConstructorTypeEx
 			resolvedRestType = &types.ArrayType{ElementType: types.Any}
 		}
 		restParameterType = resolvedRestType
+		scope.defineAt(node.ParameterNames, nil, len(node.Parameters), restParameterType)
 	}
 
 	var constructedType types.Type = types.Any
 	if node.ReturnType != nil {
-		resolvedReturnType := c.resolveTypeAnnotation(node.ReturnType)
+		resolvedReturnType := scope.resolve(node.ReturnType)
 		if resolvedReturnType == nil {
 			// Error should have been added by resolveTypeAnnotation
 			return nil // Indicate error by returning nil
@@ -1696,6 +1710,8 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 		env = typeParamEnv
 	}
 
+	scope := c.functionSignatureScope(env, node.Parameters, node.RestParameter, node.ReturnTypeAnnotation)
+
 	// Create a temporary environment that will progressively accumulate parameters
 	// This allows later parameters to reference earlier ones in their default values
 	tempEnv := NewEnclosedEnvironment(env) // Create child environment
@@ -1703,11 +1719,7 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 	for _, paramNode := range node.Parameters {
 		var resolvedParamType types.Type
 		if paramNode.TypeAnnotation != nil {
-			// Temporarily use the provided environment for resolving the annotation
-			originalEnv := c.env
-			c.env = env
-			resolvedParamType = c.resolveTypeAnnotation(paramNode.TypeAnnotation)
-			c.env = originalEnv // Restore original environment
+			resolvedParamType = scope.resolve(paramNode.TypeAnnotation)
 		}
 
 		// NEW: If no type annotation but has default value, infer type from default value
@@ -1737,6 +1749,7 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 			resolvedParamType = types.Any // Default to Any if no annotation or resolution failed
 		}
 		paramTypes = append(paramTypes, resolvedParamType)
+		scope.defineParam(paramNode, resolvedParamType)
 
 		// Add this parameter to the temporary environment BEFORE checking its default value
 		// This way, the next parameter's default value can reference this parameter
@@ -1777,10 +1790,7 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 	if node.RestParameter != nil {
 		var resolvedRestType types.Type
 		if node.RestParameter.TypeAnnotation != nil {
-			originalEnv := c.env
-			c.env = env
-			resolvedRestType = c.resolveTypeAnnotation(node.RestParameter.TypeAnnotation)
-			c.env = originalEnv
+			resolvedRestType = scope.resolve(node.RestParameter.TypeAnnotation)
 
 			// Rest parameter type should be an array or tuple type
 			if resolvedRestType != nil {
@@ -1798,6 +1808,7 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 
 		restParameterType = resolvedRestType
 		node.RestParameter.ComputedType = restParameterType
+		scope.defineRest(node.RestParameter, restParameterType)
 	}
 
 	var resolvedReturnType types.Type         // Keep as interface type
@@ -1809,14 +1820,11 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 	}
 
 	if node.ReturnTypeAnnotation != nil {
-		originalEnv := c.env
-		c.env = env
 		debugPrintf("// [Checker resolveFuncLitType] Resolving return annotation (%T) for func '%s'\n", node.ReturnTypeAnnotation, funcNameForLog)
 		// Assign to the temporary variable first
-		resolvedTypeFromAnnotation = c.resolveTypeAnnotation(node.ReturnTypeAnnotation)
+		resolvedTypeFromAnnotation = scope.resolve(node.ReturnTypeAnnotation)
 		debugPrintf("// [Checker resolveFuncLitType] resolveTypeAnnotation returned: Ptr=%p, Type=%T, Value=%#v for func '%s'\n", resolvedTypeFromAnnotation, resolvedTypeFromAnnotation, resolvedTypeFromAnnotation, funcNameForLog)
 		// DO NOT assign to resolvedReturnType here yet
-		c.env = originalEnv
 	} else {
 		debugPrintf("// [Checker resolveFuncLitType] No return type annotation for func '%s'\n", funcNameForLog)
 		resolvedTypeFromAnnotation = nil // Ensure temp var is nil if no annotation

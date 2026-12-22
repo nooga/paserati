@@ -1978,6 +1978,9 @@ type ChainBase struct {
 	// Receiver is the object the chain head's property was read from, which a
 	// method call in the continuation passes as `this`.
 	Receiver Expression
+	// Operand is the expression this node stands for, by which narrowings
+	// find it and errors name it.
+	Operand Expression
 }
 
 func (cb *ChainBase) expressionNode()      {}
