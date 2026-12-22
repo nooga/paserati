@@ -2769,6 +2769,11 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 				}
 				// User defined 'arguments' or no enclosing regular function - fall through to normal lookup
 			}
+			// Direct eval code outside any function of its own has its caller's.
+			if c.usesCallerArguments() {
+				c.emitGetArguments(hint, node.Token.Line)
+				return hint, nil
+			}
 			// If at module scope, treat as regular identifier
 		}
 
@@ -3798,7 +3803,7 @@ func (c *Compiler) generateScopeDescriptor() *vm.ScopeDescriptor {
 			LocalNames:              []string{},
 			UpvalueNames:            c.upvalueNames(),
 			EvalEnvNames:            c.evalEnvNamesInScope(),
-			HasArgumentsBinding:     !c.isArrowFunction, // Non-arrow functions have implicit 'arguments'
+			HasArgumentsBinding:     c.mayHaveArguments(),
 			InDefaultParameterScope: c.hasEvalInDefaultParam,
 			ParamScopeHasArguments:  c.paramScopeHasArguments(),
 			HasLexicalArguments:     c.hasLexicalArguments,
@@ -3833,7 +3838,7 @@ func (c *Compiler) generateScopeDescriptor() *vm.ScopeDescriptor {
 		LocalNames:              localNames,
 		UpvalueNames:            c.upvalueNames(),
 		EvalEnvNames:            c.evalEnvNamesInScope(),
-		HasArgumentsBinding:     !c.isArrowFunction, // Non-arrow functions have implicit 'arguments'
+		HasArgumentsBinding:     c.mayHaveArguments(),
 		InDefaultParameterScope: c.hasEvalInDefaultParam,
 		ParamScopeHasArguments:  c.paramScopeHasArguments(),
 		HasLexicalArguments:     c.hasLexicalArguments,

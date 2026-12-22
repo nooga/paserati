@@ -534,6 +534,7 @@ type VM struct {
 	evalCallerThis       Value
 	hasEvalCallerThis    bool  // True when evalCallerThis is valid (allows passing Undefined as 'this')
 	evalCallerHomeObject Value // Caller's [[HomeObject]] for super property access in eval
+	evalCallerArguments  Value // Caller's arguments object for the direct eval about to run (Undefined otherwise)
 	evalCallerNewTarget  Value // Caller's new.target for direct eval code (Undefined otherwise)
 
 	// Globals, open upvalues, etc. would go here later
@@ -1802,7 +1803,8 @@ func (vm *VM) Interpret(chunk *Chunk) (Value, []errors.PaseratiError) {
 	frame.isSentinelFrame = false
 	frame.argCount = 0
 	frame.args = nil
-	frame.argumentsObject = Undefined
+	frame.argumentsObject = vm.evalCallerArguments
+	vm.evalCallerArguments = Undefined
 	frame.isNativeFrame = false
 	frame.nativeReturnCh = nil
 	frame.nativeYieldCh = nil
@@ -16024,99 +16026,11 @@ startExecution:
 			destReg := code[ip]
 			ip++
 
-			// Get function arguments from current call frame
-			// For function calls, arguments are stored in the beginning of the register space
-			// We need to determine how many arguments were passed to the current function
-
 			if frame.closure == nil || frame.closure.Fn == nil {
 				status := vm.runtimeError("Cannot access arguments outside of function")
 				return status, Undefined
 			}
-
-			// For arrow functions, use the captured arguments from the enclosing non-arrow function
-			if frame.closure.Fn.IsArrowFunction {
-				if frame.closure.CapturedArguments.Type() != TypeUndefined {
-					frame.registers[destReg] = frame.closure.CapturedArguments
-				} else {
-					argsIsStrict := frame.closure != nil && usesUnmappedArguments(frame.closure.Fn)
-					frame.registers[destReg] = vm.newArguments([]Value{}, Undefined, argsIsStrict)
-				}
-				continue
-			}
-
-			// Use the actual argument count that was passed to this function
-			// (stored in frame.argCount during function call setup)
-			argCount := frame.argCount
-
-			if debugVM {
-				fmt.Printf("[OpGetArguments] argCount=%d\n", argCount)
-				for i := 0; i < argCount && i < 5; i++ {
-					if i < len(frame.args) {
-						fmt.Printf("  frame.args[%d] = %v (%s)\n", i, frame.args[i], frame.args[i].Type())
-					}
-				}
-			}
-
-			// Check if we already created an arguments object for this frame
-			// If so, reuse it (to preserve mutations like arguments[1] = 7)
-			if frame.argumentsObject.Type() != TypeUndefined {
-				// Reuse cached arguments object
-				frame.registers[destReg] = frame.argumentsObject
-			} else {
-				// First access to arguments - create and cache it
-				// The args were copied when the frame was created in prepareCall
-				args := frame.args
-				// Avoid allocating an empty slice here; nil is fine.
-				// (Frames should normally have args set by call setup.)
-				if args == nil {
-					args = nil
-				}
-
-				// Create arguments object with callee reference
-				// Use frame.calleeValue which stores the original callee passed to the function
-				calleeValue := frame.calleeValue
-				if calleeValue.Type() == TypeUndefined && frame.closure != nil {
-					// Fallback: use the closure if calleeValue wasn't set
-					calleeValue = Value{typ: TypeClosure, obj: unsafe.Pointer(frame.closure)}
-				}
-				argsIsStrict := frame.closure != nil && usesUnmappedArguments(frame.closure.Fn)
-				argsObj := vm.newArguments(args, calleeValue, argsIsStrict)
-
-				// Set up mapped arguments for sloppy mode functions with simple parameter lists.
-				// Per ES spec 10.4.4.7: In non-strict mode, arguments[i] and the corresponding
-				// parameter variable are aliased (bidirectional binding).
-				fn := frame.closure.Fn
-				if !argsIsStrict && fn != nil && fn.Chunk != nil && fn.Chunk.HasSimpleParameterList && fn.Arity > 0 {
-					argObjPtr := argsObj.AsArguments()
-					numMapped := fn.Arity
-					if numMapped > argCount {
-						numMapped = argCount
-					}
-					if numMapped > 0 && numMapped <= len(frame.registers) {
-						// Map each parameter through an upvalue on its register:
-						// live while this frame runs, closed (and still shared
-						// with any closure over the same parameter) once it
-						// returns - see ArgumentsObject.mappedGet.
-						argObjPtr.mapped = make([]*Upvalue, numMapped)
-						for i := 0; i < numMapped; i++ {
-							argObjPtr.mapped[i] = vm.captureUpvalue(&frame.registers[i])
-						}
-						argObjPtr.numMapped = numMapped
-					}
-				}
-
-				// Set Symbol.iterator as own property (same value as Array.prototype[Symbol.iterator])
-				// Per ES6 9.4.4.7 S22, arguments objects implement the Array iterator protocol
-				if vm.SymbolIterator.Type() == TypeSymbol && vm.ArrayPrototype.Type() == TypeObject {
-					arrProto := vm.ArrayPrototype.AsPlainObject()
-					if iterMethod, ok := arrProto.GetOwnByKey(NewSymbolKey(vm.SymbolIterator)); ok {
-						argsObj.AsArguments().SetSymbolPropNonEnumerable(vm.SymbolIterator.AsSymbolObject(), iterMethod)
-					}
-				}
-
-				frame.argumentsObject = argsObj // Cache it for future accesses
-				frame.registers[destReg] = argsObj
-			}
+			frame.registers[destReg] = vm.frameArguments(frame)
 
 		// --- Generator Support ---
 		case OpCreateGenerator:
@@ -17950,6 +17864,10 @@ startExecution:
 				if !function.Chunk.ScopeDesc.InClassFieldInitializer {
 					vm.evalCallerNewTarget = frame.newTarget()
 				}
+				vm.evalCallerArguments = Undefined
+				if function.Chunk.ScopeDesc.HasArgumentsBinding {
+					vm.evalCallerArguments = vm.frameArguments(frame)
+				}
 				// The lexical names between this call and the var environment
 				// depend on the call site, not just the function.
 				scopeDesc := function.Chunk.ScopeDesc
@@ -17962,6 +17880,7 @@ startExecution:
 				result, evalErrs = vm.evalDriver.DirectEvalCode(codeStr, callerIsStrict, scopeDesc, registers, callerThis, frame.homeObject)
 				vm.pendingEvalUpvalues = nil
 				vm.evalCallerNewTarget = Undefined
+				vm.evalCallerArguments = Undefined
 			} else {
 				// Use regular EvalCode (no local scope access)
 				result, evalErrs = vm.evalDriver.EvalCode(codeStr, callerIsStrict)
