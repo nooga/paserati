@@ -15,6 +15,7 @@ func (c *Compiler) declareModuleVar(slot uint16) bool {
 		return false
 	}
 	env.Vars = append(env.Vars, slot)
+	c.declareLexicalGlobal(slot)
 	return !env.Shared
 }
 
@@ -25,6 +26,7 @@ func (c *Compiler) declareModuleFunction(slot, constant uint16) bool {
 		return false
 	}
 	env.Functions = append(env.Functions, vm.ModuleFunctionBinding{Slot: slot, Constant: constant})
+	c.declareLexicalGlobal(slot)
 	return !env.Shared
 }
 
@@ -43,8 +45,20 @@ func (c *Compiler) declareUninitializedGlobal(slot uint16) {
 			return
 		}
 	}
+	c.declareLexicalGlobal(slot)
 	reg := c.regAlloc.Alloc()
 	c.emitLoadUninitialized(reg, 0)
 	c.emitSetGlobalInit(slot, reg, 0)
 	c.regAlloc.Free(reg)
+}
+
+// declareLexicalGlobal emits what makes a binding that goes by its plain name
+// one that is not a property of the global object. The names of other modules'
+// bindings cannot be mistaken for one.
+func (c *Compiler) declareLexicalGlobal(slot uint16) {
+	if env := c.chunk.ModuleEnv; env != nil && !env.Shared {
+		return
+	}
+	c.emitOpCode(vm.OpDeclareLexical, 0)
+	c.emitUint16(slot)
 }

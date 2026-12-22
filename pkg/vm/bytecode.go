@@ -259,6 +259,10 @@ const (
 	// OpGetWithPropertyOrUndefined is OpGetWithProperty for the operand of
 	// typeof: undefined if the name is unresolvable.
 	OpGetWithPropertyOrUndefined OpCode = 222
+
+	// OpDeclareLexical makes a global slot a new binding of the declarative
+	// record: not a property of the global object. Its value is undefined.
+	OpDeclareLexical OpCode = 223 // GlobalIdx(16bit)
 	// --- END NEW ---
 
 	// --- NEW: Array Slice Support for Rest Elements ---
@@ -701,6 +705,8 @@ func (op OpCode) String() string {
 		return "OpTruncateWith"
 	case OpDeclareGlobal:
 		return "OpDeclareGlobal"
+	case OpDeclareLexical:
+		return "OpDeclareLexical"
 	case OpPushPrivateEnv:
 		return "OpPushPrivateEnv"
 	case OpPopPrivateEnv:
@@ -1599,6 +1605,13 @@ func (c *Chunk) disassembleInstruction(builder *strings.Builder, offset int) int
 		return offset + 3
 	case OpPopPrivateEnv:
 		return c.simpleInstruction(builder, "OpPopPrivateEnv", offset)
+	case OpDeclareLexical:
+		if offset+2 >= len(c.Code) {
+			builder.WriteString("OpDeclareLexical (missing operand)\n")
+			return offset + 1
+		}
+		builder.WriteString(fmt.Sprintf("%-16s G%d\n", "OpDeclareLexical", uint16(c.Code[offset+1])<<8|uint16(c.Code[offset+2])))
+		return offset + 3
 	case OpDeclareGlobal:
 		if offset+6 >= len(c.Code) {
 			builder.WriteString("OpDeclareGlobal (missing operands)\n")

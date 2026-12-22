@@ -25,7 +25,7 @@ const (
 // writable, enumerable, and configurable only if deletable.
 func (vm *VM) mirrorGlobalVar(idx int, name string, deletable bool) {
 	g := vm.GlobalObject
-	if g == nil || name == "" || strings.Contains(name, "\x00") {
+	if g == nil || name == "" || strings.Contains(name, "\x00") || vm.heap.follows != nil || vm.heap.isLexical(idx) {
 		return
 	}
 	val, ok := vm.heap.Get(idx)
@@ -73,7 +73,7 @@ func (vm *VM) unmirrorGlobalVar(idx int) {
 // (chunk.VarGlobalIndices, already marked non-configurable) onto the global
 // object. Module top-level bindings are not global object properties.
 func (vm *VM) reflectScriptVars(chunk *Chunk) {
-	if chunk.IsModule || len(chunk.VarGlobalIndices) == 0 || vm.GlobalObject == nil {
+	if chunk.IsModule || len(chunk.VarGlobalIndices) == 0 || vm.GlobalObject == nil || vm.heap.follows != nil {
 		return
 	}
 	// Running the same script again (a REPL line, a benchmark loop, a host
@@ -105,6 +105,9 @@ func (vm *VM) allMirrored(idxs []uint16) bool {
 	g, h := vm.GlobalObject, vm.heap
 	for _, i := range idxs {
 		idx := int(i)
+		if h.isLexical(idx) {
+			continue
+		}
 		if idx >= len(h.watch) || idx >= len(h.values) {
 			return false
 		}
@@ -166,6 +169,13 @@ func (vm *VM) declareGlobal(idx int, name string, flags byte, value Value) {
 	h := vm.heap
 	g := vm.GlobalObject
 	deletable := flags&DeclareGlobalDeletable != 0
+	if h.isLexical(idx) {
+		return // a SyntaxError the host's checks did not raise
+	}
+	if h.follows != nil {
+		vm.declareFollowed(name, flags, value)
+		return
+	}
 	if flags&DeclareGlobalFunction == 0 {
 		// An existing binding keeps its value and attributes.
 		if h.IsInitialized(idx) {
@@ -244,9 +254,8 @@ func (vm *VM) UnmirrorGlobalVar(idx int) { vm.unmirrorGlobalVar(idx) }
 // global object back in step after the property was written or redefined
 // through the object (Object.defineProperty, Reflect.set, ...). It is a no-op
 // for every other object. existed says whether the object already had the
-// property: when it had not and the slot is in use, the slot belongs to a
-// top-level let, const or class, which lives in the global environment's
-// declarative record and is not affected by a same-named property.
+// property: when it had not and the slot is in use, the slot is not that of a
+// property, and is left alone.
 //
 // A data property is held by the slot as well, so identifier reads stay a slot
 // read. An accessor empties its slot: identifier reads and writes then find no
@@ -260,7 +269,7 @@ func SyncGlobalProperty(po *PlainObject, name string, existed bool) {
 		return
 	}
 	h := r.Heap
-	idx, ok := h.nameToIndex[name]
+	idx, ok := h.PropertySlot(name)
 	if !ok || (!existed && h.IsInitialized(idx)) {
 		return
 	}
@@ -362,7 +371,8 @@ func (vm *VM) storeUnboundGlobal(frame *CallFrame, ip, idx int, value Value, chu
 	// ReferenceError. HasBinding of the global object is [[HasProperty]], so
 	// an inherited property (bare hasOwnProperty, #246) counts.
 	if chunk.IsStrict && readFromObject && g != nil {
-		if name := vm.heap.GetNameByIndex(idx); name != "" && !g.Has(name) {
+		_, fallback := vm.heap.fallbackGlobal(idx)
+		if name := vm.heap.GetNameByIndex(idx); name != "" && !fallback && !g.Has(name) {
 			vm.ThrowReferenceError("Cannot assign to deleted binding '" + name + "' in strict mode")
 			if vm.unwinding {
 				return storeExit
@@ -393,6 +403,22 @@ func (vm *VM) storeUnboundGlobal(frame *CallFrame, ip, idx int, value Value, chu
 	}
 	if handled {
 		return storeContinue
+	}
+	if follows := vm.heap.follows != nil; g != nil && (follows || !chunk.IsModule) {
+		name := vm.heap.GetNameByIndex(idx)
+		if name != "" && !strings.Contains(name, "\x00") {
+			if !g.IsExtensible() {
+				if !chunk.IsStrict {
+					return storeContinue
+				}
+				vm.ThrowTypeError("Cannot add property " + name + ", object is not extensible")
+				return vm.afterThrow()
+			}
+			if follows {
+				g.SetOwn(name, value)
+				return storeContinue
+			}
+		}
 	}
 	_ = vm.heap.Set(idx, value)
 	// A sloppy assignment to an unresolvable name creates a configurable
@@ -446,8 +472,8 @@ func (vm *VM) globalNamed(frame *CallFrame, ip int, name string, undefinedIfMiss
 		}
 		return Undefined, vm.afterThrow()
 	}
-	if undefinedIfMissing {
-		return Undefined, storeContinue
+	if v, ok := vm.heap.fallbackNamed(name); ok || undefinedIfMissing {
+		return v, storeContinue
 	}
 	vm.ThrowReferenceError(fmt.Sprintf("%s is not defined", name))
 	return Undefined, vm.afterThrow()

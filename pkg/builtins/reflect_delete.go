@@ -52,15 +52,13 @@ func reflectDeleteProperty(vmInstance *vm.VM, target vm.Value, key vm.Value) (bo
 		// globalThis.x`.
 		heap := vmInstance.GetHeap()
 		if po == vmInstance.GlobalObject && heap != nil {
-			if idx, exists := heap.GetNameToIndex()[name]; exists && !heap.IsConfigurable(idx) {
+			if idx, exists := heap.PropertySlot(name); exists && !heap.IsConfigurable(idx) {
 				return false, nil
 			}
 		}
 		success := deleteFromTable(po, name)
 		if success && po == vmInstance.GlobalObject && heap != nil {
-			if idx, exists := heap.GetNameToIndex()[name]; exists && heap.Delete(idx) {
-				vmInstance.UnmirrorGlobalVar(idx)
-			}
+			vmInstance.GlobalPropertyDeleted(name)
 		}
 		return success, nil
 

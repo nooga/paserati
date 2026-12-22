@@ -28,7 +28,7 @@ func (vm *VM) opGetProp(frame *CallFrame, ip int, objVal *Value, propName string
 				fmt.Printf("[DEBUG opGetProp globalThis] nameToIndex has %d entries\n", len(vm.heap.nameToIndex))
 			}
 			// Check if this property exists as a global in the heap
-			if globalIdx, exists := vm.heap.nameToIndex[propName]; exists {
+			if globalIdx, exists := vm.heap.PropertySlot(propName); exists {
 				if debugVM {
 					fmt.Printf("[DEBUG opGetProp globalThis] Found '%s' at heap index %d\n", propName, globalIdx)
 				}
@@ -36,8 +36,9 @@ func (vm *VM) opGetProp(frame *CallFrame, ip int, objVal *Value, propName string
 					*dest = value
 					return true, InterpretOK, *dest
 				}
-			} else if debugVM {
-				fmt.Printf("[DEBUG opGetProp globalThis] Property '%s' NOT found in heap\n", propName)
+			} else if v, ok := vm.heap.fallbackNamed(propName); ok && !po.Has(propName) {
+				*dest = v
+				return true, InterpretOK, *dest
 			}
 			// Otherwise ordinary [[Get]]: the global object's own properties,
 			// then its [[Prototype]] chain (Object.prototype unless changed),

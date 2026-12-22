@@ -31,6 +31,12 @@ type Heap struct {
 	// watch lists, per slot, the module namespace properties that mirror it
 	// (see module_namespace.go). nil until a namespace is built.
 	watch [][]namespaceBinding
+	// lexical marks the slots of lexical bindings, follows is the global object
+	// of a realm that keeps its other globals there only, and fallback holds,
+	// by slot, those that object does not have (see global_environment.go).
+	lexical  []bool
+	follows  *PlainObject
+	fallback []Value
 }
 
 // fillEmpty sets every slot in s to the empty-slot marker. Called when a values
@@ -386,4 +392,5 @@ func (h *Heap) ClearUserGlobals() {
 	// Reset size to just the builtins
 	h.size = h.builtinCount
 	h.watch = nil
+	h.lexical = nil
 }
