@@ -268,3 +268,37 @@ export {};
 		"a.ts:19 TS2448",
 		"a.ts:19 TS2454")
 }
+
+// A function type with type parameters is a type of its own, not a generic
+// awaiting arguments. A function it types contextually takes its parameters
+// and return type in terms of those type parameters; an optional parameter
+// includes undefined.
+func TestGenericContextualSignature(t *testing.T) {
+	wantCheck(t, map[string]string{"a.ts": `type Id = <T>(x: T) => T;
+let id: Id = (x) => x;
+let n: number = id(1);
+type MaybeId = <T>(t: T) => T | void;
+const m1: MaybeId = (t) => {};
+const m2: MaybeId = (t) => t;
+const m3: Id = (t) => 1;
+type Bounded = <T extends { a: number }>(t: T) => T;
+const b1: Bounded = function (t) { return t; };
+function make(): Bounded { return function (t) { return t; }; }
+type Opt = <D extends Date>(d: D, o?: { a?: number }) => string;
+type Opt2 = (d: Date, o?: string) => string;
+const o1: Opt = (d, o) => "x";
+const o2: Opt = (d, o) => { const z: object = o; return "x"; };
+const o3: Opt2 = (d, o) => { const z: string = o; return "x"; };
+const o4: Opt2 = (d, o = "y") => { const z: string = o; return "x"; };
+declare function takes<T extends <U>(x: U) => void>(x: T): T;
+takes(1);
+takes((x) => {});
+declare const xs: number[];
+xs.filter((p, i, all) => all.indexOf(p) === i).map((p, i) => i + p);
+export {};
+`}, "a.ts",
+		"a.ts:7 TS2322",
+		"a.ts:14 TS2322",
+		"a.ts:15 TS2322",
+		"a.ts:18 TS2345")
+}

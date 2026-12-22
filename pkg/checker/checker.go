@@ -5616,7 +5616,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		// An object literal method (`m(x) {}`): its unannotated parameters
 		// take the contextual signature's parameter types.
 		if fn := node.Value; node.Kind == "method" && fn != nil && len(fn.TypeParameters) == 0 {
-			if ctxTypes := contextualParameterTypes(context.ExpectedType, fn.Parameters, fn.RestParameter); len(ctxTypes) > 0 {
+			if ctxTypes := c.contextualParameterTypes(context.ExpectedType, fn.Parameters, fn.RestParameter); len(ctxTypes) > 0 {
 				if c.functionLiteralContext == nil {
 					c.functionLiteralContext = make(map[*parser.FunctionLiteral][]types.Type)
 				}
@@ -5627,7 +5627,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 	case *parser.FunctionLiteral:
 		// A function expression's unannotated parameters take the contextual
 		// signature's parameter types.
-		if ctxTypes := contextualParameterTypes(context.ExpectedType, node.Parameters, node.RestParameter); len(ctxTypes) > 0 && len(node.TypeParameters) == 0 {
+		if ctxTypes := c.contextualParameterTypes(context.ExpectedType, node.Parameters, node.RestParameter); len(ctxTypes) > 0 && len(node.TypeParameters) == 0 {
 			if c.functionLiteralContext == nil {
 				c.functionLiteralContext = make(map[*parser.FunctionLiteral][]types.Type)
 			}
@@ -5707,19 +5707,24 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 }
 
 // contextualReturnTypeOf is the return type of a contextual function type
-// with a single non-generic call signature, or nil.
+// with a single call signature, or nil. A generic signature's is in terms of
+// its own type parameters, which the function's parameters take on too.
 func contextualReturnTypeOf(expected types.Type) types.Type {
 	ot, ok := expected.(*types.ObjectType)
 	if !ok || len(ot.CallSigs()) != 1 {
 		return nil
 	}
 	sig := ot.CallSigs()[0]
-	if len(sig.TypeParameters) > 0 || sig.ReturnType == nil || sig.ReturnType == types.Any {
+	if sig.ReturnType == nil || sig.ReturnType == types.Any {
 		return nil
 	}
-	switch sig.ReturnType.(type) {
-	case *types.TypePredicateType, *types.TypeParameterType:
+	switch rt := sig.ReturnType.(type) {
+	case *types.TypePredicateType:
 		return nil
+	case *types.TypeParameterType:
+		if !slices.Contains(sig.TypeParameters, rt.Parameter) {
+			return nil
+		}
 	}
 	return sig.ReturnType
 }
@@ -5860,7 +5865,7 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 
 		// The parameters take the contextual signature's types (fewer
 		// parameters than it has are fine, as in tsc).
-		ctxParamTypes := contextualParameterTypes(objType, node.Parameters, node.RestParameter)
+		ctxParamTypes := c.contextualParameterTypes(objType, node.Parameters, node.RestParameter)
 		// A parameterless arrow still takes the contextual return type:
 		// `const f: () => [number, string] = () => [1, "x"]`.
 		canApplyContextualTyping := ctxParamTypes != nil || len(node.Parameters) == 0 && node.RestParameter == nil

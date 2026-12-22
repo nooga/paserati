@@ -1357,6 +1357,8 @@ func (c *Checker) isGenericSignature(sig *types.Signature) bool {
 
 	// Track visited types to prevent infinite recursion in self-referencing types
 	visited := make(map[types.Type]bool)
+	// The own type parameters of generic function types met on the way.
+	bound := map[*types.TypeParameter]bool{}
 
 	// Helper function to check if a type contains type parameters
 	var containsTypeParameters func(t types.Type) bool
@@ -1374,6 +1376,9 @@ func (c *Checker) isGenericSignature(sig *types.Signature) bool {
 		case *types.StringMappingType:
 			return containsTypeParameters(typ.Type)
 		case *types.TypeParameterType:
+			if bound[typ.Parameter] {
+				return false
+			}
 			// The enclosing declaration's own type parameter is fixed at a
 			// call, not inferred from its arguments.
 			if c.fixInScopeTypeParams && typ.Parameter != nil {
@@ -1408,6 +1413,9 @@ func (c *Checker) isGenericSignature(sig *types.Signature) bool {
 			}
 			// Check call and construct signatures for type parameters
 			for _, sig := range append(append([]*types.Signature(nil), typ.CallSigs()...), typ.ConstructSigs()...) {
+				for _, tp := range sig.TypeParameters {
+					bound[tp] = true
+				}
 				for _, paramType := range sig.ParameterTypes {
 					if containsTypeParameters(paramType) {
 						return true
