@@ -188,3 +188,23 @@ class B extends Base {
 }
 `}, "a.ts", "a.ts:2 TS2466", "a.ts:6 TS2466", "a.ts:7 TS2337")
 }
+
+// TestObjectLiteralNames covers tsc's rules for members sharing a name: two
+// properties, two methods, the same accessor twice, and accessors mixed with
+// other members, which end the check of that literal.
+func TestObjectLiteralNames(t *testing.T) {
+	wantCheck(t, map[string]string{"a.ts": `const a = { p: 1, "p": 2 };
+const b = { m() {}, m() {} };
+const c = { get x() { return 1; }, get x() { return 1; } };
+const d = { get x() { return 1; }, set x(v) { } };
+const e = { x: 1, get x() { return 1; }, x: 2, x: 3 };
+const f = { get x() { return 1; }, x: 1 };
+const g = { get [1 + 1]() { return 1; }, get [1 + 1]() { return 1; } };
+const h: { [k: string]: number } = { get x() { return 1; }, get x() { return 1; } };
+const i = { 1: 1, 0x1: 2 };
+const j: object = { m() {}, m: 1 };
+`}, "a.ts",
+		"a.ts:1 TS1117", "a.ts:2 TS2300", "a.ts:3 TS2300", "a.ts:3 TS2300", "a.ts:3 TS1118",
+		"a.ts:5 TS2300", "a.ts:5 TS2300", "a.ts:5 TS1119", "a.ts:6 TS1119",
+		"a.ts:8 TS2300", "a.ts:8 TS2300", "a.ts:8 TS1118", "a.ts:9 TS1117", "a.ts:10 TS1119")
+}

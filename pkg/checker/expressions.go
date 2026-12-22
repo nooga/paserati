@@ -483,8 +483,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 	// Process the object literal with contextual typing for property values
 	fields := make(map[string]types.Type)
 	spreadOptional := map[string]bool{}
-	seenKeys := make(map[string]bool)
-	seenProtoColon := false
+	var names objectLiteralNames
 	var genericSpreads []types.Type // spread type parameters, as in checkObjectLiteral
 
 	for _, prop := range node.Properties {
@@ -540,24 +539,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 			}
 		}
 
-		// A getter and setter may share a name, as in checkObjectLiteral.
-		isAccessor := false
-		if md, ok := prop.Value.(*parser.MethodDefinition); ok && (md.Kind == "getter" || md.Kind == "setter") {
-			isAccessor = true
-		}
-		if keyName != "__COMPUTED_PROPERTY__" && keyName != "__UNKNOWN_KEY__" && !isAccessor {
-			isProtoColon := (keyName == "__proto__" && !isShorthand)
-			if seenKeys[keyName] && keyName != "__proto__" {
-				c.addErrorWithCode(prop.Key, errors.TS1117, "An object literal cannot have multiple properties with the same name.")
-			}
-			if isProtoColon && seenProtoColon {
-				c.addError(prop.Key, "duplicate __proto__ fields are not allowed")
-			}
-			if isProtoColon {
-				seenProtoColon = true
-			}
-			seenKeys[keyName] = true
-		}
+		names.add(c, prop, keyName, isShorthand)
 
 		// Visit the property value with context if we have an expected type for this property
 		expectedPropType := expectedObjType.Props()[keyName]
@@ -580,7 +562,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		}
 		// An accessor's property has the getter's return type, or else the
 		// setter's parameter type.
-		if isAccessor {
+		if literalMemberKind(prop)&kindAccessor != 0 {
 			md := prop.Value.(*parser.MethodDefinition)
 			fn, _ := valueType.(*types.ObjectType)
 			if fn == nil || len(fn.CallSigs()) == 0 {
@@ -837,9 +819,8 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 	defer c.checkSpreadOverrides(node)
 	c.noteShorthandRefs(node)
 	fields := make(map[string]types.Type)
-	seenKeys := make(map[string]bool)
-	seenProtoColon := false // Track if we've seen __proto__: value (colon syntax)
-	spreadsAny := false     // `{ ...anyValue }` is any, as in tsc
+	var names objectLiteralNames
+	spreadsAny := false // `{ ...anyValue }` is any, as in tsc
 	var genericSpreads []types.Type
 	spreadOptional := map[string]bool{}
 
@@ -954,46 +935,7 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 			}
 		}
 
-		// Check for duplicate keys (but skip for computed keys since they can be dynamic)
-		// Allow getters/setters to share the same key by checking if the value is a MethodDefinition
-		if keyName != "__COMPUTED_PROPERTY__" && keyName != "__UNKNOWN_KEY__" {
-			// Per Annex B.3.1: duplicate __proto__ is only an error when both use colon syntax
-			// Shorthand {__proto__} creates a regular property and can be duplicated
-			isProtoColon := (keyName == "__proto__" && !isShorthand)
-
-			// Check if this is a getter/setter MethodDefinition
-			if methodDef, isMethodDef := prop.Value.(*parser.MethodDefinition); isMethodDef {
-				if methodDef.Kind == "getter" || methodDef.Kind == "setter" {
-					// Getters and setters can share the same key name - don't mark as duplicate
-					// But do track them to prevent multiple getters or multiple setters for same key
-					// For now, be lenient and allow it - JavaScript allows redefining getters/setters
-				} else {
-					// Regular method - check for conflicts
-					if seenKeys[keyName] && keyName != "__proto__" {
-						c.addErrorWithCode(prop.Key, errors.TS1117, "An object literal cannot have multiple properties with the same name.")
-					}
-					if isProtoColon && seenProtoColon {
-						c.addError(prop.Key, "duplicate __proto__ fields are not allowed")
-					}
-					if isProtoColon {
-						seenProtoColon = true
-					}
-					seenKeys[keyName] = true
-				}
-			} else {
-				// Regular property - check for conflicts
-				if seenKeys[keyName] && keyName != "__proto__" {
-					c.addErrorWithCode(prop.Key, errors.TS1117, "An object literal cannot have multiple properties with the same name.")
-				}
-				if isProtoColon && seenProtoColon {
-					c.addError(prop.Key, "duplicate __proto__ fields are not allowed")
-				}
-				if isProtoColon {
-					seenProtoColon = true
-				}
-				seenKeys[keyName] = true
-			}
-		}
+		names.add(c, prop, keyName, isShorthand)
 
 		// For non-function properties, visit and store the type immediately
 		if _, isFunctionLiteral := prop.Value.(*parser.FunctionLiteral); !isFunctionLiteral {
