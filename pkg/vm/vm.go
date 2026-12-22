@@ -10045,14 +10045,9 @@ startExecution:
 			// getOwnPropertyDescriptor, get), symbol keys included.
 			if sourceVal.Type() == TypeProxy {
 				if err := vm.copyDataPropertiesFromProxy(destVal, sourceVal, nil); err != nil {
-					frame.ip = ip
-					if ee, ok := err.(ExceptionError); ok {
-						vm.throwException(ee.GetExceptionValue())
-					} else {
-						vm.runtimeError("%v", err)
-					}
+					vm.throwNativeError(frame, ip, err)
 					if !vm.unwinding {
-						continue
+						goto reloadFrame
 					}
 					return InterpretRuntimeError, Undefined
 				}
@@ -15025,7 +15020,7 @@ startExecution:
 				keys, sawProxy, forInErr = vm.appendInheritedForInKeys(objValue, keys)
 			}
 			if forInErr != nil {
-				vm.throwForInError(frame, ip, forInErr)
+				vm.throwNativeError(frame, ip, forInErr)
 				if !vm.unwinding {
 					goto reloadFrame
 				}
@@ -15050,7 +15045,7 @@ startExecution:
 			ip += 3
 			present, perr := vm.forInKeyPresent(registers[objReg], registers[keyReg].ToString())
 			if perr != nil {
-				vm.throwForInError(frame, ip, perr)
+				vm.throwNativeError(frame, ip, perr)
 				if !vm.unwinding {
 					goto reloadFrame
 				}
@@ -15153,10 +15148,8 @@ startExecution:
 			if sourceValue.Type() == TypeNull || sourceValue.Type() == TypeUndefined {
 				frame.ip = ip
 				vm.ThrowTypeError(fmt.Sprintf("Cannot destructure %s as it is not an object", sourceValue.Type().String()))
-				// Check if a handler was found - if so, continue execution at handler
 				if !vm.unwinding {
-					ip = frame.ip // Handler PC was set by handleCatchBlock
-					continue
+					goto reloadFrame
 				}
 				return InterpretRuntimeError, Undefined
 			}
@@ -15193,14 +15186,9 @@ startExecution:
 			case TypeProxy:
 				resultObj = NewObject(vm.ObjectPrototype)
 				if err := vm.copyDataPropertiesFromProxy(resultObj, sourceValue, excludeArray.elements); err != nil {
-					frame.ip = ip
-					if ee, ok := err.(ExceptionError); ok {
-						vm.throwException(ee.GetExceptionValue())
-					} else {
-						vm.runtimeError("%v", err)
-					}
+					vm.throwNativeError(frame, ip, err)
 					if !vm.unwinding {
-						continue
+						goto reloadFrame
 					}
 					return InterpretRuntimeError, Undefined
 				}
@@ -15223,10 +15211,11 @@ startExecution:
 							if getter.Type() != TypeUndefined {
 								res, err := vm.Call(getter, sourceValue, nil)
 								if err != nil {
-									// Propagate error
-									frame.ip = ip
-									status := vm.runtimeError("Error calling getter for property '%s': %v", key, err)
-									return status, Undefined
+									vm.throwNativeError(frame, ip, err)
+									if !vm.unwinding {
+										goto reloadFrame
+									}
+									return InterpretRuntimeError, Undefined
 								}
 								// Store the getter's return value (not the getter function itself)
 								resultPlainObjPtr.SetOwn(key, res)
@@ -15259,10 +15248,11 @@ startExecution:
 						if getter.Type() != TypeUndefined {
 							res, err := vm.Call(getter, sourceValue, nil)
 							if err != nil {
-								// Propagate error
-								frame.ip = ip
-								status := vm.runtimeError("Error calling getter for symbol property: %v", err)
-								return status, Undefined
+								vm.throwNativeError(frame, ip, err)
+								if !vm.unwinding {
+									goto reloadFrame
+								}
+								return InterpretRuntimeError, Undefined
 							}
 							// Store the getter's return value as data property
 							enumTrue := true

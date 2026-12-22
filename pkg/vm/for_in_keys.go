@@ -337,10 +337,10 @@ func (vm *VM) forInContinue(v Value, seen map[string]bool, keys []string) ([]str
 	return keys, nil
 }
 
-// throwForInError raises err, which a Proxy trap returned while for-in was
-// enumerating or re-checking keys, at the instruction ending at ip. The caller
-// continues at frame.ip when vm.unwinding is clear (a handler took it).
-func (vm *VM) throwForInError(frame *CallFrame, ip int, err error) {
+// throwNativeError raises err, which a call out of the run loop (a getter, a
+// Proxy trap) returned, at the instruction ending at ip. When vm.unwinding is
+// clear a handler took it, maybe in a calling frame: reload the frame.
+func (vm *VM) throwNativeError(frame *CallFrame, ip int, err error) {
 	frame.ip = ip
 	if excErr, ok := err.(ExceptionError); ok {
 		vm.throwException(excErr.GetExceptionValue())
