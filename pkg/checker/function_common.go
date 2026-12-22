@@ -454,6 +454,15 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 
 		if ctx.RestParameter.TypeAnnotation != nil {
 			restParameterType = scope.resolve(ctx.RestParameter.TypeAnnotation)
+		} else {
+			// The contextual types end with the rest parameter's.
+			declared := len(ctx.Parameters)
+			if declared > 0 && ctx.Parameters[0].IsThis {
+				declared--
+			}
+			if declared < len(ctx.ContextualParameterTypes) {
+				restParameterType = ctx.ContextualParameterTypes[declared]
+			}
 		}
 		if restParameterType == nil {
 			// Default rest parameter type

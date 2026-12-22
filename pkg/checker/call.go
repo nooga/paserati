@@ -1415,22 +1415,52 @@ func (c *Checker) partialObjectLiteralType(obj *parser.ObjectLiteral) types.Type
 	return t
 }
 
+// writtenParametersType is the type of a function argument whose parameters
+// are all annotated, without its return type (nothing is reported); nil for
+// any other argument and for a generic function.
+func (c *Checker) writtenParametersType(arg parser.Expression) types.Type {
+	switch fn := arg.(type) {
+	case *parser.ArrowFunctionLiteral:
+		if len(fn.TypeParameters) > 0 {
+			return nil
+		}
+	case *parser.FunctionLiteral:
+		if len(fn.TypeParameters) > 0 {
+			return nil
+		}
+	default:
+		return nil
+	}
+	params, rest := functionParameters(arg)
+	if hasUnannotatedParams(arg) || len(params) == 0 && rest == nil {
+		return nil
+	}
+	sig := &types.Signature{IsVariadic: rest != nil}
+	c.speculate(func() {
+		for _, p := range params {
+			if p.IsThis {
+				continue
+			}
+			sig.ParameterTypes = append(sig.ParameterTypes, c.resolveTypeAnnotation(p.TypeAnnotation))
+			sig.OptionalParams = append(sig.OptionalParams, p.Optional || p.DefaultValue != nil)
+		}
+		if rest != nil {
+			sig.RestParameterType = c.resolveTypeAnnotation(rest.TypeAnnotation)
+		}
+	})
+	if slices.Contains(sig.ParameterTypes, nil) {
+		return nil
+	}
+	return types.NewFunctionType(sig)
+}
+
 // hasUnannotatedParams reports whether expr is a function, arrow or method
 // with a parameter that has no type annotation (a context-sensitive
 // function).
 func hasUnannotatedParams(expr parser.Expression) bool {
-	var params []*parser.Parameter
-	switch fn := expr.(type) {
-	case *parser.FunctionLiteral:
-		params = fn.Parameters
-	case *parser.ArrowFunctionLiteral:
-		params = fn.Parameters
-	case *parser.ShorthandMethod:
-		params = fn.Parameters
-	case *parser.MethodDefinition:
-		if fn.Value != nil {
-			params = fn.Value.Parameters
-		}
+	params, rest := functionParameters(expr)
+	if rest != nil && rest.TypeAnnotation == nil {
+		return true
 	}
 	for _, p := range params {
 		if p != nil && !p.IsThis && p.TypeAnnotation == nil {
@@ -1438,6 +1468,23 @@ func hasUnannotatedParams(expr parser.Expression) bool {
 		}
 	}
 	return false
+}
+
+// functionParameters is the parameter list of a function, arrow or method.
+func functionParameters(expr parser.Expression) ([]*parser.Parameter, *parser.RestParameter) {
+	switch fn := expr.(type) {
+	case *parser.FunctionLiteral:
+		return fn.Parameters, fn.RestParameter
+	case *parser.ArrowFunctionLiteral:
+		return fn.Parameters, fn.RestParameter
+	case *parser.ShorthandMethod:
+		return fn.Parameters, fn.RestParameter
+	case *parser.MethodDefinition:
+		if fn.Value != nil {
+			return fn.Value.Parameters, fn.Value.RestParameter
+		}
+	}
+	return nil, nil
 }
 
 // collectTypeParameterConstraintsPhase1 collects constraints only from non-nil argument types
@@ -1640,15 +1687,19 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 
 	// Collect constraints from non-function arguments only, and from the
 	// members of deferred object literals that are not context-sensitive.
-	phase1Types := argTypes
+	// The written parameter types of a function count as well when a
+	// context-sensitive argument is waiting for what they infer.
+	sensitive := slices.ContainsFunc(callNode.Arguments, func(arg parser.Expression) bool { return isContextSensitive(arg, 0) })
+	phase1Types := slices.Clone(argTypes)
 	for i, argNode := range callNode.Arguments {
-		if obj, ok := argNode.(*parser.ObjectLiteral); ok && i < len(argTypes) && argTypes[i] == nil {
-			if partial := c.partialObjectLiteralType(obj); partial != nil {
-				if &phase1Types[0] == &argTypes[0] {
-					phase1Types = append([]types.Type(nil), argTypes...)
-				}
-				phase1Types[i] = partial
-			}
+		if argTypes[i] != nil {
+			continue
+		}
+		if obj, ok := argNode.(*parser.ObjectLiteral); ok {
+			phase1Types[i] = c.partialObjectLiteralType(obj)
+		} else if fn, ok := parameterTypeAt(genericSig, i).(*types.ObjectType); ok && sensitive && len(fn.CallSigs()) > 0 {
+			// (A bare `T` would be inferred as this type without a result.)
+			phase1Types[i] = c.writtenParametersType(argNode)
 		}
 	}
 	constraints := c.collectTypeParameterConstraintsPhase1(genericSig, phase1Types)
@@ -2282,6 +2333,14 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 				for i := 0; i < minParams; i++ {
 					paramConstraints := c.collectConstraintsFromTypeSeen(pSig.ParameterTypes[i], aSig.ParameterTypes[i], seen)
 					constraints = append(constraints, paramConstraints...)
+				}
+				// `(...a: A) => R` against `(x: number, y: string) => R`: A is
+				// the tuple of the parameters left for it.
+				if rest, ok := pSig.RestParameterType.(*types.TypeParameterType); ok {
+					expanded := withTupleRestExpanded(aSig)
+					if left := restTypeAt(expanded, min(len(pSig.ParameterTypes), len(expanded.ParameterTypes))); !sameTypeParameter(left, rest) {
+						constraints = append(constraints, c.collectConstraintsFromTypeSeen(rest, left, seen)...)
+					}
 				}
 
 				// Collect constraints from return type (covariant)
@@ -3867,23 +3926,9 @@ func (c *Checker) isUntypedCallTarget(t types.Type) bool {
 // type: a function with an untyped parameter, alone or in an object or
 // array literal.
 func isContextSensitiveArg(arg parser.Expression) bool {
-	untyped := func(params []*parser.Parameter) bool {
-		for _, p := range params {
-			if p != nil && p.TypeAnnotation == nil {
-				return true
-			}
-		}
-		return false
-	}
 	switch a := arg.(type) {
-	case *parser.ArrowFunctionLiteral:
-		return untyped(a.Parameters)
-	case *parser.FunctionLiteral:
-		return untyped(a.Parameters)
-	case *parser.ShorthandMethod:
-		return untyped(a.Parameters)
-	case *parser.MethodDefinition:
-		return a.Value != nil && untyped(a.Value.Parameters)
+	case *parser.ArrowFunctionLiteral, *parser.FunctionLiteral, *parser.ShorthandMethod, *parser.MethodDefinition:
+		return hasUnannotatedParams(arg)
 	case *parser.ObjectLiteral:
 		for _, prop := range a.Properties {
 			if prop != nil && prop.Value != nil && isContextSensitiveArg(prop.Value) {

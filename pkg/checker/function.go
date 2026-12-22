@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/nooga/paserati/pkg/errors"
 	"github.com/nooga/paserati/pkg/parser"
@@ -464,9 +465,10 @@ func (c *Checker) contextualParameterTypes(expected types.Type, params []*parser
 			n++
 		}
 	}
-	if rest != nil {
+	if rest != nil && rest.TypeAnnotation != nil {
 		return nil
 	}
+	sig = withTupleRestExpanded(sig)
 	var restElem types.Type
 	if sig.RestParameterType != nil {
 		if arr, ok := sig.RestParameterType.(*types.ArrayType); ok {
@@ -496,7 +498,64 @@ func (c *Checker) contextualParameterTypes(expected types.Type, params []*parser
 			out = append(out, restElem)
 		}
 	}
+	if rest != nil {
+		out = append(out, restTypeAt(sig, n))
+	}
 	return out
+}
+
+// withTupleRestExpanded is sig with a rest parameter of a tuple type written
+// out as the parameters it stands for: `(...a: [number, ...string[]])` is
+// `(a0: number, ...a: string[])`.
+func withTupleRestExpanded(sig *types.Signature) *types.Signature {
+	rest := sig.RestParameterType
+	if ro, ok := rest.(*types.ReadonlyType); ok {
+		rest = ro.InnerType
+	}
+	tuple, ok := rest.(*types.TupleType)
+	if !ok {
+		return sig
+	}
+	fixed := len(sig.ParameterTypes)
+	cp := *sig
+	cp.ParameterTypes = append(slices.Clone(sig.ParameterTypes), tuple.ElementTypes...)
+	cp.OptionalParams = make([]bool, len(cp.ParameterTypes))
+	copy(cp.OptionalParams[:fixed], sig.OptionalParams)
+	copy(cp.OptionalParams[fixed:], tuple.OptionalElements)
+	cp.RestParameterType = restArrayType(tuple.RestElementType)
+	cp.IsVariadic = cp.RestParameterType != nil
+	return &cp
+}
+
+// restTypeAt is the type of a rest parameter that takes the arguments of sig
+// from position pos on (tsc's getRestTypeAtPosition): sig's own rest type
+// where that starts, else a tuple of the parameters that are left.
+func restTypeAt(sig *types.Signature, pos int) types.Type {
+	rest := sig.RestParameterType
+	if rest == types.Any || rest == nil && sig.IsVariadic {
+		rest = &types.ArrayType{ElementType: types.Any}
+	}
+	if rest != nil && pos >= len(sig.ParameterTypes) {
+		if _, isParam := rest.(*types.TypeParameterType); isParam && pos > len(sig.ParameterTypes) {
+			return &types.ArrayType{ElementType: &types.IndexedAccessType{ObjectType: rest, IndexType: types.Number}}
+		}
+		return rest
+	}
+	tuple := &types.TupleType{ElementTypes: slices.Clone(sig.ParameterTypes[pos:]), RestElementType: rest}
+	if pos < len(sig.OptionalParams) {
+		tuple.OptionalElements = slices.Clone(sig.OptionalParams[pos:])
+	}
+	return tuple
+}
+
+// restArrayType is the array type the rest element of a tuple spreads: a
+// tuple may hold it as the element type alone.
+func restArrayType(rest types.Type) types.Type {
+	switch rest.(type) {
+	case nil, *types.ArrayType, *types.ReadonlyType, *types.TypeParameterType:
+		return rest
+	}
+	return &types.ArrayType{ElementType: rest}
 }
 
 // markVoidOnly records fn as a function declaration or class method (see
