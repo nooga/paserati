@@ -419,7 +419,7 @@ type Checker struct {
 	abstractMethods map[string]map[string]bool
 	// classMemberKinds records how each class declares its instance
 	// members; see recordClassMemberKinds.
-	classMemberKinds map[*types.ClassMetadata]map[string]classMemberKind
+	classMemberKinds map[classKey]map[string]classMemberKind
 
 	// --- NEW: Current generic class tracking ---
 	// Track the current generic class being processed to allow forward references
@@ -1863,7 +1863,9 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				}
 			}
 		} else if classStmt, ok := stmt.(*parser.ClassDeclaration); ok {
-			c.declareBlockScoped(c.env, classStmt.Name.Value, classStmt.Name.Token, bsClass)
+			if info := c.declareBlockScoped(c.env, classStmt.Name.Value, classStmt.Name.Token, bsClass); info != nil && classStmt.Declare {
+				info.ambient = true
+			}
 			// Pre-register class names so they can be used as types before
 			// declaration. A generic class is left unregistered, like a generic
 			// interface: B<T> before `class B<T>` is then a forward reference

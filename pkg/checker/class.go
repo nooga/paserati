@@ -1287,7 +1287,14 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 
 			// Abstract and optional method signatures contribute members without
 			// requiring an implementation in the declaring class.
-			if methodSig.IsAbstract || methodSig.Optional {
+			if isAccessorSignature(methodSig) {
+				if methodSig.IsAbstract {
+					if c.abstractMethods[className] == nil {
+						c.abstractMethods[className] = make(map[string]bool)
+					}
+					c.abstractMethods[className][methodName] = true
+				}
+			} else if methodSig.IsAbstract || methodSig.Optional {
 				methodType := c.inferMethodTypeFromSignature(methodSig)
 				if methodSig.Optional {
 					methodType = types.NewUnionType(methodType, types.Undefined)
@@ -1312,6 +1319,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 		}
 	}
 
+	c.addAccessorSignatures(body, false, instanceType)
 	c.addAmbientMethodSignatures(body, false, instanceType)
 
 	// ADDED: Synthesize parameter properties from constructor before processing regular properties
@@ -1393,7 +1401,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 	c.deferRelationCheck(func() {
 		c.checkClassMembersAgainstBase(className, body, instanceType)
 		c.checkClassIndexAgainstBase(classNameNode, body, instanceType)
-		c.checkPropertyAccessorOverrides(className, body, instanceType)
+		c.checkMemberKindOverrides(className, instanceType)
 	})
 
 	return instanceType
@@ -1741,6 +1749,8 @@ func (c *Checker) validateOverrideProperty(prop *parser.PropertyDefinition, clas
 	debugPrintf("// [Checker Class] Override validation for property '%s' in class '%s'\n", propName, className)
 }
 
+// validateClassMemberOverride checks a member's `override` modifier, once the
+// class's base is known: a mixin application's may be declared below it.
 func (c *Checker) validateClassMemberOverride(node parser.Node, memberName string, isStatic, hasOverride, currentIsAbstract bool, className string, instanceType *types.ObjectType) {
 	if hasOverride && c.isNonBindableDynamicName(node) {
 		c.addErrorWithCode(node, errors.TS4127, "This member cannot have an 'override' modifier because its name is dynamic.")
@@ -1749,6 +1759,16 @@ func (c *Checker) validateClassMemberOverride(node parser.Node, memberName strin
 	if memberName == "" || instanceType == nil || instanceType.ClassMeta == nil {
 		return
 	}
+	if !hasOverride && !c.noImplicitOverride {
+		return
+	}
+	ambient, paramProperty := c.currentClassAmbient, c.overrideParamProperty
+	c.deferRelationCheck(func() {
+		c.checkClassMemberOverride(node, memberName, isStatic, hasOverride, currentIsAbstract, ambient, paramProperty, className, instanceType)
+	})
+}
+
+func (c *Checker) checkClassMemberOverride(node parser.Node, memberName string, isStatic, hasOverride, currentIsAbstract, ambient, paramProperty bool, className string, instanceType *types.ObjectType) {
 
 	if instanceType.ClassMeta.SuperClassName == "" {
 		if hasOverride {
@@ -1772,14 +1792,14 @@ func (c *Checker) validateClassMemberOverride(node parser.Node, memberName strin
 	// tsc's checkMemberForOverrideModifier: not in an ambient class; a
 	// member implementing an abstract one needs no modifier unless it is
 	// abstract itself (TS4116).
-	if c.noImplicitOverride && inherited && !c.currentClassAmbient {
+	if c.noImplicitOverride && inherited && !ambient {
 		if c.inheritedAbstractClassMember(instanceType, memberName, isStatic) {
 			if currentIsAbstract {
 				c.addErrorWithCode(node, "TS4116", fmt.Sprintf("This member must have an 'override' modifier because it overrides an abstract method that is declared in the base class '%s'.", baseName))
 			}
 			return
 		}
-		if c.overrideParamProperty {
+		if paramProperty {
 			c.addErrorWithCode(node, "TS4115", fmt.Sprintf("This parameter property must have an 'override' modifier because it overrides a member in base class '%s'.", baseName))
 			return
 		}
@@ -2143,6 +2163,7 @@ func (c *Checker) getAccessLevel(isPublic, isPrivate, isProtected bool) types.Ac
 func (c *Checker) addStaticMembers(body *parser.ClassBody, constructorType *types.ObjectType, instanceType ...*types.ObjectType) *types.ObjectType {
 	// Get the class name from constructor metadata
 	className := constructorType.GetClassName()
+	c.addAccessorSignatures(body, true, constructorType)
 	c.addAmbientMethodSignatures(body, true, constructorType)
 	var classInstanceType *types.ObjectType
 	if len(instanceType) > 0 {
@@ -2473,9 +2494,10 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 					return
 				}
 			}
-			if info := c.blockScopedInfoFor(ident.Value); info != nil && info.kind != bsClass && c.deferMethodBodies &&
-				ident.Token != nil && ident.Token.StartPos >= info.pos {
-				// A let/const above the class, defined by a later pass:
+			if info := c.blockScopedInfoFor(ident.Value); info != nil && c.deferMethodBodies && (info.ambient ||
+				info.kind != bsClass && ident.Token != nil && ident.Token.StartPos >= info.pos) {
+				// A let/const above the class, or a `declare class` anywhere,
+				// defined by a later pass:
 				// its base is wired once it is (wireDeferredClassBases).
 				c.deferredHeritageChecks = append(c.deferredHeritageChecks, deferredHeritageCheck{expr: ident, env: c.env, instance: instanceType, wireOnly: true})
 			}
@@ -3471,7 +3493,7 @@ func (c *Checker) addAmbientMethodSignatures(body *parser.ClassBody, static bool
 	var order []string
 	byName := map[string][]*parser.MethodSignature{}
 	for _, sig := range body.MethodSigs {
-		if sig.IsStatic != static || sig.IsAbstract || sig.Optional || sig.Key == nil {
+		if sig.IsStatic != static || sig.IsAbstract || sig.Optional || sig.Key == nil || isAccessorSignature(sig) {
 			continue
 		}
 		name, known := getMethodKeyString(sig.Key)

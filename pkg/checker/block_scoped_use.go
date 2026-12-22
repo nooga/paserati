@@ -27,6 +27,7 @@ type blockScopedInfo struct {
 	kind         blockScopedKind
 	fnDepth      int // functionNestingDepth where the name is declared
 	initializing bool
+	ambient      bool // `declare class`: exists from the start
 	// inPattern is set while the let/const destructuring declaration that
 	// binds the name is checked: a use of it there that is not bound yet
 	// (a later element, or the element's own default) precedes it.
@@ -188,6 +189,9 @@ func (c *Checker) isTypeOnlyName(name string) bool {
 }
 
 func (c *Checker) reportBlockScopedUse(node *parser.Identifier, info *blockScopedInfo) {
+	if info.ambient {
+		return
+	}
 	if info.kind == bsClass {
 		c.addErrorWithCode(node, tsClassUsedBefore, fmt.Sprintf("Class '%s' used before its declaration.", node.Value))
 		return
@@ -219,7 +223,7 @@ func (c *Checker) checkBlockScopedUse(node *parser.Identifier) {
 func (c *Checker) reportMissingSuperclass(ident *parser.Identifier) {
 	if info := c.blockScopedInfoFor(ident.Value); info != nil {
 		if info.kind == bsClass {
-			c.addErrorWithCode(ident, tsClassUsedBefore, fmt.Sprintf("Class '%s' used before its declaration.", ident.Value))
+			c.reportBlockScopedUse(ident, info)
 			return
 		}
 		// A let/const of that name: before its declaration it is TS2448; after
