@@ -1,0 +1,10 @@
+import "./self.mjs"; import "./late.mjs"; 
+import "./a.mjs";
+import "./expr.mjs";
+import "./fdef.mjs";
+import * as ns from "./a.mjs";
+import { a, C } from "./a.mjs";
+import * as rns from "./re.mjs";
+import { t } from "./log.mjs";
+t("after", () => [a, typeof C, ns.a, rns.reA, rns.whole.a, Object.keys(rns), Object.values(ns).length, rns.reF()]);
+if (globalThis.process) for (const l of globalThis.lines) console.log(l);

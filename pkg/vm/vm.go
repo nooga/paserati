@@ -1439,6 +1439,9 @@ func (vm *VM) RegisterExecutingModule(resolvedPath string, chunk *Chunk) {
 		ctx.evaluation.state = moduleEvaluatingAsync
 	}
 	vm.moduleContexts[resolvedPath] = ctx
+	if chunk != nil {
+		vm.initializeModuleEnvironment(chunk)
+	}
 }
 
 // FinishExecutingModule marks a module registered via RegisterExecutingModule as fully
@@ -1710,6 +1713,7 @@ func (vm *VM) Interpret(chunk *Chunk) (Value, []errors.PaseratiError) {
 		RegisterSize: scriptRegSize,
 	}
 	mainClosureObj := &ClosureObject{Fn: mainFuncObj, Upvalues: []*Upvalue{}}
+	vm.ensureModuleEnvironment(chunk)
 	// Direct eval code sees its caller's new.target (see CallFrame.newTarget).
 	mainClosureObj.CapturedNewTarget = vm.evalCallerNewTarget
 
@@ -2655,11 +2659,7 @@ startExecution:
 				// compiler's moduleGlobalKey; report the bare name (#192).
 				if val.typ == TypeUninitialized {
 					frame.ip = ip
-					bare := identifierName
-					if i := strings.LastIndexByte(bare, 0); i >= 0 {
-						bare = bare[i+1:]
-					}
-					vm.ThrowReferenceError(fmt.Sprintf("Cannot access '%s' before initialization", bare))
+					vm.ThrowReferenceError(uninitializedBinding(identifierName))
 					if vm.unwinding {
 						return InterpretRuntimeError, Undefined
 					}
@@ -7514,31 +7514,7 @@ startExecution:
 
 			// Set the function's [[Prototype]] to the appropriate prototype
 			if cl := closureVal.AsClosure(); cl != nil && cl.Fn != nil {
-				// Generator functions have GeneratorFunction.prototype as their [[Prototype]]
-				// Async generator functions have AsyncGeneratorFunction.prototype
-				// Async functions have AsyncFunction.prototype
-				// Regular functions have Function.prototype
-				if cl.Fn.IsGenerator && cl.Fn.IsAsync {
-					if !vm.AsyncGeneratorFunctionPrototype.IsUndefined() {
-						cl.SetProto(vm.AsyncGeneratorFunctionPrototype)
-					} else {
-						cl.SetProto(vm.FunctionPrototype)
-					}
-				} else if cl.Fn.IsGenerator {
-					if !vm.GeneratorFunctionPrototype.IsUndefined() {
-						cl.SetProto(vm.GeneratorFunctionPrototype)
-					} else {
-						cl.SetProto(vm.FunctionPrototype)
-					}
-				} else if cl.Fn.IsAsync {
-					if !vm.AsyncFunctionPrototype.IsUndefined() {
-						cl.SetProto(vm.AsyncFunctionPrototype)
-					} else {
-						cl.SetProto(vm.FunctionPrototype)
-					}
-				} else {
-					cl.SetProto(vm.FunctionPrototype)
-				}
+				vm.setIntrinsicFunctionProto(cl)
 				// Capture with-object stack if we're inside a with block
 				// This allows closures to resolve identifiers through the with-object
 				// even after the with block has finished executing
@@ -14367,7 +14343,7 @@ startExecution:
 				if varName == "" {
 					varName = fmt.Sprintf("<index %d>", globalIdx)
 				}
-				vm.ThrowReferenceError(fmt.Sprintf("%s is not defined", varName))
+				vm.ThrowReferenceError(fmt.Sprintf("%s is not defined", bareGlobalName(varName)))
 				// If exception was caught by a handler, continue execution at the catch block
 				// Otherwise return to terminate
 				if vm.unwinding {
@@ -14384,7 +14360,7 @@ startExecution:
 				if varName == "" {
 					varName = fmt.Sprintf("<index %d>", globalIdx)
 				}
-				vm.ThrowReferenceError(fmt.Sprintf("Cannot access '%s' before initialization", varName))
+				vm.ThrowReferenceError(uninitializedBinding(varName))
 				if vm.unwinding {
 					return InterpretRuntimeError, Undefined
 				}
@@ -14415,7 +14391,7 @@ startExecution:
 				if varName == "" {
 					varName = fmt.Sprintf("<index %d>", globalIdx)
 				}
-				vm.ThrowReferenceError(fmt.Sprintf("Cannot access '%s' before initialization", varName))
+				vm.ThrowReferenceError(uninitializedBinding(varName))
 				if vm.unwinding {
 					return InterpretRuntimeError, Undefined
 				}
@@ -14831,6 +14807,11 @@ startExecution:
 				// and top-level let/const/class are not properties at all.
 
 				for cur != nil {
+					if cur.IsModuleNamespace() {
+						if forInErr = vm.CheckNamespaceBindings(NewValueFromPlainObject(cur)); forInErr != nil {
+							break
+						}
+					}
 					// Add enumerable properties that haven't been shadowed by earlier objects
 					for _, k := range cur.OwnKeys() {
 						// OwnKeys only returns enumerable properties
@@ -15087,8 +15068,7 @@ startExecution:
 			if forInErr != nil {
 				vm.throwForInError(frame, ip, forInErr)
 				if !vm.unwinding {
-					ip = frame.ip
-					continue
+					goto reloadFrame
 				}
 				return InterpretRuntimeError, Undefined
 			}
@@ -15113,8 +15093,7 @@ startExecution:
 			if perr != nil {
 				vm.throwForInError(frame, ip, perr)
 				if !vm.unwinding {
-					ip = frame.ip
-					continue
+					goto reloadFrame
 				}
 				return InterpretRuntimeError, Undefined
 			}
@@ -15973,13 +15952,20 @@ startExecution:
 			modulePath := modulePathValue.AsString()
 			exportName := exportNameValue.AsString()
 
-			// Get exported value from module
-			// fmt.Printf("// [VM DEBUG] OpGetModuleExport: Getting export '%s' from module '%s' [current module: %s]\n", exportName, modulePath, vm.currentModulePath)
 			exportValue := vm.getModuleExport(modulePath, exportName)
-			// fmt.Printf("// [VM DEBUG] OpGetModuleExport: Retrieved '%s' from '%s' = %d (type %d, value: %s)\n",
-			//	exportName, modulePath, int(exportValue.Type()), int(exportValue.Type()), exportValue.ToString())
+			if exportValue.typ == TypeUninitialized {
+				frame.ip = ip
+				name, renamed := function.Chunk.ImportNames[ip-6]
+				if !renamed {
+					name = exportName
+				}
+				vm.ThrowReferenceError(uninitializedBinding(name))
+				if vm.unwinding {
+					return InterpretRuntimeError, Undefined
+				}
+				goto reloadFrame
+			}
 			frame.registers[destReg] = exportValue
-			// fmt.Printf("// [VM DEBUG] OpGetModuleExport: Stored in R%d\n", destReg)
 
 		case OpCreateNamespace:
 			// OpCreateNamespace: Rx ModulePathIdx - Create namespace object from module exports
@@ -21827,6 +21813,7 @@ func (vm *VM) moduleContextOf(modulePath, contextKey string, moduleRecord Module
 			resolvedPath: moduleRecord.GetResolvedPath(),
 			record:       moduleRecord,
 		}
+		vm.initializeModuleEnvironment(instance)
 	}
 
 	return vm.moduleContexts[contextKey], InterpretOK
@@ -22009,20 +21996,6 @@ func (vm *VM) collectModuleExports(modulePath string, moduleCtx *ModuleContext) 
 	if vm.moduleLoader == nil {
 		return
 	}
-	moduleRecord := moduleCtx.record
-	if moduleRecord == nil {
-		// Contexts pre-registered by the driver carry no record; re-resolve.
-		from := vm.moduleFromPath()
-		if moduleCtx.resolvedPath != "" {
-			from = moduleCtx.resolvedPath
-		}
-		rec, err := vm.moduleLoader.LoadModule(modulePath, from)
-		if err != nil {
-			return
-		}
-		moduleRecord = rec
-	}
-
 	if moduleCtx.collectingExports {
 		return
 	}
@@ -22033,9 +22006,16 @@ func (vm *VM) collectModuleExports(modulePath string, moduleCtx *ModuleContext) 
 	// values a driver stored on a code module's record after running it belong
 	// to the realm that ran it. Code modules are read from the heap below.
 	var exportValues map[string]Value
-	native, _ := moduleRecord.(interface{ IsNativeModule() bool })
-	if moduleRecord.GetCompiledChunk() == nil || (native != nil && native.IsNativeModule()) {
-		exportValues = vm.exportValuesOf(moduleRecord)
+	exportIndices, reExports := vm.exportTables(modulePath, moduleCtx)
+	moduleRecord := moduleCtx.record
+	if moduleRecord == nil && exportIndices == nil {
+		moduleRecord = vm.moduleRecordOf(modulePath, moduleCtx)
+	}
+	if moduleRecord != nil {
+		native, _ := moduleRecord.(interface{ IsNativeModule() bool })
+		if moduleRecord.GetCompiledChunk() == nil || (native != nil && native.IsNativeModule()) {
+			exportValues = vm.exportValuesOf(moduleRecord)
+		}
 	}
 	for exportName, exportValue := range exportValues {
 		if exportValue.Type() == TypeUndefined {
@@ -22044,10 +22024,9 @@ func (vm *VM) collectModuleExports(modulePath string, moduleCtx *ModuleContext) 
 		moduleCtx.exports[exportName] = exportValue
 	}
 
-	exportIndices := moduleRecord.GetExportIndices()
 	for exportName, globalIdx := range exportIndices {
 		value, exists := vm.heap.Get(int(globalIdx))
-		if exists && value.Type() != TypeUndefined {
+		if exists && value.Type() != TypeUndefined && value.Type() != TypeUninitialized {
 			moduleCtx.exports[exportName] = value
 			continue
 		}
@@ -22056,15 +22035,27 @@ func (vm *VM) collectModuleExports(modulePath string, moduleCtx *ModuleContext) 
 		}
 	}
 
-	if reExports := moduleRecord.GetReExports(); len(reExports) > 0 {
+	if len(reExports) > 0 {
 		prevFrom := vm.currentModulePath
 		if moduleCtx.resolvedPath != "" {
 			vm.currentModulePath = moduleCtx.resolvedPath
 		}
 		for exportName, re := range reExports {
-			_ = vm.executeModule(re.SourceModule)
+			// A live binding is read when it is needed; here only the name
+			// counts.
+			if b, ok := vm.exportBinding(modulePath, moduleCtx, exportName, 0); ok {
+				if v, set := vm.heap.Get(b.slot); set && v.typ != TypeUninitialized {
+					moduleCtx.exports[exportName] = v
+				} else if _, ok := moduleCtx.exports[exportName]; !ok {
+					moduleCtx.exports[exportName] = Undefined
+				}
+				continue
+			}
+			if moduleCtx.executed {
+				_ = vm.executeModule(re.SourceModule)
+			}
 			val := vm.getModuleExport(re.SourceModule, re.SourceName)
-			if val.Type() != TypeUndefined {
+			if val.Type() != TypeUndefined && val.Type() != TypeUninitialized {
 				moduleCtx.exports[exportName] = val
 			} else if _, ok := moduleCtx.exports[exportName]; !ok {
 				// A re-exported binding that holds undefined is still an export.
@@ -22074,7 +22065,7 @@ func (vm *VM) collectModuleExports(modulePath string, moduleCtx *ModuleContext) 
 		vm.currentModulePath = prevFrom
 	}
 
-	if len(moduleCtx.exports) == 0 {
+	if len(moduleCtx.exports) == 0 && moduleRecord != nil {
 		for _, exportName := range moduleRecord.GetExportNames() {
 			if exportName == "Vector2D" {
 				moduleCtx.exports[exportName] = Undefined
@@ -22110,7 +22101,10 @@ func (vm *VM) GetModuleExport(fromResolvedPath, modulePath, exportName string) V
 	defer func() { vm.currentModulePath = prevFrom }()
 
 	_ = vm.executeModule(modulePath)
-	return vm.getModuleExport(modulePath, exportName)
+	if v := vm.getModuleExport(modulePath, exportName); v.typ != TypeUninitialized {
+		return v
+	}
+	return Undefined
 }
 
 // getModuleExport retrieves an exported value from a module
@@ -22120,23 +22114,26 @@ func (vm *VM) getModuleExport(modulePath string, exportName string) Value {
 	if !exists {
 		moduleCtx, exists = vm.findModuleContextByResolved(modulePath)
 	}
-	if !exists || moduleCtx == nil {
-		return Undefined
+	if !exists {
+		moduleCtx = vm.unreachedModule(modulePath)
 	}
-
-	if moduleCtx.executed {
-		if _, found := moduleCtx.exports[exportName]; !found {
-			vm.collectModuleExports(modulePath, moduleCtx)
-		}
+	if moduleCtx == nil {
+		return Undefined
 	}
 
 	// A named import is a live binding: read the exporting module's slot as
 	// it is now. moduleCtx.exports is a snapshot taken when exports were
 	// collected, so `import { count }` kept seeing the value count had then
 	// (paserati#527).
-	if slot, ok := vm.exportSlot(modulePath, moduleCtx, exportName, 0); ok {
-		if v, exists := vm.heap.Get(slot); exists && v.typ != TypeUninitialized {
+	if b, ok := vm.exportBinding(modulePath, moduleCtx, exportName, 0); ok {
+		if v := b.value(vm); v.typ != TypeUndefined {
 			return v
+		}
+	}
+
+	if moduleCtx.executed {
+		if _, found := moduleCtx.exports[exportName]; !found {
+			vm.collectModuleExports(modulePath, moduleCtx)
 		}
 	}
 
@@ -22175,9 +22172,13 @@ func (vm *VM) DebugPrintGlobals() {
 
 func (vm *VM) createModuleNamespace(modulePath string) Value {
 	contextKey, _ := vm.moduleContextKey(modulePath)
+	moduleCtx := vm.moduleContexts[contextKey]
+	if moduleCtx == nil {
+		moduleCtx = vm.unreachedModule(modulePath)
+	}
 
 	// Check if module context exists
-	if moduleCtx, exists := vm.moduleContexts[contextKey]; exists {
+	if moduleCtx != nil {
 
 		// Always try to collect exports if they haven't been collected yet
 		// This is crucial for having complete export lists before caching
@@ -22225,6 +22226,10 @@ func (vm *VM) createModuleNamespace(modulePath string) Value {
 			&falseVal, // configurable: false
 		)
 
+		// Cached before it is filled in: a module can export its own namespace.
+		namespaceValue := NewValueFromPlainObject(namespace)
+		moduleCtx.namespace = namespaceValue
+
 		// Sort export names lexicographically
 		// ES6 9.4.6 [[OwnPropertyKeys]] returns keys in sorted order
 		exportNames := make([]string, 0, len(moduleCtx.exports))
@@ -22248,15 +22253,16 @@ func (vm *VM) createModuleNamespace(modulePath string) Value {
 		// - [[Configurable]]: false
 		for _, exportName := range exportNames {
 			exportValue := moduleCtx.exports[exportName]
-			slot, live := vm.exportSlot(modulePath, moduleCtx, exportName, 0)
+			binding, live := vm.exportBinding(modulePath, moduleCtx, exportName, 0)
 			if live {
 				// The binding's current value, not the collected snapshot.
-				if v, ok := vm.heap.Get(slot); ok {
+				if v := binding.value(vm); v.typ != TypeUndefined {
 					exportValue = v
 				}
-				if exportValue.typ == TypeUninitialized {
-					exportValue = Undefined
-				}
+			}
+			uninitialized := exportValue.typ == TypeUninitialized
+			if uninitialized {
+				exportValue = Undefined
 			}
 
 			namespace.DefineOwnProperty(
@@ -22269,17 +22275,16 @@ func (vm *VM) createModuleNamespace(modulePath string) Value {
 			if live {
 				// Keep the property in sync with the live binding (see
 				// module_namespace.go).
-				vm.heap.watchSlot(slot, namespaceBinding{ns: namespace, name: exportName})
+				b := namespaceBinding{ns: namespace, name: exportName, vm: vm}
+				vm.heap.watchSlot(binding.slot, b)
+				if uninitialized {
+					b.update(Uninitialized)
+				}
 			}
 		}
 
 		// Prevent extensions (Namespace objects are non-extensible)
 		namespace.SetExtensible(false)
-
-		// Cache the namespace object
-		namespaceValue := NewValueFromPlainObject(namespace)
-
-		moduleCtx.namespace = namespaceValue
 
 		return namespaceValue
 	}

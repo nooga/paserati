@@ -818,7 +818,11 @@ func (c *Compiler) compileUpdateExpression(node *parser.UpdateExpression, hint R
 			// Resolve identifier and determine if local or upvalue
 			symbolRef, definingTable, found := c.currentSymbolTable.Resolve(argNode.Value)
 			if !found && c.isImportBinding(argNode.Value) {
-				// Import bindings are immutable.
+				// Import bindings are immutable. The old value is read first,
+				// which throws in the binding's dead zone.
+				if _, err := c.compileNode(argNode, hint); err != nil {
+					return BadRegister, err
+				}
 				c.emitConstAssignmentError(argNode.Value, line)
 				return hint, nil
 			} else if idx, isUp, ok := c.unresolvedCallerBinding(argNode.Value, found); ok {

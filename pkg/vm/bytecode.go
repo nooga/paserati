@@ -969,6 +969,11 @@ type Chunk struct {
 	// names between that call and its variable environment (ScopeDescriptor's
 	// LexicalBindings for that call). Sites with none are absent.
 	EvalSiteLexicals map[int][]string
+	// ModuleEnv describes the module's top-level bindings; nil for other code.
+	ModuleEnv *ModuleEnvironment
+	// ImportNames maps the offset of an OpGetModuleExport to the name the
+	// import has here, where that is not the export's name.
+	ImportNames map[int]string
 	// Constant deduplication caches for O(1) lookup (avoids O(n) linear search)
 	stringConstCache map[string]uint16  // Cache for string constants
 	intConstCache    map[int64]uint16   // Cache for integer constants

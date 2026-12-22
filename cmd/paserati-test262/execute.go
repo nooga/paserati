@@ -321,7 +321,16 @@ func runStage(pas *driver.Paserati, source, variant string) (outcome, bool) {
 		return classifyCompileError(compileErrs[0], variant), false
 	}
 	pas.SyncGlobalNamesFromCompiler()
+	if variant == variantModule {
+		// As the driver does for an entry module: one that imports itself,
+		// directly or through another, gets this run of it.
+		pas.GetVM().RegisterExecutingModule(chunk.ModulePath, chunk)
+	}
 	_, runtimeErrs := pas.InterpretChunk(chunk)
+	if variant == variantModule {
+		pas.GetVM().FinishExecutingModule(chunk.ModulePath, nil)
+		pas.GetVM().SettleExecutingModule(chunk.ModulePath, runtimeErrs)
+	}
 	if len(runtimeErrs) > 0 {
 		return classifyRuntimeError(pas.GetVM(), runtimeErrs[0]), false
 	}

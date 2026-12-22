@@ -342,7 +342,7 @@ func (vm *VM) forInContinue(v Value, seen map[string]bool, keys []string) ([]str
 // continues at frame.ip when vm.unwinding is clear (a handler took it).
 func (vm *VM) throwForInError(frame *CallFrame, ip int, err error) {
 	frame.ip = ip
-	if excErr, ok := err.(exceptionError); ok {
+	if excErr, ok := err.(ExceptionError); ok {
 		vm.throwException(excErr.GetExceptionValue())
 	} else {
 		vm.ThrowTypeError(err.Error())

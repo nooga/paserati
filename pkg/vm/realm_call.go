@@ -116,6 +116,12 @@ func (vm *VM) functionForClosure(fn *FunctionObject, frame *CallFrame) *Function
 	if frame.closure != nil && frame.closure.Fn != nil && frame.closure.Fn.HomeRealm != nil {
 		realm = frame.closure.Fn.HomeRealm
 	}
+	return fn.inRealm(realm)
+}
+
+// inRealm returns fn as a function of realm: fn itself, unless it already
+// belongs to another one.
+func (fn *FunctionObject) inRealm(realm *Realm) *FunctionObject {
 	if fn.HomeRealm == realm {
 		return fn
 	}
