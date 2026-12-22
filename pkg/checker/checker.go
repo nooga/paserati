@@ -493,7 +493,10 @@ type Checker struct {
 	// ternaryContexts carries a conditional expression's contextual type
 	// to its arms.
 	ternaryContexts map[*parser.TernaryExpression]*ContextualType
-	ternaryArms     map[*parser.ArrowFunctionLiteral]bool
+	// uncheckedArrows are arrows whose body is contextually typed by their
+	// contextual return type but not checked against it: the arms of a
+	// conditional expression and the operand of a type assertion.
+	uncheckedArrows map[*parser.ArrowFunctionLiteral]bool
 	// inferenceArrows are arrow arguments of a generic call visited before
 	// any of its type parameters is inferred: a contextual return type that
 	// names them types the body but is not checked against it.
@@ -4477,12 +4480,9 @@ func (c *Checker) visit(node parser.Node) {
 		// Both arms take the conditional expression's contextual type.
 		armContext := c.ternaryContexts[node]
 		if armContext != nil {
-			if c.ternaryArms == nil {
-				c.ternaryArms = map[*parser.ArrowFunctionLiteral]bool{}
-			}
 			for _, arm := range []parser.Expression{node.Consequence, node.Alternative} {
 				if af, ok := arm.(*parser.ArrowFunctionLiteral); ok {
-					c.ternaryArms[af] = true
+					c.markUncheckedArrow(af)
 				}
 			}
 		}
@@ -5962,7 +5962,7 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 			// checked against the contextual return type.
 			_, blockBody := node.Body.(*parser.BlockStatement)
 			inferring := c.inferenceArrows[node] && expectedReturnTypeForBodyCheck != nil && c.typeContainsTypeParameter(expectedReturnTypeForBodyCheck)
-			if (c.ternaryArms[node] || blockBody && !node.IsAsync || inferring) && node.ReturnTypeAnnotation == nil {
+			if (c.uncheckedArrows[node] || blockBody && !node.IsAsync || inferring) && node.ReturnTypeAnnotation == nil {
 				if _, predicate := expectedReturnTypeForBodyCheck.(*types.TypePredicateType); !predicate {
 					ctx.InferUnderContext = true
 				}

@@ -50,8 +50,7 @@ var TypeofResultType = NewUnionType(
 	&LiteralType{Value: vm.String("string")},
 	&LiteralType{Value: vm.String("function")},
 	&LiteralType{Value: vm.String("object")},
-	// Note: In TypeScript/JavaScript, typeof can also return "symbol" in newer versions
-	// but for now we'll stick to the basic set that our VM supports
+	&LiteralType{Value: vm.String("symbol")},
 )
 
 // --- Literal Types ---
@@ -121,42 +120,4 @@ func IsNullOrUndefined(t Type) bool {
 func IsLiteral(t Type) bool {
 	_, ok := t.(*LiteralType)
 	return ok
-}
-
-// GetTypeofResult returns the TypeScript-compatible string literal representing
-// the result of the typeof operator when applied to a value of the given type
-func (r *Relation) GetTypeofResult(t Type) Type {
-	// Widen the type first
-	widened := r.GetWidenedType(t)
-
-	switch widened {
-	case String:
-		return &LiteralType{Value: vm.String("string")}
-	case Number:
-		return &LiteralType{Value: vm.String("number")}
-	case BigInt:
-		return &LiteralType{Value: vm.String("bigint")}
-	case Boolean:
-		return &LiteralType{Value: vm.String("boolean")}
-	case Symbol:
-		return &LiteralType{Value: vm.String("symbol")}
-	case Undefined:
-		return &LiteralType{Value: vm.String("undefined")}
-	case Null:
-		return &LiteralType{Value: vm.String("object")} // typeof null === "object" in JS
-	}
-
-	// Handle other types
-	switch widened.(type) {
-	case *ObjectType:
-		if ObjectTypeIsCallable(widened.(*ObjectType)) {
-			return &LiteralType{Value: vm.String("function")}
-		}
-		return &LiteralType{Value: vm.String("object")}
-	case *ArrayType:
-		return &LiteralType{Value: vm.String("object")}
-	default:
-		// For unknown types, default to "object" (most conservative approach)
-		return &LiteralType{Value: vm.String("object")}
-	}
 }
