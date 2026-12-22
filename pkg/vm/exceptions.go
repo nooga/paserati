@@ -165,6 +165,15 @@ func (vm *VM) unwindException() bool {
 		fmt.Printf("[DEBUG unwindException] Starting unwind with frameCount=%d, crossedNative=%v\n",
 			vm.frameCount, vm.unwindingCrossedNative)
 	}
+	// A run that is to be stopped ends with the interrupt's error, whatever
+	// was thrown, and no handler sees it.
+	stopping := false
+	if vm.halt.Load() {
+		var v Value
+		if v, stopping = vm.interruptValue(); stopping {
+			vm.setException(v)
+		}
+	}
 	for vm.frameCount > 0 {
 		frame := &vm.frames[vm.frameCount-1]
 		frameName := "unknown"
@@ -187,7 +196,10 @@ func (vm *VM) unwindException() bool {
 		if lookupPC > 0 {
 			lookupPC--
 		}
-		handlers := vm.findAllExceptionHandlers(lookupPC)
+		var handlers []*ExceptionHandler
+		if !stopping {
+			handlers = vm.findAllExceptionHandlers(lookupPC)
+		}
 
 		if debugExceptions {
 			fmt.Printf("[DEBUG unwindException] Looking for handlers at IP %d, found %d handlers\n", frame.ip, len(handlers))

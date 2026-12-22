@@ -280,7 +280,7 @@ func (vm *VM) settleModule(ctx *ModuleContext) {
 
 // scheduleInRealm queues a job that runs in the realm current now.
 func (vm *VM) scheduleInRealm(job func()) {
-	vm.GetAsyncRuntime().ScheduleMicrotask(vm.bindRealm(job))
+	vm.EnqueueJob(vm.currentRealm, vm.bindRealm(job))
 }
 
 func (vm *VM) bindRealm(job func()) func() {
@@ -337,8 +337,8 @@ func (vm *VM) startAsyncModule(ctx *ModuleContext) {
 	})
 	rejected := vm.bindRealm(func() { vm.asyncModuleRejected(ctx, vm.thrownModuleFailure(reason)) })
 	state := body.addAwaitReactions(
-		PromiseReaction{Handler: Undefined, Resolve: func(Value) { fulfilled() }, Reject: func(Value) {}},
-		PromiseReaction{Handler: Undefined, Resolve: func(Value) {}, Reject: func(v Value) { reason = v; rejected() }},
+		PromiseReaction{Handler: Undefined, Resolve: func(Value) { fulfilled() }, Reject: func(Value) {}, realm: vm.currentRealm},
+		PromiseReaction{Handler: Undefined, Resolve: func(Value) {}, Reject: func(v Value) { reason = v; rejected() }, realm: vm.currentRealm},
 	)
 	if state != PromisePending {
 		vm.triggerPromiseReactions(body, state == PromiseFulfilled)
@@ -421,13 +421,21 @@ func (vm *VM) executeModule(modulePath string) *moduleFailure {
 		vm.evaluateModule(ctx)
 		root := ctx.evaluationRoot()
 		if !vm.runEventLoopUntil(func() bool { return root.evaluation.state != moduleEvaluatingAsync }) {
-			return vm.internalModuleFailure(topLevelAwaitStuck)
+			return vm.stuckModuleFailure()
 		}
 	}
 	if ctx.executed && len(ctx.exports) == 0 {
 		vm.collectModuleExports(modulePath, ctx)
 	}
 	return ctx.evaluation.failure
+}
+
+// stuckModuleFailure is why runEventLoopUntil gave up.
+func (vm *VM) stuckModuleFailure() *moduleFailure {
+	if v, ok := vm.interruptValue(); ok {
+		return vm.thrownModuleFailure(v)
+	}
+	return vm.internalModuleFailure(topLevelAwaitStuck)
 }
 
 const topLevelAwaitStuck = "Top-level await: promise remains pending with no microtasks to process"
@@ -470,7 +478,7 @@ func (vm *VM) evaluateEntryRequests(ctx *ModuleContext) *moduleFailure {
 	}
 	w.leave(ctx)
 	if !vm.runEventLoopUntil(func() bool { return e.pending == 0 || e.failure != nil }) {
-		return vm.internalModuleFailure(topLevelAwaitStuck)
+		return vm.stuckModuleFailure()
 	}
 	e.requestsDone = true
 	return e.failure
@@ -503,8 +511,16 @@ func (vm *VM) SettleExecutingModule(resolvedPath string, errs []errors.PaseratiE
 //go:noinline
 func (vm *VM) runEventLoopUntil(done func() bool) bool {
 	rt := vm.GetAsyncRuntime()
+	var own MicrotaskQueue
+	if vm.currentRealm != nil {
+		own = vm.currentRealm.Microtasks
+	}
 	for retries := 0; !done(); {
+		if vm.Interrupted() {
+			return false
+		}
 		switch {
+		case own != nil && own.RunUntilIdle():
 		case rt.RunNextTicks(), rt.RunUntilIdle(), rt.RunDueTimers(), rt.RunMacrotasks():
 		case rt.HasPendingExternalOps():
 			rt.WaitForExternalOp()

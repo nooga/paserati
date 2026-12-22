@@ -300,6 +300,10 @@ type VM struct {
 	// Cancellation support — written by Cancel() from any goroutine and read by
 	// the interpreter loop, so it must be atomic to satisfy the Go memory model.
 	cancelled atomic.Bool
+	// halt is what the run loop tests: cancelled, or a run is to be stopped
+	// (see interrupt.go).
+	halt       atomic.Bool
+	interrupts interrupts
 
 	// Cache statistics for debugging/profiling
 	cacheStats ICacheStats
@@ -1641,6 +1645,10 @@ func (vm *VM) Reset() {
 	vm.finallyDepth = 0
 	// Reset cancellation flag
 	vm.cancelled.Store(false)
+	vm.halt.Store(false)
+	vm.interrupts.mu.Lock()
+	vm.interrupts.scopes = nil
+	vm.interrupts.mu.Unlock()
 	// Clear regex cache to free memory from compiled regexes
 	vm.regexCache = nil
 }
@@ -1648,22 +1656,40 @@ func (vm *VM) Reset() {
 // Cancel signals the VM to stop execution at the next safe point. Safe to call
 // from any goroutine.
 func (vm *VM) Cancel() {
+	vm.interrupts.mu.Lock() // see pop in PushInterrupt
 	vm.cancelled.Store(true)
+	vm.halt.Store(true)
+	vm.interrupts.mu.Unlock()
 }
 
 // errCancelled is what CheckCancelled returns once Cancel has been called.
 var errCancelled = stderrors.New("VM execution cancelled")
 
-// CheckCancelled returns an error once Cancel has been called. Native
+// CheckCancelled returns an error once Cancel has been called, or while a run
+// is to be stopped (PushInterrupt). It is for the VM's goroutine. Native
 // builtins that loop over caller-controlled sizes poll it so a cancellation
 // takes effect inside the builtin, not only at the next instruction (#621).
 // Cheap enough to call per element.
 func (vm *VM) CheckCancelled() error {
+	if !vm.halt.Load() {
+		return nil
+	}
+	return vm.haltError()
+}
+
+func (vm *VM) haltError() error {
 	if vm.cancelled.Load() {
 		return errCancelled
 	}
+	if v, ok := vm.interruptValue(); ok {
+		return exceptionError{exception: v}
+	}
 	return nil
 }
+
+// Cancelled reports whether Cancel has been called. Safe to call from any
+// goroutine.
+func (vm *VM) Cancelled() bool { return vm.cancelled.Load() }
 
 // Interpret starts executing the given chunk of bytecode.
 // It sets up a new top-level frame for the chunk's execution
@@ -2153,7 +2179,11 @@ startExecution:
 		}
 
 		// Check for cancellation request
-		if vm.cancelled.Load() {
+		if vm.halt.Load() {
+			if !vm.cancelled.Load() {
+				vm.throwInterrupt(frame, ip)
+				return InterpretRuntimeError, Undefined
+			}
 			frame.ip = ip
 			status := vm.runtimeError("VM execution cancelled")
 			return status, Undefined
@@ -16371,6 +16401,7 @@ startExecution:
 				var tlaResult Value
 				awaitDisposition := awaitedPromise.addAwaitReactions(
 					PromiseReaction{
+						realm:   vm.currentRealm,
 						Handler: Undefined,
 						Resolve: func(value Value) {
 							tlaState, tlaResult = PromiseFulfilled, value
@@ -16379,6 +16410,7 @@ startExecution:
 						Reject: func(Value) {},
 					},
 					PromiseReaction{
+						realm:   vm.currentRealm,
 						Handler: Undefined,
 						Resolve: func(Value) {},
 						Reject: func(reason Value) {
@@ -16395,6 +16427,10 @@ startExecution:
 				}
 				if !vm.runEventLoopUntil(func() bool { return resumed }) {
 					frame.ip = ip
+					if vm.Interrupted() {
+						vm.throwInterrupt(frame, ip)
+						return InterpretRuntimeError, Undefined
+					}
 					status := vm.runtimeError(topLevelAwaitStuck)
 					return status, Undefined
 				}
@@ -16512,6 +16548,7 @@ startExecution:
 			// rt.ScheduleMicrotask, so that guarantee still holds here.
 			awaitState := awaitedPromise.addAwaitReactions(
 				PromiseReaction{
+					realm:   vm.currentRealm,
 					Handler: Undefined, // No user handler - internal resumption
 					Resolve: func(value Value) {
 						// Resume async function with fulfilled value
@@ -16547,6 +16584,7 @@ startExecution:
 				},
 				// Note: For no-handler pass-through, triggerPromiseReactions calls Reject, not Resolve
 				PromiseReaction{
+					realm:   vm.currentRealm,
 					Handler: Undefined, // No user handler - internal resumption
 					Resolve: func(reason Value) {
 						// Not called for rejection pass-through
