@@ -272,18 +272,15 @@ func (r *Realm) InitializeSymbols() {
 
 // GetGlobal retrieves a global variable by name from this realm.
 func (r *Realm) GetGlobal(name string) (Value, bool) {
-	if r.Heap.nameToIndex == nil {
-		return Undefined, false
-	}
-	index, exists := r.Heap.nameToIndex[name]
-	if !exists {
-		return Undefined, false
-	}
-	return r.Heap.Get(index)
+	return r.Heap.named(name)
 }
 
 // SetGlobal sets a global variable in this realm.
 func (r *Realm) SetGlobal(name string, value Value) {
+	if g := r.Heap.follows; g != nil && !r.Heap.IsLexical(name) {
+		g.SetOwn(name, value)
+		return
+	}
 	if r.Heap.nameToIndex == nil {
 		r.Heap.nameToIndex = make(map[string]int)
 	}

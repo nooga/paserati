@@ -251,7 +251,7 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 				_, exists := vm.heap.nameToIndex[propName]
 				fmt.Printf("[DEBUG opSetProp] Heap check for %q: exists=%v\n", propName, exists)
 			}
-			if globalIdx, exists := vm.heap.nameToIndex[propName]; exists {
+			if globalIdx, exists := vm.heap.PropertySlot(propName); exists {
 				// Check if the property is writable before updating
 				// Global constants like undefined, NaN, Infinity are non-writable
 				i := po.shape.lookupStringField(propName)
@@ -273,9 +273,8 @@ func (vm *VM) opSetProp(ip int, objVal *Value, propName string, valueToSet *Valu
 						return true, InterpretOK, *valueToSet
 					}
 				} else {
-					// No such property yet. A slot in use is a top-level let,
-					// const or class of that name, which the new property does
-					// not touch; anything on the prototype chain (an inherited
+					// No such property yet. A slot in use is not a property's,
+					// and the new property does not touch it; anything on the prototype chain (an inherited
 					// setter) or a non-extensible global object also needs the
 					// ordinary [[Set]].
 					ordinary = vm.heap.IsInitialized(globalIdx) || !po.IsExtensible() || po.Has(propName)

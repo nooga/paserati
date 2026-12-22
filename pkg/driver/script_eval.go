@@ -92,22 +92,10 @@ func scriptDeclaredNames(prog *parser.Program) (lex, vars, funcs []string) {
 
 // globalLexicallyDeclared reports whether name is a binding of the realm's
 // global declarative record (a top-level let/const/class of an earlier
-// Script): it has a global slot but, unlike var and function bindings, no
-// property on the global object.
+// Script).
 func (p *Paserati) globalLexicallyDeclared(name string) bool {
 	heap := p.vmInstance.GetHeap()
-	if heap == nil {
-		return false
-	}
-	idx, ok := heap.GetNameToIndex()[name]
-	if !ok {
-		return false
-	}
-	if _, exists := heap.Get(idx); !exists {
-		return false
-	}
-	g := p.vmInstance.GlobalObject
-	return g != nil && !g.HasOwn(name)
+	return heap != nil && heap.IsLexical(name)
 }
 
 // globalDeclarationInstantiation performs the checks of ECMA-262

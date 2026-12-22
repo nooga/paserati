@@ -1487,15 +1487,10 @@ func (vm *VM) SetImportMetaBaseDir(baseDir string) {
 
 // GetGlobal retrieves a global variable by name
 func (vm *VM) GetGlobal(name string) (Value, bool) {
-	// Attempt to resolve by a name->index map if the heap exposes one
-	if vm != nil && vm.heap != nil {
-		if nm, ok := any(vm.heap).(interface{ GetNameToIndex() map[string]int }); ok {
-			if idx, exists := nm.GetNameToIndex()[name]; exists {
-				return vm.heap.Get(idx)
-			}
-		}
+	if vm == nil || vm.heap == nil {
+		return Undefined, false
 	}
-	return Undefined, false
+	return vm.heap.named(name)
 }
 
 // GetGlobalByIndex retrieves a global value by its index
@@ -1507,7 +1502,7 @@ func (vm *VM) GetGlobalByIndex(index int) (Value, bool) {
 // This is called after indirect eval execution to make var declarations accessible via globalThis
 // Only syncs user-defined globals (indices >= builtinCount)
 func (vm *VM) SyncHeapToGlobalObject() {
-	if vm.heap == nil || vm.GlobalObject == nil {
+	if vm.heap == nil || vm.GlobalObject == nil || vm.heap.follows != nil {
 		return
 	}
 
@@ -1523,7 +1518,7 @@ func (vm *VM) SyncHeapToGlobalObject() {
 		// modules from aliasing the same slot (#103). That key is an internal
 		// heap-allocator detail, never a real property name - skip it here so
 		// it can't leak onto globalThis as an enumerable property.
-		if strings.Contains(name, "\x00") {
+		if strings.Contains(name, "\x00") || vm.heap.isLexical(idx) {
 			continue
 		}
 
@@ -1780,12 +1775,7 @@ func (vm *VM) Interpret(chunk *Chunk) (Value, []errors.PaseratiError) {
 	} else {
 		// Normal script: align with JS semantics: top-level this is global object in non-strict script
 		// Use globalThis if available, otherwise undefined
-		globalThisVal, _ := vm.GetGlobal("globalThis")
-		if globalThisVal == Undefined {
-			frame.thisValue = Undefined
-		} else {
-			frame.thisValue = globalThisVal
-		}
+		frame.thisValue = vm.scriptThis()
 	}
 	// Check if we have a caller's homeObject from direct eval (for super property access)
 	if vm.evalCallerHomeObject.Type() != TypeUndefined {
@@ -2689,8 +2679,9 @@ startExecution:
 					registers[destReg] = String("undefined")
 				}
 			} else {
-				// Identifier not found - return "undefined" without throwing ReferenceError
-				registers[destReg] = String("undefined")
+				// Unresolvable gives "undefined", without a ReferenceError.
+				v, _ := vm.heap.fallbackNamed(identifierName)
+				registers[destReg] = String(getTypeofString(v))
 			}
 
 		case OpToNumber:
@@ -4082,11 +4073,13 @@ startExecution:
 					// But ONLY if the property doesn't exist on the object itself
 					// This handles the case where var x is declared but not yet assigned
 					if !hasProperty && plainObj == vm.GlobalObject {
-						if idx, exists := vm.heap.nameToIndex[propKey]; exists {
+						if idx, exists := vm.heap.PropertySlot(propKey); exists {
 							// Only consider user-defined globals (not builtins) that are initialized
 							if idx >= vm.heap.builtinCount && vm.heap.IsInitialized(idx) {
 								hasProperty = true
 							}
+						} else {
+							_, hasProperty = vm.heap.fallbackNamed(propKey)
 						}
 					}
 				case TypeDictObject:
@@ -14288,6 +14281,9 @@ startExecution:
 						vm.globalsFromGlobalObject[globalIdx] = true
 					}
 				}
+				if !exists {
+					value, exists = vm.heap.fallbackGlobal(int(globalIdx))
+				}
 			}
 
 			if !exists {
@@ -14418,6 +14414,15 @@ startExecution:
 
 			// NO TDZ check - this is the declaration initializing the variable
 			value := registers[srcReg]
+			if vm.heap.follows != nil && !vm.heap.isLexical(int(globalIdx)) && !function.Chunk.IsModule {
+				switch vm.storeUnboundGlobal(frame, ip, int(globalIdx), value, function.Chunk) {
+				case storeReload:
+					goto reloadFrame
+				case storeExit:
+					return InterpretRuntimeError, Undefined
+				}
+				continue
+			}
 			// A `let`/`const`/`var` declaration establishes a brand new binding
 			// at this name, which fully replaces whatever was there before -
 			// including a pre-existing non-configurable built-in global (e.g.
@@ -16809,7 +16814,7 @@ startExecution:
 					// Global var declarations and function declarations are stored in heap
 					// and marked as non-configurable (DontDelete) per ECMAScript spec
 					if po == vm.GlobalObject {
-						if idx, exists := vm.heap.GetNameToIndex()[propName]; exists {
+						if idx, exists := vm.heap.PropertySlot(propName); exists {
 							if !vm.heap.IsConfigurable(idx) {
 								// Property is non-configurable in heap - cannot delete
 								// In strict mode, throw TypeError
@@ -16880,11 +16885,7 @@ startExecution:
 					success = po.DeleteOwn(propName)
 					// If this is the GlobalObject, also mark the heap entry as deleted
 					if success && po == vm.GlobalObject {
-						if idx, exists := vm.heap.GetNameToIndex()[propName]; exists {
-							if vm.heap.Delete(idx) {
-								vm.unmirrorGlobalVar(idx)
-							}
-						}
+						vm.GlobalPropertyDeleted(propName)
 					}
 				} else if obj.Type() == TypeDictObject {
 					d := obj.AsDictObject()
@@ -17365,7 +17366,7 @@ startExecution:
 						// For GlobalObject, check the heap's configurable flag first
 						// Global var declarations are non-configurable (DontDelete) per ECMAScript
 						if po == vm.GlobalObject {
-							if idx, exists := vm.heap.GetNameToIndex()[propName]; exists {
+							if idx, exists := vm.heap.PropertySlot(propName); exists {
 								if !vm.heap.IsConfigurable(idx) {
 									// Property is non-configurable in heap - cannot delete
 									// In strict mode, throw TypeError
@@ -17434,11 +17435,7 @@ startExecution:
 						success = po.DeleteOwn(propName)
 						// GlobalThis special case: keep heap in sync
 						if success && po == vm.GlobalObject {
-							if idx, exists := vm.heap.GetNameToIndex()[propName]; exists {
-								if vm.heap.Delete(idx) {
-									vm.unmirrorGlobalVar(idx)
-								}
-							}
+							vm.GlobalPropertyDeleted(propName)
 						}
 					}
 				}
@@ -17660,12 +17657,7 @@ startExecution:
 			heapIdx := (uint16(code[ip+1]) << 8) | uint16(code[ip+2]) // Big-endian
 			ip += 3
 
-			// Try to delete from heap - returns false if non-configurable
-			success := vm.heap.Delete(int(heapIdx))
-			if success {
-				vm.unmirrorGlobalVar(int(heapIdx))
-			}
-			registers[destReg] = BooleanValue(success)
+			registers[destReg] = BooleanValue(vm.deleteGlobal(int(heapIdx)))
 
 		case OpPushPrivateEnv:
 			vm.pushPrivateEnv(closure, int(uint16(code[ip])<<8|uint16(code[ip+1])))
@@ -17673,6 +17665,10 @@ startExecution:
 
 		case OpPopPrivateEnv:
 			vm.popPrivateEnv()
+
+		case OpDeclareLexical:
+			vm.declareLexical(int(uint16(code[ip])<<8 | uint16(code[ip+1])))
+			ip += 2
 
 		case OpDeclareGlobal:
 			globalIdx := int(uint16(code[ip])<<8 | uint16(code[ip+1]))
@@ -17682,6 +17678,14 @@ startExecution:
 			ip += 6
 			name := constants[nameIdx].AsString()
 			if flags&DeclareGlobalCheck != 0 {
+				if vm.heap.isLexical(globalIdx) {
+					frame.ip = ip
+					vm.ThrowSyntaxError(fmt.Sprintf("Identifier '%s' has already been declared", name))
+					if vm.unwinding {
+						return InterpretRuntimeError, Undefined
+					}
+					goto reloadFrame
+				}
 				isFunc := flags&DeclareGlobalFunction != 0
 				if (isFunc && !vm.canDeclareGlobalFunction(name)) || (!isFunc && !vm.canDeclareGlobalVar(globalIdx, name)) {
 					frame.ip = ip
