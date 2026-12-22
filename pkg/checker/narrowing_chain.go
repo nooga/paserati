@@ -1,0 +1,300 @@
+package checker
+
+import (
+	"strings"
+
+	"github.com/nooga/paserati/pkg/parser"
+	"github.com/nooga/paserati/pkg/types"
+)
+
+// discriminantAccess splits a property access by a known name into the object
+// and the name. chained is true when the access itself is `?.`: it then reads
+// undefined from a nullish object.
+func discriminantAccess(expr parser.Expression) (object parser.Expression, prop string, chained, ok bool) {
+	var key parser.Expression
+	switch e := expr.(type) {
+	case *parser.MemberExpression:
+		object, key = e.Object, e.Property
+	case *parser.OptionalChainingExpression:
+		if e.Continuation != nil {
+			return nil, "", false, false
+		}
+		object, key, chained = e.Object, e.Property, true
+	case *parser.IndexExpression:
+		if lit, isLit := e.Index.(*parser.StringLiteral); isLit {
+			return e.Left, lit.Value, false, true
+		}
+	case *parser.OptionalIndexExpression:
+		if lit, isLit := e.Index.(*parser.StringLiteral); isLit && e.Continuation == nil {
+			return e.Object, lit.Value, true, true
+		}
+	}
+	if id, isIdent := key.(*parser.Identifier); isIdent && object != nil {
+		return object, id.Value, chained, true
+	}
+	return nil, "", false, false
+}
+
+// discriminantGuard is the guard `object.prop === value` puts on object, nil
+// when object is not a reference.
+func (c *Checker) discriminantGuard(access parser.Expression, value types.Type, negated bool) *TypeGuard {
+	object, prop, chained, ok := discriminantAccess(access)
+	if !ok {
+		return nil
+	}
+	key := expressionToNarrowingKey(object)
+	if key == "" {
+		return nil
+	}
+	return &TypeGuard{
+		VariableName:      key,
+		IsNegated:         negated,
+		DiscriminantProp:  prop,
+		DiscriminantValue: value,
+		Optional:          chained,
+	}
+}
+
+// discriminantKeeps reports whether a union member can still be the object of
+// a discriminant guard once the guard holds, or once it does not (tsc's
+// narrowTypeByDiscriminant).
+func (c *Checker) discriminantKeeps(member types.Type, guard *TypeGuard, holds bool) bool {
+	propType, optional, exists := c.discriminantProperty(member, guard.DiscriminantProp)
+	if isNullish(member) {
+		if !guard.Optional {
+			return !holds
+		}
+		propType, exists = types.Undefined, true
+	}
+	if !exists {
+		return !holds
+	}
+	if optional {
+		propType = types.NewUnionType(propType, types.Undefined)
+	}
+	if guard.DiscriminantValue == falsyDiscriminant {
+		if holds {
+			return types.ExtractFalsyTypes(propType) != types.Never
+		}
+		return types.RemoveFalsyTypes(propType) != types.Never
+	}
+	if holds {
+		return c.canHoldValue(propType, guard.DiscriminantValue)
+	}
+	// Only a property that can be nothing but the value rules a member out.
+	for _, p := range unionMembers(propType) {
+		if !isUnitType(p) || !c.canHoldValue(guard.DiscriminantValue, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// canHoldValue reports whether a reference of type t can hold one of the unit
+// types value is made of.
+func (c *Checker) canHoldValue(t, value types.Type) bool {
+	for _, v := range unionMembers(value) {
+		if c.rel.IsAssignable(v, t) {
+			return true
+		}
+	}
+	return false
+}
+
+func unionMembers(t types.Type) []types.Type {
+	if u, ok := t.(*types.UnionType); ok {
+		return u.Types
+	}
+	return []types.Type{t}
+}
+
+// filterByDiscriminant is the members of u a discriminant guard leaves, nil
+// when no member is known to satisfy it.
+func (c *Checker) filterByDiscriminant(u *types.UnionType, guard *TypeGuard, holds bool) types.Type {
+	var kept []types.Type
+	for _, m := range u.Types {
+		if c.discriminantKeeps(m, guard, holds) {
+			kept = append(kept, m)
+		}
+	}
+	switch {
+	case len(kept) > 0:
+		return types.NewUnionType(kept...)
+	case holds:
+		return nil // likelier a property type we do not know than a real never
+	}
+	return types.Never
+}
+
+// chainReceivers are the operands that `?.` tests in an optional chain, the
+// innermost first; none when expr is not one.
+func chainReceivers(expr parser.Expression) []parser.Expression {
+	var object parser.Expression
+	switch e := expr.(type) {
+	case *parser.OptionalChainingExpression:
+		object = e.Object
+	case *parser.OptionalIndexExpression:
+		object = e.Object
+	case *parser.OptionalCallExpression:
+		object = e.Function
+	default:
+		return nil
+	}
+	return append(chainReceivers(object), object)
+}
+
+// chainContainment finds the optional chain a condition proves to have run to
+// its end, so that nothing it tests with `?.` is nullish, and whether it
+// proves that by holding or by failing (tsc's
+// narrowTypeByOptionalChainContainment).
+func (c *Checker) chainContainment(condition parser.Expression) (chain parser.Expression, whenHolds bool) {
+	infix, ok := condition.(*parser.InfixExpression)
+	if !ok {
+		return nil, false
+	}
+	switch infix.Operator {
+	case "instanceof":
+		if chainReceivers(infix.Left) != nil {
+			return infix.Left, true
+		}
+		return nil, false
+	case "===", "==", "!==", "!=":
+	default:
+		return nil, false
+	}
+	equals := infix.Operator == "===" || infix.Operator == "=="
+	loose := len(infix.Operator) == 2
+	for _, side := range [][2]parser.Expression{{infix.Left, infix.Right}, {infix.Right, infix.Left}} {
+		if typeof, isTypeof := side[0].(*parser.TypeofExpression); isTypeof {
+			if text, isLit := staticStringLiteralValue(side[1]); isLit && chainReceivers(typeof.Operand) != nil {
+				return typeof.Operand, equals == (text != "undefined")
+			}
+			continue
+		}
+		if chainReceivers(side[0]) == nil {
+			continue
+		}
+		value := c.literalToType(side[1])
+		if value == nil {
+			value = side[1].GetComputedType()
+		}
+		if value == nil {
+			continue
+		}
+		never, always := true, true // whether the value is a skipped chain's undefined
+		for _, m := range unionMembers(value) {
+			switch {
+			case m == types.Undefined || m == types.Void || loose && m == types.Null:
+				never = false
+			case m == types.Any || m == types.Unknown || c.typeContainsTypeParameter(m):
+				never, always = false, false
+			default:
+				always = false
+			}
+		}
+		switch {
+		case never:
+			return side[0], equals
+		case always:
+			return side[0], !equals
+		}
+	}
+	return nil, false
+}
+
+// narrowChainReceivers removes null and undefined from every operand chain
+// tests with `?.`; nil when none of them had any.
+func (c *Checker) narrowChainReceivers(chain parser.Expression) *Environment {
+	saved := c.env
+	defer func() { c.env = saved }()
+	var narrowed *Environment
+	for _, receiver := range chainReceivers(chain) {
+		key := expressionToNarrowingKey(receiver)
+		if key == "" {
+			continue
+		}
+		member := strings.Contains(key, ".")
+		var t types.Type
+		var isConst bool
+		if member {
+			t = c.memberRefType(key)
+		} else {
+			t, isConst, _ = c.env.Resolve(key)
+			if live, ok := c.overlayFor(key); ok {
+				t = live
+			}
+		}
+		if t == nil {
+			continue
+		}
+		hasNull, hasUndefined, rest := nullishFacts(t)
+		if !hasNull && !hasUndefined || rest == types.Never {
+			continue
+		}
+		narrowed = NewEnclosedEnvironment(c.env)
+		if member {
+			narrowed.narrowings[key] = rest
+		} else {
+			narrowed.Define(key, rest, isConst)
+		}
+		c.env = narrowed
+	}
+	return narrowed
+}
+
+// applyChainGuard applies a guard whose condition also proves something about
+// the operands of an optional chain: those first, then the guard proper.
+func (c *Checker) applyChainGuard(guard *TypeGuard, holds bool, apply func(*TypeGuard) *Environment) *Environment {
+	rest := *guard
+	rest.Chain = nil
+	var env *Environment
+	if guard.ChainWhenHolds == holds {
+		env = c.narrowChainReceivers(guard.Chain)
+	}
+	if rest.VariableName == "" {
+		return env
+	}
+	saved := c.env
+	defer func() { c.env = saved }()
+	if env != nil {
+		c.env = env
+	}
+	if narrowed := apply(&rest); narrowed != nil {
+		return narrowed
+	}
+	return env
+}
+
+// truthyDiscriminantEnv narrows the object of a property access found truthy
+// to the union members where the property is a truthy literal.
+func (c *Checker) truthyDiscriminantEnv(access parser.Expression) *Environment {
+	object, prop, _, ok := discriminantAccess(access)
+	if !ok {
+		return nil
+	}
+	key := expressionToNarrowingKey(object)
+	if key == "" || strings.Contains(key, ".") {
+		return nil
+	}
+	t, isConst, found := c.env.Resolve(key)
+	union, isUnion := t.(*types.UnionType)
+	if !found || !isUnion {
+		return nil
+	}
+	var kept []types.Type
+	for _, m := range union.Types {
+		if obj, ok := c.resolveObjectTypeForNarrowing(m); ok {
+			if lit, ok := obj.Props()[prop].(*types.LiteralType); ok && lit.Value.IsTruthy() {
+				kept = append(kept, m)
+			}
+		}
+	}
+	if len(kept) == 0 || len(kept) == len(union.Types) {
+		return nil
+	}
+	env := NewEnclosedEnvironment(c.env)
+	if !env.Define(key, types.NewUnionType(kept...), isConst) {
+		return nil
+	}
+	return env
+}

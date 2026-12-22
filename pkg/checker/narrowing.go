@@ -12,15 +12,17 @@ import (
 
 // TypeGuard represents a detected type guard pattern
 type TypeGuard struct {
-	VariableName             string            // The variable being narrowed (e.g., "x" or "this.value" or "obj.prop")
-	NarrowedType             types.Type        // The type it's narrowed to (e.g., types.String)
-	IsNegated                bool              // true for !== checks, false for === checks
-	DiscriminantProp         string            // For discriminated unions: the property being checked (e.g., "kind")
-	DiscriminantValue        types.Type        // For discriminated unions: the value being compared (e.g., literal "num")
-	OptionalChainingBaseExpr parser.Expression // For optional chaining guards: the base object expression (e.g., "opts" in "opts?.prop")
-	Instanceof               bool              // an instanceof guard: members narrow by derivation, not assignability
-	Predicate                bool              // a type predicate call: the false branch drops members assignable to NarrowedType
-	Also                     *TypeGuard        // a second narrowing the same condition implies (`x.p === undefined` also discriminates x)
+	VariableName      string            // The variable being narrowed (e.g., "x" or "this.value" or "obj.prop")
+	NarrowedType      types.Type        // The type it's narrowed to (e.g., types.String)
+	IsNegated         bool              // true for !== checks, false for === checks
+	DiscriminantProp  string            // For discriminated unions: the property being checked (e.g., "kind")
+	DiscriminantValue types.Type        // For discriminated unions: the value being compared (e.g., literal "num")
+	Instanceof        bool              // an instanceof guard: members narrow by derivation, not assignability
+	Predicate         bool              // a type predicate call: the false branch drops members assignable to NarrowedType
+	Optional          bool              // the discriminant is read with `?.`: a nullish object gives undefined
+	Chain             parser.Expression // an optional chain the condition proves to have run to its end
+	ChainWhenHolds    bool              // whether it proves that by holding, or by failing
+	Also              *TypeGuard        // a second narrowing the same condition implies (`x.p === undefined` also discriminates x)
 }
 
 type typePredicateSignature struct {
@@ -62,20 +64,10 @@ func predicateArgumentIndex(predSig *typePredicateSignature, argCount int) int {
 // isMemberOrOptionalChaining checks if an expression is a MemberExpression or OptionalChainingExpression
 func isMemberOrOptionalChaining(expr parser.Expression) bool {
 	switch expr.(type) {
-	case *parser.MemberExpression, *parser.IndexExpression, *parser.OptionalChainingExpression:
+	case *parser.MemberExpression, *parser.IndexExpression, *parser.OptionalChainingExpression, *parser.OptionalIndexExpression:
 		return true
 	}
 	return false
-}
-
-// extractOptionalChainingBase returns the base object expression if the expression is
-// an OptionalChainingExpression, or nil otherwise. This is used to back-propagate
-// narrowing to the base object (e.g., narrowing "opts" when "opts?.prop !== undefined").
-func extractOptionalChainingBase(expr parser.Expression) parser.Expression {
-	if optChain, ok := expr.(*parser.OptionalChainingExpression); ok {
-		return optChain.Object
-	}
-	return nil
 }
 
 // expressionToNarrowingKey converts an expression to a string key for narrowing.
@@ -121,7 +113,21 @@ func expressionToNarrowingKey(expr parser.Expression) string {
 			return ""
 		}
 		if propIdent, ok := e.Property.(*parser.Identifier); ok {
-			return objectKey + "." + propIdent.Value
+			return continuedKey(objectKey+"."+propIdent.Value, e.Continuation)
+		}
+		return ""
+	case *parser.OptionalIndexExpression:
+		objectKey := expressionToNarrowingKey(e.Object)
+		if objectKey == "" {
+			return ""
+		}
+		if stringIndex, ok := e.Index.(*parser.StringLiteral); ok {
+			return continuedKey(objectKey+"."+stringIndex.Value, e.Continuation)
+		}
+		return ""
+	case *parser.ChainBase:
+		if e.Operand != nil {
+			return expressionToNarrowingKey(e.Operand)
 		}
 		return ""
 	default:
@@ -130,19 +136,58 @@ func expressionToNarrowingKey(expr parser.Expression) string {
 	}
 }
 
-// detectTypeGuard analyzes a condition expression to detect type guard patterns like:
+// continuedKey extends the key of an optional chain's head with the plain
+// property reads that follow it (`.c` in `a?.b.c`), whose innermost receiver
+// is nil in the tree.
+func continuedKey(head string, cont parser.Expression) string {
+	switch e := cont.(type) {
+	case nil:
+		return head
+	case *parser.MemberExpression:
+		if base := continuedKey(head, e.Object); base != "" {
+			if prop, ok := e.Property.(*parser.Identifier); ok {
+				return base + "." + prop.Value
+			}
+		}
+	case *parser.IndexExpression:
+		if base := continuedKey(head, e.Left); base != "" {
+			if index, ok := e.Index.(*parser.StringLiteral); ok {
+				return base + "." + index.Value
+			}
+		}
+	}
+	return ""
+}
+
+// detectTypeGuard finds the narrowing a condition implies, on the reference
+// it tests and on the operands of an optional chain it proves non-nullish.
+func (c *Checker) detectTypeGuard(condition parser.Expression) *TypeGuard {
+	guard := c.detectReferenceGuard(condition)
+	chain, whenHolds := c.chainContainment(condition)
+	if chain == nil {
+		return guard
+	}
+	if guard == nil {
+		guard = &TypeGuard{}
+	}
+	guard.Chain, guard.ChainWhenHolds = chain, whenHolds
+	return guard
+}
+
+// detectReferenceGuard analyzes a condition expression to detect type guard patterns like:
 // typeof x === "string"
 // typeof obj === "number"
 // x === "foo" (literal narrowing)
 // "bar" === y (literal narrowing)
 // isString(x) (type predicate function calls)
 // x && typeof x === "object" (compound conditions)
-func (c *Checker) detectTypeGuard(condition parser.Expression) *TypeGuard {
+func (c *Checker) detectReferenceGuard(condition parser.Expression) *TypeGuard {
 	// Handle ! prefix: unwrap and flip IsNegated
 	if prefixExpr, ok := condition.(*parser.PrefixExpression); ok && prefixExpr.Operator == "!" {
 		guard := c.detectTypeGuard(prefixExpr.Right)
 		if guard != nil {
 			guard.IsNegated = !guard.IsNegated
+			guard.ChainWhenHolds = !guard.ChainWhenHolds
 			return guard
 		}
 		if ident, ok := prefixExpr.Right.(*parser.Identifier); ok {
@@ -150,10 +195,8 @@ func (c *Checker) detectTypeGuard(condition parser.Expression) *TypeGuard {
 				return guard
 			}
 		}
-		if member, ok := prefixExpr.Right.(*parser.MemberExpression); ok {
-			if guard := c.falsyDiscriminantGuard(member); guard != nil {
-				return guard
-			}
+		if guard := c.falsyDiscriminantGuard(prefixExpr.Right); guard != nil {
+			return guard
 		}
 	}
 
@@ -220,7 +263,9 @@ func (c *Checker) detectTypeGuard(condition parser.Expression) *TypeGuard {
 								IsNegated:    false,
 								Predicate:    !predSig.predicate.Asserts,
 							}
-							guard.OptionalChainingBaseExpr = extractOptionalChainingBase(arg)
+							if chainReceivers(arg) != nil && !c.canHoldValue(guard.NarrowedType, types.Undefined) {
+								guard.Chain, guard.ChainWhenHolds = arg, true
+							}
 							return guard
 						}
 					}
@@ -346,11 +391,10 @@ func (c *Checker) detectTypeGuard(condition parser.Expression) *TypeGuard {
 									key, narrowedType.String())
 							}
 							return &TypeGuard{
-								VariableName:             key,
-								NarrowedType:             narrowedType,
-								IsNegated:                isNegative,
-								OptionalChainingBaseExpr: extractOptionalChainingBase(infix.Left),
-								Also:                     c.nullishDiscriminantGuard(infix.Left, narrowedType, isNegative),
+								VariableName: key,
+								NarrowedType: narrowedType,
+								IsNegated:    isNegative,
+								Also:         c.nullishDiscriminantGuard(infix.Left, narrowedType, isNegative),
 							}
 						}
 					}
@@ -367,11 +411,10 @@ func (c *Checker) detectTypeGuard(condition parser.Expression) *TypeGuard {
 								narrowedType = types.NewUnionType(types.Null, types.Undefined)
 							}
 							return &TypeGuard{
-								VariableName:             key,
-								NarrowedType:             narrowedType,
-								IsNegated:                isNegative,
-								OptionalChainingBaseExpr: extractOptionalChainingBase(infix.Right),
-								Also:                     c.nullishDiscriminantGuard(infix.Right, narrowedType, isNegative),
+								VariableName: key,
+								NarrowedType: narrowedType,
+								IsNegated:    isNegative,
+								Also:         c.nullishDiscriminantGuard(infix.Right, narrowedType, isNegative),
 							}
 						}
 					}
@@ -380,46 +423,16 @@ func (c *Checker) detectTypeGuard(condition parser.Expression) *TypeGuard {
 
 			// Pattern 3.5b: member.property === literal (discriminated union narrowing)
 			// e.g., expr.kind === "num" narrows expr to the union member where kind is "num"
-			if memberExpr, ok := infix.Left.(*parser.MemberExpression); ok {
-				if propIdent, ok := memberExpr.Property.(*parser.Identifier); ok {
-					if discriminantValue := c.literalToType(infix.Right); discriminantValue != nil {
-						baseKey := expressionToNarrowingKey(memberExpr.Object)
-						if baseKey != "" {
-							if checkerDebug {
-								debugPrintf("// [detectTypeGuard] Discriminated union pattern: %s.%s === %s\n",
-									baseKey, propIdent.Value, discriminantValue.String())
-							}
-							return &TypeGuard{
-								VariableName:      baseKey,
-								NarrowedType:      nil, // Will be computed during narrowing
-								IsNegated:         isNegative,
-								DiscriminantProp:  propIdent.Value,
-								DiscriminantValue: discriminantValue,
-							}
-						}
-					}
+			if value := c.literalToType(infix.Right); value != nil {
+				if guard := c.discriminantGuard(infix.Left, value, isNegative); guard != nil {
+					return guard
 				}
 			}
 
 			// Pattern 3.6: literal === member.property (discriminated union, reversed)
-			if memberExpr, ok := infix.Right.(*parser.MemberExpression); ok {
-				if propIdent, ok := memberExpr.Property.(*parser.Identifier); ok {
-					if discriminantValue := c.literalToType(infix.Left); discriminantValue != nil {
-						baseKey := expressionToNarrowingKey(memberExpr.Object)
-						if baseKey != "" {
-							if checkerDebug {
-								debugPrintf("// [detectTypeGuard] Discriminated union pattern (reversed): %s === %s.%s\n",
-									discriminantValue.String(), baseKey, propIdent.Value)
-							}
-							return &TypeGuard{
-								VariableName:      baseKey,
-								NarrowedType:      nil, // Will be computed during narrowing
-								IsNegated:         isNegative,
-								DiscriminantProp:  propIdent.Value,
-								DiscriminantValue: discriminantValue,
-							}
-						}
-					}
+			if value := c.literalToType(infix.Left); value != nil {
+				if guard := c.discriminantGuard(infix.Right, value, isNegative); guard != nil {
+					return guard
 				}
 			}
 		}
@@ -671,6 +684,9 @@ func (c *Checker) applyTypeNarrowing(guard *TypeGuard) *Environment {
 	if guard == nil {
 		return nil
 	}
+	if guard.Chain != nil {
+		return c.applyChainGuard(guard, true, c.applyTypeNarrowing)
+	}
 	if guard.Also != nil {
 		return c.applyGuardPair(guard, c.applyTypeNarrowing)
 	}
@@ -752,23 +768,7 @@ func (c *Checker) applyPositiveTypeNarrowing(guard *TypeGuard) *Environment {
 
 			// The original type must be a union for discriminated narrowing
 			if unionType, ok := originalType.(*types.UnionType); ok {
-				var matchingMembers []types.Type
-				for _, memberType := range unionType.Types {
-					if c.memberMatchesDiscriminant(memberType, guard.DiscriminantProp, guard.DiscriminantValue) {
-						matchingMembers = append(matchingMembers, memberType)
-						if checkerDebug {
-							debugPrintf("// [TypeNarrowing] Member expr union member matches discriminant: %s\n", memberType.String())
-						}
-					}
-				}
-
-				if len(matchingMembers) > 0 {
-					if len(matchingMembers) == 1 {
-						narrowedType = matchingMembers[0]
-					} else {
-						narrowedType = types.NewUnionType(matchingMembers...)
-					}
-				}
+				narrowedType = c.filterByDiscriminant(unionType, guard, true)
 			}
 
 			if narrowedType == nil {
@@ -844,25 +844,7 @@ func (c *Checker) applyPositiveTypeNarrowing(guard *TypeGuard) *Environment {
 
 		// The original type must be a union for discriminated narrowing
 		if unionType, ok := originalType.(*types.UnionType); ok {
-			var matchingMembers []types.Type
-			for _, memberType := range unionType.Types {
-				// Check if this union member has the discriminant property with a matching value
-				if c.memberMatchesDiscriminant(memberType, guard.DiscriminantProp, guard.DiscriminantValue) {
-					matchingMembers = append(matchingMembers, memberType)
-					if checkerDebug {
-						debugPrintf("// [TypeNarrowing] Union member matches discriminant: %s\n", memberType.String())
-					}
-				}
-			}
-
-			if len(matchingMembers) > 0 {
-				var narrowedType types.Type
-				if len(matchingMembers) == 1 {
-					narrowedType = matchingMembers[0]
-				} else {
-					narrowedType = types.NewUnionType(matchingMembers...)
-				}
-
+			if narrowedType := c.filterByDiscriminant(unionType, guard, true); narrowedType != nil {
 				if checkerDebug {
 					debugPrintf("// [TypeNarrowing] Narrowed '%s' to discriminated type: %s\n",
 						guard.VariableName, narrowedType.String())
@@ -1219,6 +1201,9 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 	if guard == nil {
 		return nil
 	}
+	if guard.Chain != nil {
+		return c.applyChainGuard(guard, false, c.applyInvertedTypeNarrowing)
+	}
 	if guard.Also != nil {
 		return c.applyGuardPair(guard, c.applyInvertedTypeNarrowing)
 	}
@@ -1260,24 +1245,7 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 			}
 
 			if unionType, ok := originalType.(*types.UnionType); ok {
-				var nonMatchingMembers []types.Type
-				for _, memberType := range unionType.Types {
-					if !c.memberMatchesDiscriminant(memberType, guard.DiscriminantProp, guard.DiscriminantValue) {
-						nonMatchingMembers = append(nonMatchingMembers, memberType)
-						if checkerDebug {
-							debugPrintf("// [InvertedTypeNarrowing] Member expr union member does not match: %s\n", memberType.String())
-						}
-					}
-				}
-
-				if len(nonMatchingMembers) > 0 {
-					var narrowedType types.Type
-					if len(nonMatchingMembers) == 1 {
-						narrowedType = nonMatchingMembers[0]
-					} else {
-						narrowedType = types.NewUnionType(nonMatchingMembers...)
-					}
-
+				if narrowedType := c.filterByDiscriminant(unionType, guard, false); narrowedType != nil {
 					newEnv := NewEnclosedEnvironment(c.env)
 					for k, v := range c.env.narrowings {
 						newEnv.narrowings[k] = v
@@ -1381,12 +1349,6 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 			}
 		}
 
-		// Back-propagate narrowing to the base object for optional chaining guards
-		// e.g., opts?.prop !== undefined means opts itself is not undefined
-		if guard.OptionalChainingBaseExpr != nil {
-			c.narrowBaseObjectFromOptionalChaining(guard.OptionalChainingBaseExpr, newEnv)
-		}
-
 		return newEnv
 	}
 
@@ -1418,24 +1380,7 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 		}
 
 		if unionType, ok := originalType.(*types.UnionType); ok {
-			var nonMatchingMembers []types.Type
-			for _, memberType := range unionType.Types {
-				if !c.memberMatchesDiscriminant(memberType, guard.DiscriminantProp, guard.DiscriminantValue) {
-					nonMatchingMembers = append(nonMatchingMembers, memberType)
-					if checkerDebug {
-						debugPrintf("// [InvertedTypeNarrowing] Union member does not match: %s\n", memberType.String())
-					}
-				}
-			}
-
-			if len(nonMatchingMembers) > 0 {
-				var narrowedType types.Type
-				if len(nonMatchingMembers) == 1 {
-					narrowedType = nonMatchingMembers[0]
-				} else {
-					narrowedType = types.NewUnionType(nonMatchingMembers...)
-				}
-
+			if narrowedType := c.filterByDiscriminant(unionType, guard, false); narrowedType != nil {
 				if checkerDebug {
 					debugPrintf("// [InvertedTypeNarrowing] Narrowed '%s' to non-matching types: %s\n",
 						guard.VariableName, narrowedType.String())
@@ -1445,6 +1390,11 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 				narrowedEnv.Define(guard.VariableName, narrowedType, isConst)
 				return narrowedEnv
 			}
+		}
+		if guard.Optional && isNullish(originalType) && !c.discriminantKeeps(originalType, guard, false) {
+			narrowedEnv := NewEnclosedEnvironment(c.env)
+			narrowedEnv.Define(guard.VariableName, types.Never, isConst)
+			return narrowedEnv
 		}
 		// A single object whose discriminant is exactly that unit value is
 		// ruled out: after `x.kind !== A && x.kind !== B` nothing is left.
@@ -1979,10 +1929,8 @@ func (c *Checker) applyTypeNarrowingFromCondition(condition parser.Expression) *
 
 	// `!x.done` keeps the union members of x whose `done` may be falsy.
 	if prefix, ok := condition.(*parser.PrefixExpression); ok && prefix.Operator == "!" {
-		if memberExpr, ok := prefix.Right.(*parser.MemberExpression); ok {
-			if env := c.applyMemberFalsinessNarrowing(memberExpr); env != nil {
-				return env
-			}
+		if env := c.applyMemberFalsinessNarrowing(prefix.Right); env != nil {
+			return env
 		}
 	}
 
@@ -2115,8 +2063,8 @@ func (c *Checker) applyInvertedTruthinessNarrowing(condition parser.Expression) 
 	}
 	// if (res.done) { return } => res is a union member whose done may be
 	// falsy after.
-	if memberExpr, ok := condition.(*parser.MemberExpression); ok {
-		return c.applyMemberFalsinessNarrowing(memberExpr)
+	if isMemberOrOptionalChaining(condition) {
+		return c.applyMemberFalsinessNarrowing(condition)
 	}
 	// Handle bare x pattern: if (x) { return } => x is falsy after (null/undefined)
 	// This is less common and less useful, skip for now
@@ -2126,12 +2074,15 @@ func (c *Checker) applyInvertedTruthinessNarrowing(condition parser.Expression) 
 // memberDiscriminantElse narrows the else branch of `if (x.done)` and
 // `if (!x.done)` by the discriminant's falsiness or truthiness.
 func (c *Checker) memberDiscriminantElse(condition parser.Expression) *Environment {
-	if memberExpr, ok := condition.(*parser.MemberExpression); ok {
-		return c.applyMemberFalsinessNarrowing(memberExpr)
+	if isMemberOrOptionalChaining(condition) {
+		return c.applyMemberFalsinessNarrowing(condition)
 	}
 	if prefix, ok := condition.(*parser.PrefixExpression); ok && prefix.Operator == "!" {
-		if memberExpr, ok := prefix.Right.(*parser.MemberExpression); ok {
-			return c.applyMemberTruthinessNarrowing(memberExpr)
+		switch operand := prefix.Right.(type) {
+		case *parser.MemberExpression:
+			return c.applyMemberTruthinessNarrowing(operand)
+		case *parser.OptionalChainingExpression:
+			return c.narrowNonNullish(operand)
 		}
 	}
 	return nil
@@ -2191,117 +2142,11 @@ func (c *Checker) applyTruthinessNarrowing(varName string) *Environment {
 	return nil
 }
 
-// narrowBaseObjectFromOptionalChaining narrows the base object of an optional chaining expression.
-// When opts?.prop !== undefined, opts itself must not be undefined (otherwise opts?.prop would be undefined).
-// This removes null and undefined from the base object's type in the given environment.
-func (c *Checker) narrowBaseObjectFromOptionalChaining(baseExpr parser.Expression, env *Environment) {
-	if baseExpr == nil {
-		return
-	}
-
-	// Helper to remove null/undefined from a type, returning the narrowed type or nil if no change
-	removeNullUndefined := func(t types.Type) types.Type {
-		unionType, ok := t.(*types.UnionType)
-		if !ok {
-			return nil
-		}
-		var nonNullMembers []types.Type
-		for _, member := range unionType.Types {
-			if member != types.Null && member != types.Undefined {
-				nonNullMembers = append(nonNullMembers, member)
-			}
-		}
-		if len(nonNullMembers) >= len(unionType.Types) || len(nonNullMembers) == 0 {
-			return nil // nothing to narrow
-		}
-		if len(nonNullMembers) == 1 {
-			return nonNullMembers[0]
-		}
-		return types.NewUnionType(nonNullMembers...)
-	}
-
-	// Case 1: base is an identifier (e.g., opts in opts?.prop)
-	if ident, ok := baseExpr.(*parser.Identifier); ok {
-		originalType, isConst, found := c.env.Resolve(ident.Value)
-		if !found || originalType == nil {
-			return
-		}
-		if narrowedType := removeNullUndefined(originalType); narrowedType != nil {
-			env.Define(ident.Value, narrowedType, isConst)
-			if checkerDebug {
-				debugPrintf("// [TypeNarrowing] Back-propagated optional chaining narrowing: '%s' from '%s' to '%s'\n",
-					ident.Value, originalType.String(), narrowedType.String())
-			}
-		}
-		return
-	}
-
-	// Case 2: base is a member expression (e.g., req.options in req.options?.effort)
-	// Store the narrowed type in env.narrowings using the member key
-	if memberExpr, ok := baseExpr.(*parser.MemberExpression); ok {
-		memberKey := expressionToNarrowingKey(memberExpr)
-		if memberKey == "" {
-			return
-		}
-		// Visit the member expression to get its current type
-		c.visit(memberExpr)
-		memberType := memberExpr.GetComputedType()
-		if memberType == nil {
-			return
-		}
-		if narrowedType := removeNullUndefined(memberType); narrowedType != nil {
-			env.narrowings[memberKey] = narrowedType
-			if checkerDebug {
-				debugPrintf("// [TypeNarrowing] Back-propagated optional chaining narrowing for member: '%s' from '%s' to '%s'\n",
-					memberKey, memberType.String(), narrowedType.String())
-			}
-		}
-	}
-}
-
 // applyMemberTruthinessNarrowing handles truthiness checks on member expressions like "if (this.next)"
 // This eliminates null and undefined from the member expression's type
 func (c *Checker) applyMemberTruthinessNarrowing(memberExpr *parser.MemberExpression) *Environment {
-	if propIdent, ok := memberExpr.Property.(*parser.Identifier); ok {
-		baseKey := expressionToNarrowingKey(memberExpr.Object)
-		if baseKey != "" {
-			if originalType, isConst, found := c.env.Resolve(baseKey); found && originalType != nil {
-				if unionType, ok := originalType.(*types.UnionType); ok {
-					var matchingMembers []types.Type
-					for _, memberType := range unionType.Types {
-						objType, ok := c.resolveObjectTypeForNarrowing(memberType)
-						if !ok {
-							continue
-						}
-						propType, exists := objType.Props()[propIdent.Value]
-						if !exists {
-							continue
-						}
-						if propLit, ok := propType.(*types.LiteralType); ok && propLit.Value.IsTruthy() {
-							matchingMembers = append(matchingMembers, memberType)
-						}
-					}
-
-					if len(matchingMembers) > 0 && len(matchingMembers) < len(unionType.Types) {
-						var narrowedType types.Type
-						if len(matchingMembers) == 1 {
-							narrowedType = matchingMembers[0]
-						} else {
-							narrowedType = types.NewUnionType(matchingMembers...)
-						}
-
-						newEnv := NewEnclosedEnvironment(c.env)
-						if newEnv.Define(baseKey, narrowedType, isConst) {
-							if checkerDebug {
-								debugPrintf("// [TypeNarrowing] Member truthiness discriminant narrowed '%s' from '%s' to '%s'\n",
-									baseKey, originalType.String(), narrowedType.String())
-							}
-							return newEnv
-						}
-					}
-				}
-			}
-		}
+	if env := c.truthyDiscriminantEnv(memberExpr); env != nil {
+		return env
 	}
 
 	memberKey := expressionToNarrowingKey(memberExpr)
@@ -2368,12 +2213,12 @@ func (c *Checker) applyMemberTruthinessNarrowing(memberExpr *parser.MemberExpres
 // applyMemberFalsinessNarrowing narrows the union-typed base of `x.prop` to
 // the members whose prop is not a truthy literal, for `if (!x.done)`. It
 // returns nil when that removes no member.
-func (c *Checker) applyMemberFalsinessNarrowing(memberExpr *parser.MemberExpression) *Environment {
-	propIdent, ok := memberExpr.Property.(*parser.Identifier)
+func (c *Checker) applyMemberFalsinessNarrowing(access parser.Expression) *Environment {
+	object, prop, _, ok := discriminantAccess(access)
 	if !ok {
 		return nil
 	}
-	baseKey := expressionToNarrowingKey(memberExpr.Object)
+	baseKey := expressionToNarrowingKey(object)
 	if baseKey == "" {
 		return nil
 	}
@@ -2388,7 +2233,7 @@ func (c *Checker) applyMemberFalsinessNarrowing(memberExpr *parser.MemberExpress
 	var kept []types.Type
 	for _, memberType := range unionType.Types {
 		if objType, ok := c.resolveObjectTypeForNarrowing(memberType); ok {
-			if lit, ok := objType.Props()[propIdent.Value].(*types.LiteralType); ok && lit.Value.IsTruthy() {
+			if lit, ok := objType.Props()[prop].(*types.LiteralType); ok && lit.Value.IsTruthy() {
 				continue
 			}
 		}
@@ -2466,34 +2311,6 @@ func (c *Checker) isTypeCompatibleForInstanceof(memberType, targetType types.Typ
 	}
 
 	return false
-}
-
-// memberMatchesDiscriminant checks if a union member has a discriminant property
-// with a value that matches the expected literal type.
-// Used for discriminated union narrowing like: if (expr.kind === "num")
-func (c *Checker) memberMatchesDiscriminant(memberType types.Type, propName string, expectedValue types.Type) bool {
-	propType, optional, exists := c.discriminantProperty(memberType, propName)
-	if !exists {
-		return false
-	}
-	if expectedValue == falsyDiscriminant {
-		return types.ExtractFalsyTypes(propType) != types.Never
-	}
-	if expectedValue == types.Undefined && optional {
-		return true
-	}
-
-	// Check if the property type matches the expected value
-	// For literal types, we need to compare the literal values using StrictlyEquals
-	if expectedLit, ok := expectedValue.(*types.LiteralType); ok {
-		if propLit, ok := propType.(*types.LiteralType); ok {
-			// Compare literal values using VM's StrictlyEquals
-			return propLit.Value.StrictlyEquals(expectedLit.Value)
-		}
-	}
-
-	// For general type comparison
-	return c.rel.IsAssignable(expectedValue, propType)
 }
 
 // discriminantProperty reads propName off a union member, which may be an
@@ -3016,6 +2833,10 @@ func (c *Checker) refPropertyType(t types.Type, name string, depth int) types.Ty
 	case *types.UnionType:
 		members := make([]types.Type, len(tt.Types))
 		for i, m := range tt.Types {
+			if isNullish(m) {
+				members[i] = types.Undefined // read with `?.`
+				continue
+			}
 			if members[i] = c.refPropertyType(m, name, depth+1); members[i] == nil {
 				return nil
 			}
@@ -3186,10 +3007,13 @@ func (c *Checker) narrowNonNullish(expr parser.Expression) *Environment {
 			return receiverEnv
 		}
 		saved := c.env
+		defer func() { c.env = saved }()
 		if receiverEnv != nil {
 			c.env = receiverEnv
 		}
-		defer func() { c.env = saved }()
+		if env := c.truthyDiscriminantEnv(e); env != nil {
+			receiverEnv, c.env = env, env
+		}
 		c.visit(e)
 		t := e.GetComputedType()
 		if t == nil {
@@ -3540,27 +3364,14 @@ func (c *Checker) applyGuardPair(guard *TypeGuard, apply func(*TypeGuard) *Envir
 // has a unit type in at least one of them (tsc narrows both the reference
 // and, by discriminant, its object). nil otherwise.
 func (c *Checker) nullishDiscriminantGuard(member parser.Expression, value types.Type, negated bool) *TypeGuard {
-	if value != types.Undefined && value != types.Null {
+	if types.RemoveNullishTypes(value) != types.Never {
 		return nil
 	}
-	me, ok := member.(*parser.MemberExpression)
-	if !ok {
+	guard := c.discriminantGuard(member, value, negated)
+	if guard == nil {
 		return nil
 	}
-	prop, ok := me.Property.(*parser.Identifier)
-	if !ok {
-		return nil
-	}
-	baseKey := expressionToNarrowingKey(me.Object)
-	if baseKey == "" {
-		return nil
-	}
-	var baseType types.Type
-	if id, isIdent := me.Object.(*parser.Identifier); isIdent {
-		baseType, _, _ = c.env.Resolve(id.Value)
-	} else {
-		baseType = c.memberRefType(baseKey)
-	}
+	baseType := c.memberRefType(guard.VariableName)
 	u, ok := baseType.(*types.UnionType)
 	if !ok {
 		return nil
@@ -3568,7 +3379,10 @@ func (c *Checker) nullishDiscriminantGuard(member parser.Expression, value types
 	unit := false
 	for _, m := range u.Types {
 		// A member may be an intersection (X & { a: undefined }).
-		pt, _, has := c.discriminantProperty(m, prop.Value)
+		if guard.Optional && isNullish(m) {
+			continue
+		}
+		pt, _, has := c.discriminantProperty(m, guard.DiscriminantProp)
 		if !has {
 			return nil
 		}
@@ -3583,12 +3397,7 @@ func (c *Checker) nullishDiscriminantGuard(member parser.Expression, value types
 	if !unit {
 		return nil
 	}
-	return &TypeGuard{
-		VariableName:      baseKey,
-		IsNegated:         negated,
-		DiscriminantProp:  prop.Value,
-		DiscriminantValue: value,
-	}
+	return guard
 }
 
 // thisBaseKey binds, next to the "this" narrowing binding, the this type that
@@ -3623,29 +3432,28 @@ var falsyDiscriminant = types.NewObjectType()
 // x's union whose every member has a literal p (`!result.ok` picks
 // { ok: false }): the members whose p can be falsy, and in the false branch
 // the others.
-func (c *Checker) falsyDiscriminantGuard(member *parser.MemberExpression) *TypeGuard {
-	prop, ok := member.Property.(*parser.Identifier)
-	if !ok {
+func (c *Checker) falsyDiscriminantGuard(access parser.Expression) *TypeGuard {
+	guard := c.discriminantGuard(access, falsyDiscriminant, false)
+	if guard == nil {
 		return nil
 	}
-	baseKey := expressionToNarrowingKey(member.Object)
-	if baseKey == "" {
-		return nil
-	}
-	union, ok := c.memberRefType(baseKey).(*types.UnionType)
+	union, ok := c.memberRefType(guard.VariableName).(*types.UnionType)
 	if !ok {
 		return nil
 	}
 	for _, m := range union.Types {
+		if guard.Optional && isNullish(m) {
+			continue
+		}
 		obj, ok := c.resolveObjectTypeForNarrowing(m)
 		if !ok {
 			return nil
 		}
-		if p, has := obj.Props()[prop.Value]; !has || !isUnitType(p) || obj.IsPropertyOptional(prop.Value) {
+		if p, has := obj.Props()[guard.DiscriminantProp]; !has || !isUnitType(p) || obj.IsPropertyOptional(guard.DiscriminantProp) {
 			return nil
 		}
 	}
-	return &TypeGuard{VariableName: baseKey, DiscriminantProp: prop.Value, DiscriminantValue: falsyDiscriminant}
+	return guard
 }
 
 // inKeyRecordNarrowing is tsc's narrowTypeByInKeyword when no constituent of

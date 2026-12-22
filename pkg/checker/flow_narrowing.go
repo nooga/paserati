@@ -36,11 +36,17 @@ type flowNarrowState struct {
 	// shadowed holds an enclosing sequence's entry this one overwrote (a
 	// closure assigning an outer variable), restored when this one drops it.
 	shadowed map[string]overlayEntry
+	// block is the statement list walked, at its statement index, and scope
+	// its environment; nil for a program's top level.
+	block []parser.Statement
+	index int
+	scope *Environment
 }
 
 type overlayEntry struct {
-	t   types.Type
-	env *Environment
+	t     types.Type
+	env   *Environment
+	owner *flowNarrowState
 }
 
 func (c *Checker) newFlowNarrowState() *flowNarrowState {
@@ -54,7 +60,7 @@ func (f *flowNarrowState) track(name string, narrowType types.Type) {
 		if f.shadowed == nil {
 			f.shadowed = make(map[string]overlayEntry)
 		}
-		f.shadowed[name] = overlayEntry{prev, f.c.flowNarrowOverlayEnv[name]}
+		f.shadowed[name] = overlayEntry{prev, f.c.flowNarrowOverlayEnv[name], f.c.flowNarrowOverlayOwner[name]}
 	}
 	if f.c.flowNarrowOverlay == nil {
 		f.c.flowNarrowOverlay = make(map[string]types.Type)
@@ -62,8 +68,10 @@ func (f *flowNarrowState) track(name string, narrowType types.Type) {
 	f.c.flowNarrowOverlay[name] = narrowType
 	if f.c.flowNarrowOverlayEnv == nil {
 		f.c.flowNarrowOverlayEnv = make(map[string]*Environment)
+		f.c.flowNarrowOverlayOwner = make(map[string]*flowNarrowState)
 	}
 	f.c.flowNarrowOverlayEnv[name] = f.c.env
+	f.c.flowNarrowOverlayOwner[name] = f
 	f.tracked[name] = true
 }
 
@@ -81,12 +89,61 @@ func (c *Checker) overlayFor(name string) (types.Type, bool) {
 			return nil, false
 		}
 		// A function body opened since runs at some other time: it reads
-		// the declared type, as tsc's captured mutable variables do.
-		if e.isFunctionScope {
+		// the declared type, as tsc's captured mutable variables do, unless
+		// nothing assigns the variable any more.
+		if e.isFunctionScope && !(e.isClosure && c.flowNarrowOverlayOwner[name].pastLastAssignment(name)) {
 			return nil, false
 		}
 	}
 	return t, true
+}
+
+// pastLastAssignment is tsc's isPastLastAssignment for a parameter or `let`
+// of the function whose body f walks: no statement from the current one on
+// assigns it, and no nested function does anywhere.
+func (f *flowNarrowState) pastLastAssignment(name string) bool {
+	if f == nil || f.scope == nil || f.c.varOnlyDecls[name] != nil {
+		return false
+	}
+	if _, own := f.scope.symbols[name]; !own {
+		fn := f.scope.outer
+		if fn == nil || !fn.isFunctionScope {
+			return false
+		}
+		if _, param := fn.symbols[name]; !param {
+			return false
+		}
+	}
+	for i, stmt := range f.block {
+		written := map[string]bool{}
+		collectAnyWrites(written, stmt)
+		if !written[name] {
+			continue
+		}
+		direct := map[string]bool{}
+		unionWritesInScope(direct, stmt)
+		if i >= f.index || !direct[name] || f.c.closureWrites(stmt, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// closureWrites reports whether a function nested in node assigns name.
+func (c *Checker) closureWrites(node parser.Node, name string) bool {
+	found := false
+	forEachDescendant(node, func(n parser.Node) {
+		if found {
+			return
+		}
+		switch n.(type) {
+		case *parser.FunctionLiteral, *parser.ArrowFunctionLiteral, *parser.ShorthandMethod:
+			written := map[string]bool{}
+			collectAnyWrites(written, n)
+			found = written[name]
+		}
+	})
+	return found
 }
 
 // forget drops any narrowing this state holds for name, e.g. because it's
@@ -106,6 +163,7 @@ func (f *flowNarrowState) release(name string) {
 	if prev, ok := f.shadowed[name]; ok {
 		f.c.flowNarrowOverlay[name] = prev.t
 		f.c.flowNarrowOverlayEnv[name] = prev.env
+		f.c.flowNarrowOverlayOwner[name] = prev.owner
 		delete(f.shadowed, name)
 		return
 	}

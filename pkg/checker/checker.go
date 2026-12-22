@@ -721,6 +721,8 @@ type Checker struct {
 	flowNarrowOverlay map[string]types.Type
 	// flowNarrowOverlayEnv is the scope each overlay entry was recorded in.
 	flowNarrowOverlayEnv map[string]*Environment
+	// flowNarrowOverlayOwner is the statement list each entry belongs to.
+	flowNarrowOverlayOwner map[string]*flowNarrowState
 
 	// constAliases are the initializers of unannotated consts (aliased
 	// conditions); stableParams the parameters of the function being checked
@@ -1871,9 +1873,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 			if len(aliasStmt.TypeParameters) == 0 {
 				if _, exists := c.env.ResolveTypeLocal(aliasStmt.Name.Value); !exists {
 					// Use a forward reference placeholder that will be resolved in Pass 1
-					placeholderType := &types.TypeAliasForwardReference{
-						AliasName: aliasStmt.Name.Value,
-					}
+					placeholderType := aliasPlaceholder(c.env, aliasStmt.Name.Value)
 					c.env.DefineTypeAlias(aliasStmt.Name.Value, placeholderType)
 					debugPrintf("// [Checker Pass 0] Pre-registered type alias '%s'\n", aliasStmt.Name.Value)
 				}
@@ -1914,9 +1914,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 					// Only pre-register non-generic type aliases
 					if len(aliasStmt.TypeParameters) == 0 {
 						if _, exists := c.env.ResolveTypeLocal(aliasStmt.Name.Value); !exists {
-							placeholderType := &types.TypeAliasForwardReference{
-								AliasName: aliasStmt.Name.Value,
-							}
+							placeholderType := aliasPlaceholder(c.env, aliasStmt.Name.Value)
 							c.env.DefineTypeAlias(aliasStmt.Name.Value, placeholderType)
 							debugPrintf("// [Checker Pass 0] Pre-registered exported type alias '%s'\n", aliasStmt.Name.Value)
 						}
@@ -2431,7 +2429,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 			if sigIdx < len(funcSignature.ParameterTypes) {
 				paramType := funcSignature.ParameterTypes[sigIdx]
 				sigIdx++
-				if !funcEnv.Define(paramNode.Name.Value, paramType, false) {
+				if !funcEnv.Define(paramNode.Name.Value, c.parameterBindingType(paramNode, paramType), false) {
 					c.redeclarationReportedByBinder()
 				}
 				paramNode.ComputedType = paramType // Set type on parameter node
@@ -3751,7 +3749,9 @@ func (c *Checker) visit(node parser.Node) {
 		// 3. Visit statements within the new scope
 		c.blockDepth++
 		flow := c.newFlowNarrowState()
-		for i, stmt := range node.Statements { // Add index 'i' for logging
+		flow.block, flow.scope = node.Statements, c.env
+		for i, stmt := range node.Statements {
+			flow.index = i
 			// --- DEBUG ---
 			debugPrintf("// [Checker Visit Block Loop] Index: %d, Stmt Type: %T, Stmt Ptr: %p\n", i, stmt, stmt)
 			if stmt == nil {
@@ -4702,11 +4702,12 @@ func (c *Checker) visit(node parser.Node) {
 		// Create a temporary environment that will progressively accumulate parameters
 		// This allows later parameters to reference earlier ones in their default values
 		tempEnv := NewEnclosedEnvironment(c.env) // Create child environment
+		scope := c.functionSignatureScope(c.env, node.Parameters, node.RestParameter, node.ReturnTypeAnnotation)
 
 		for i, param := range node.Parameters {
 			var resolvedParamType types.Type
 			if param.TypeAnnotation != nil {
-				resolvedParamType = c.resolveTypeAnnotation(param.TypeAnnotation)
+				resolvedParamType = scope.resolve(param.TypeAnnotation)
 			}
 
 			// NEW: If no type annotation but has default value, infer type from default value
@@ -4732,6 +4733,7 @@ func (c *Checker) visit(node parser.Node) {
 				resolvedParamType = types.Any // Default to Any if no annotation or resolution failed
 			}
 			paramTypes[i] = resolvedParamType
+			scope.defineParam(param, resolvedParamType)
 
 			// Add this parameter to the temporary environment BEFORE checking its default value
 			// This way, the next parameter's default value can reference this parameter
@@ -4766,7 +4768,7 @@ func (c *Checker) visit(node parser.Node) {
 		// Resolve return type annotation if present
 		var resolvedReturnType types.Type
 		if node.ReturnTypeAnnotation != nil {
-			resolvedReturnType = c.resolveTypeAnnotation(node.ReturnTypeAnnotation)
+			resolvedReturnType = scope.resolve(node.ReturnTypeAnnotation)
 		}
 
 		// 2. Save outer return context and loop/label context
@@ -4802,11 +4804,12 @@ func (c *Checker) visit(node parser.Node) {
 		debugPrintf("// [Checker Visit ShorthandMethod] Creating scope for method '%s'. Current Env: %p\n", methodNameForLog, c.env)
 		originalEnv := c.env
 		funcEnv := NewFunctionEnvironment(originalEnv)
+		funcEnv.isClosure = true
 		c.env = funcEnv
 
 		// Define parameters in the method scope using resolved types
 		for i, paramNode := range node.Parameters {
-			if !funcEnv.Define(paramNode.Name.Value, paramTypes[i], false) {
+			if !funcEnv.Define(paramNode.Name.Value, c.parameterBindingType(paramNode, paramTypes[i]), false) {
 				c.redeclarationReportedByBinder()
 			}
 			paramNode.ComputedType = paramTypes[i]
@@ -4817,7 +4820,7 @@ func (c *Checker) visit(node parser.Node) {
 		if node.RestParameter != nil {
 			var resolvedRestType types.Type
 			if node.RestParameter.TypeAnnotation != nil {
-				resolvedRestType = c.resolveTypeAnnotation(node.RestParameter.TypeAnnotation)
+				resolvedRestType = scope.resolve(node.RestParameter.TypeAnnotation)
 				// Rest parameter type should be an array or tuple type
 				if resolvedRestType != nil {
 					if !isValidRestParameterType(resolvedRestType) {

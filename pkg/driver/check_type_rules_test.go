@@ -56,3 +56,61 @@ func TestAssertionContextuallyTypesOperand(t *testing.T) {
 			"const pair = [1, \"a\"] as [number];\n",
 	}, "a.ts"), "a.ts:4 TS2352", "a.ts:5 TS7006", "a.ts:6 TS2352")
 }
+
+// `typeof p` in a signature names the signature's own parameter.
+func TestTypeQueryOfParameter(t *testing.T) {
+	wantDiagnostics(t, checkJSFiles(t, map[string]string{
+		"a.ts": "type F = (x: <T>(p: T) => T) => typeof x;\n" +
+			"function g(a: number, b: typeof a): typeof b { return a; }\n" +
+			"declare function h(o: { x: string }, ...r: number[]): [typeof o.x, typeof r];\n" +
+			"interface I { m(q: number): typeof q; new (r: string): typeof r; (z?: 1): typeof z }\n" +
+			"class K { constructor(a: number, b: typeof a) {} m(q: number, r: typeof q): typeof q { return q } }\n" +
+			"const o = { m(q: number): typeof q { return q } };\n" +
+			"declare let i: I; let ok1: number = i.m(1), ok2: string = new i(\"\"), ok3: 1 | undefined = i();\n" +
+			"let bad1: number = h({ x: \"\" })[0];\n" +
+			"let bad2: 1 = i();\n" +
+			"let bad3: string = o.m(1); new K(1, \"\");\n" +
+			"type Bad = (x: number) => typeof y;\n",
+	}, "a.ts"), "a.ts:8 TS2322", "a.ts:9 TS2322", "a.ts:10 TS2322", "a.ts:10 TS2345", "a.ts:11 TS2304")
+}
+
+// `o?.p` is `o.p` on the non-nullish o, and undefined is added once, only
+// when some receiver of the chain can be nullish.
+func TestOptionalChainTypes(t *testing.T) {
+	wantDiagnostics(t, checkJSFiles(t, map[string]string{
+		"a.ts": "interface A { b?: { c: number; f(): string }; g(): { h: number }; s: string }\n" +
+			"declare let a: A | undefined, n: A, u: { k: 1 } | { k: \"a\"; z: 1 };\n" +
+			"let ok1: string = n?.s, ok2: { h: number } = n?.g(), ok3: number | undefined = a?.s.length, ok4: 1 | \"a\" = u?.k;\n" +
+			"let bad1: string = a?.s;\n" +
+			"a?.nope;\n" +
+			"n?.s.nope;\n" +
+			"u?.z;\n" +
+			"a?.b.c;\n" +
+			"let ok5: number | undefined = a?.b?.c;\n" +
+			"let bad2: number = a?.b?.c;\n" +
+			"(n?.g)(); (a?.g)!();\n" +
+			"(a?.g)();\n",
+	}, "a.ts"), "a.ts:4 TS2322", "a.ts:5 TS2339", "a.ts:6 TS2339", "a.ts:7 TS2339", "a.ts:8 TS18048", "a.ts:10 TS2322", "a.ts:12 TS2722")
+}
+
+// A test of `x?.kind` narrows x by discriminant, and proves x non-nullish
+// when the chain must have run to its end.
+func TestOptionalChainNarrowing(t *testing.T) {
+	wantDiagnostics(t, checkJSFiles(t, map[string]string{
+		"a.ts": "type A = { type: 'A'; name: string }\n" +
+			"type B = { type: 'B'; b: number }\n" +
+			"function f(arg: A | B | undefined, o: { v?: A | B } | null, k: string, s?: { p: string }) {\n" +
+			"  if (arg?.type === 'B') arg.b; else arg?.name;\n" +
+			"  if (arg?.type === 'B') { let bad: null = arg; } else { let bad: null = arg; }\n" +
+			"  if (o?.v?.type === 'B') o.v.b; else o?.v?.name;\n" +
+			"  if (arg?.type === undefined) { let ok: undefined = arg; } else arg.type;\n" +
+			"  if (arg?.type) arg.type; else { let ok: undefined = arg; }\n" +
+			"  switch (arg?.type) { case 'A': arg.name; break; case 'B': arg.b; break; default: let ok: undefined = arg; }\n" +
+			"  if (arg?.['type'] !== 'B') return arg?.name;\n" +
+			"  if (typeof s?.p === 'string') s.p;\n" +
+			"  if (s?.p === k) s.p; else s.p;\n" +
+			"  if (s?.p === 'x') s.p; else { let ok: { p: string } | undefined = s; s.p; }\n" +
+			"  if (s?.p !== undefined) s.p;\n" +
+			"}\n",
+	}, "a.ts"), "a.ts:5 TS2322", "a.ts:5 TS2322", "a.ts:12 TS18048", "a.ts:13 TS18048")
+}

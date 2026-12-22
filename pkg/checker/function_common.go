@@ -270,18 +270,16 @@ func (c *Checker) resolveFunctionParameters(ctx *FunctionCheckContext) (*types.S
 	var restParameterName *parser.Identifier
 
 	// 2. Resolve regular parameters using the type parameter environment
+	scope := c.functionSignatureScope(typeParamEnv, ctx.Parameters, ctx.RestParameter, ctx.ReturnTypeAnnotation)
 	for _, param := range ctx.Parameters {
 		var paramType types.Type = types.Any
 		if param.TypeAnnotation != nil {
-			originalEnv := c.env
-			c.env = typeParamEnv // Use environment that includes type parameters
-			resolvedParamType := c.resolveTypeAnnotation(param.TypeAnnotation)
-			c.env = originalEnv
-			if resolvedParamType != nil {
+			if resolvedParamType := scope.resolve(param.TypeAnnotation); resolvedParamType != nil {
 				paramType = resolvedParamType
 			}
 		}
 		paramTypes = append(paramTypes, paramType)
+		scope.defineParam(param, paramType)
 
 		// For 'this' parameters, include in signature but don't add to paramNames (no variable)
 		if param.IsThis {
@@ -296,10 +294,7 @@ func (c *Checker) resolveFunctionParameters(ctx *FunctionCheckContext) (*types.S
 	if ctx.RestParameter != nil {
 		var resolvedRestType types.Type
 		if ctx.RestParameter.TypeAnnotation != nil {
-			originalEnv := c.env
-			c.env = typeParamEnv // Use environment that includes type parameters
-			resolvedRestType = c.resolveTypeAnnotation(ctx.RestParameter.TypeAnnotation)
-			c.env = originalEnv
+			resolvedRestType = scope.resolve(ctx.RestParameter.TypeAnnotation)
 
 			// Rest parameter type should be an array or tuple type
 			if resolvedRestType != nil {
@@ -318,15 +313,13 @@ func (c *Checker) resolveFunctionParameters(ctx *FunctionCheckContext) (*types.S
 		restParameterType = resolvedRestType
 		restParameterName = ctx.RestParameter.Name
 		ctx.RestParameter.ComputedType = restParameterType
+		scope.defineRest(ctx.RestParameter, restParameterType)
 	}
 
 	// 4. Resolve return type annotation using the type parameter environment
 	var expectedReturnType types.Type
 	if ctx.ReturnTypeAnnotation != nil {
-		originalEnv := c.env
-		c.env = c.returnTypeEnv(typeParamEnv, ctx.Parameters, paramTypes) // type parameters, and the parameters for `typeof p`
-		expectedReturnType = c.resolveTypeAnnotation(ctx.ReturnTypeAnnotation)
-		c.env = originalEnv
+		expectedReturnType = scope.resolve(ctx.ReturnTypeAnnotation)
 	}
 
 	// Create preliminary signature
@@ -415,6 +408,7 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 	var paramTypes []types.Type
 	var paramNames []*parser.Identifier
 	var optionalParams []bool
+	scope := c.functionSignatureScope(typeParamEnv, ctx.Parameters, ctx.RestParameter, ctx.ReturnTypeAnnotation)
 
 	for i, param := range ctx.Parameters {
 		paramNames = append(paramNames, param.Name)
@@ -435,10 +429,7 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 			}
 		} else if param.TypeAnnotation != nil {
 			// Use explicit annotation
-			originalEnv := c.env
-			c.env = typeParamEnv // Use type param env for parameter type resolution
-			paramType = c.resolveTypeAnnotation(param.TypeAnnotation)
-			c.env = originalEnv
+			paramType = scope.resolve(param.TypeAnnotation)
 			if paramType == nil {
 				paramType = types.Any
 			}
@@ -448,6 +439,7 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 		}
 
 		paramTypes = append(paramTypes, paramType)
+		scope.defineParam(param, paramType)
 		optionalParams = append(optionalParams, param.DefaultValue != nil)
 		if param.IsThis {
 			param.ComputedType = paramType
@@ -461,24 +453,19 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 		restParameterName = ctx.RestParameter.Name
 
 		if ctx.RestParameter.TypeAnnotation != nil {
-			originalEnv := c.env
-			c.env = typeParamEnv
-			restParameterType = c.resolveTypeAnnotation(ctx.RestParameter.TypeAnnotation)
-			c.env = originalEnv
+			restParameterType = scope.resolve(ctx.RestParameter.TypeAnnotation)
 		}
 		if restParameterType == nil {
 			// Default rest parameter type
 			restParameterType = &types.ArrayType{ElementType: types.Any}
 		}
+		scope.defineRest(ctx.RestParameter, restParameterType)
 	}
 
 	// 4. Resolve return type
 	var returnType types.Type
 	if ctx.ReturnTypeAnnotation != nil {
-		originalEnv := c.env
-		c.env = c.returnTypeEnv(typeParamEnv, ctx.Parameters, paramTypes)
-		returnType = c.resolveTypeAnnotation(ctx.ReturnTypeAnnotation)
-		c.env = originalEnv
+		returnType = scope.resolve(ctx.ReturnTypeAnnotation)
 	} else if ctx.ContextualReturnType != nil {
 		// Use contextual return type if provided and no explicit annotation
 		returnType = ctx.ContextualReturnType
@@ -512,12 +499,17 @@ func (c *Checker) setupFunctionEnvironment(ctx *FunctionCheckContext, paramTypes
 	// any function body escape to the *enclosing* function or global scope -
 	// `function outer(){ function inner(){ var w = 1; } return w; }` resolved w.
 	funcEnv := NewFunctionEnvironment(typeParamEnv)
+	funcEnv.isClosure = true
 	c.env = funcEnv
 
 	// Define regular parameters (skip 'this' parameters which have nil nameNode)
 	for i, nameNode := range paramNames {
 		if i < len(paramTypes) && nameNode != nil {
-			if !funcEnv.Define(nameNode.Value, paramTypes[i], false) {
+			paramType := paramTypes[i]
+			if j := slices.IndexFunc(ctx.Parameters, func(p *parser.Parameter) bool { return p.Name == nameNode }); j >= 0 {
+				paramType = c.parameterBindingType(ctx.Parameters[j], paramType)
+			}
+			if !funcEnv.Define(nameNode.Value, paramType, false) {
 				c.redeclarationReportedByBinder()
 			}
 		}
@@ -953,23 +945,6 @@ func (c *Checker) signatureTypeParameters(typeParamNodes []*parser.TypeParameter
 	return typeParams
 }
 
-// returnTypeEnv is the scope a return type annotation resolves in: the type
-// parameters plus the parameters themselves, which the annotation may name in a
-// type query (`(a: X): typeof a`).
-func (c *Checker) returnTypeEnv(typeParamEnv *Environment, params []*parser.Parameter, paramTypes []types.Type) *Environment {
-	env := typeParamEnv
-	for i, p := range params {
-		if p == nil || p.IsThis || p.Name == nil || i >= len(paramTypes) {
-			continue
-		}
-		if env == typeParamEnv {
-			env = NewEnclosedEnvironment(typeParamEnv)
-		}
-		env.Define(p.Name.Value, paramTypes[i], false)
-	}
-	return env
-}
-
 // dropThisParam removes an explicit `this` parameter from a signature. It
 // constrains the receiver, not the arguments, so it takes no part in call
 // arity or assignability.
@@ -1151,4 +1126,13 @@ func allParametersAnnotated(params []*parser.Parameter, rest *parser.RestParamet
 		}
 	}
 	return rest == nil || rest.TypeAnnotation != nil
+}
+
+// parameterBindingType is the type a parameter has inside its function: an
+// optional one (`p?: T`) may be undefined there.
+func (c *Checker) parameterBindingType(p *parser.Parameter, t types.Type) types.Type {
+	if !p.Optional || p.DefaultValue != nil || !c.strictNullChecks || t == nil || t == types.Any || t == types.Unknown {
+		return t
+	}
+	return types.NewUnionType(t, types.Undefined)
 }
