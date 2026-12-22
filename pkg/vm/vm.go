@@ -18941,6 +18941,10 @@ func (vm *VM) runtimeErrorAt(pos errors.Position, format string, args ...interfa
 // of an opaque error first, falling back to runtimeError's frame synthesis when
 // the error carries no position at all.
 func (vm *VM) runtimeErrorFrom(cause error, format string, args ...interface{}) InterpretResult {
+	if exc, ok := ImportErrorValue(cause); ok {
+		vm.errors = append(vm.errors, vm.UncaughtError(exc))
+		return InterpretRuntimeError
+	}
 	if pos, ok := errors.PositionOf(cause); ok {
 		return vm.runtimeErrorAt(pos, format, args...)
 	}
@@ -21778,7 +21782,12 @@ func (vm *VM) convertJSONToValue(value interface{}) Value {
 func (vm *VM) moduleContextFor(modulePath string) (*ModuleContext, InterpretResult) {
 	// Contexts are keyed by resolved path, not by the specifier text (#183).
 	contextKey, moduleRecord := vm.moduleContextKey(modulePath)
+	return vm.moduleContextOf(modulePath, contextKey, moduleRecord)
+}
 
+// moduleContextOf is moduleContextFor for a module that has been looked up
+// (moduleContextKey): moduleRecord is nil if the loader has none.
+func (vm *VM) moduleContextOf(modulePath, contextKey string, moduleRecord ModuleRecord) (*ModuleContext, InterpretResult) {
 	// Load the module if not cached
 	if known := vm.moduleContexts[contextKey]; known == nil {
 		// Before asking the module loader to resolve+compile this path, check whether
@@ -21803,10 +21812,7 @@ func (vm *VM) moduleContextFor(modulePath string) (*ModuleContext, InterpretResu
 		// record means that failed; repeat the load to surface the error.
 		if moduleRecord == nil {
 			_, err := vm.moduleLoader.LoadModule(modulePath, vm.moduleFromPath())
-			if err == nil {
-				err = fmt.Errorf("module loader returned no record")
-			}
-			return nil, vm.runtimeErrorFrom(err, "Failed to load module '%s': %s", modulePath, err.Error())
+			return nil, vm.moduleLoadError(modulePath, err)
 		}
 
 		// Check if the module had any errors during loading/compilation

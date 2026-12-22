@@ -3,8 +3,6 @@ package vm
 import (
 	"fmt"
 	"unsafe"
-
-	"github.com/nooga/paserati/pkg/errors"
 )
 
 // Import phases carried in OpDynamicImport's flags byte.
@@ -67,6 +65,7 @@ func (vm *VM) dynamicImport(specifierValue, options Value, flags byte, modulePat
 	}
 
 	// Import attributes from the options argument.
+	var attributes map[string]string
 	if flags&DynamicImportHasOptions != 0 && options != Undefined {
 		if !options.IsObject() && !options.IsCallable() {
 			return rejectWith(vm.NewTypeError("The second argument of import() must be an object"))
@@ -107,6 +106,13 @@ func (vm *VM) dynamicImport(specifierValue, options Value, flags byte, modulePat
 					if !supportedImportAttributes[key.ToString()] && unsupported == "" {
 						unsupported = key.ToString()
 					}
+					if attributes == nil {
+						attributes = map[string]string{}
+					}
+					attributes[key.ToString()] = value.ToString()
+				}
+				if loader, ok := vm.moduleLoader.(ImportLoader); ok && loader.ValidatesAttributes() {
+					unsupported = ""
 				}
 				if unsupported != "" {
 					return rejectWith(vm.NewSyntaxError(fmt.Sprintf("Unsupported import attribute '%s'", unsupported)))
@@ -125,24 +131,18 @@ func (vm *VM) dynamicImport(specifierValue, options Value, flags byte, modulePat
 	defer func() { vm.currentModulePath = prevImportFrom }()
 
 	phase := flags & dynamicImportPhaseMask
-	if phase != ImportPhaseEvaluation {
-		// Source and defer phases load and link without evaluating.
-		if status, _ := vm.loadModuleWithoutEvaluating(specifier); status != InterpretOK {
-			return reject(vm.moduleFailureReason(vm.takeModuleFailure(), specifier))
-		}
-		if phase == ImportPhaseSource {
-			// GetModuleSource of a Source Text Module Record is always abrupt.
-			return rejectWith(vm.NewSyntaxError(fmt.Sprintf("Source phase import is not available for module '%s'", specifier)))
-		}
-		vm.resolvePromise(promiseObj, vm.createDeferredNamespace(specifier))
+	ctx, contextKey, failure := vm.importedModule(specifier, attributes)
+	if failure != nil {
+		return reject(vm.moduleFailureReason(failure, specifier))
+	}
+	switch phase {
+	case ImportPhaseSource:
+		// GetModuleSource of a Source Text Module Record is always abrupt.
+		return rejectWith(vm.NewSyntaxError(fmt.Sprintf("Source phase import is not available for module '%s'", specifier)))
+	case ImportPhaseDefer:
+		vm.resolvePromise(promiseObj, vm.createDeferredNamespace(contextKey))
 		return promiseVal
 	}
-
-	ctx, status := vm.moduleContextFor(specifier)
-	if status != InterpretOK {
-		return reject(vm.moduleFailureReason(vm.takeModuleFailure(), specifier))
-	}
-	contextKey, _ := vm.moduleContextKey(specifier)
 	// ContinueDynamicImport evaluates in a job. Here the module runs before
 	// import() returns, up to its first wait: hosts implement a synchronous
 	// require() of a module with import(), and read the promise at once.
@@ -155,33 +155,6 @@ func (vm *VM) dynamicImport(specifierValue, options Value, flags byte, modulePat
 		vm.resolvePromise(promiseObj, vm.createModuleNamespace(contextKey))
 	})
 	return promiseVal
-}
-
-// loadModuleWithoutEvaluating loads and links the module a source or defer
-// phase import names, reporting failures like executeModule does.
-func (vm *VM) loadModuleWithoutEvaluating(specifier string) (InterpretResult, Value) {
-	if vm.moduleLoader == nil {
-		return vm.runtimeError("No module loader available"), Undefined
-	}
-	record, err := vm.moduleLoader.LoadModule(specifier, vm.moduleFromPath())
-	if err != nil {
-		return vm.runtimeErrorFrom(err, "Failed to load module '%s': %s", specifier, err.Error()), Undefined
-	}
-	if record == nil {
-		return vm.runtimeError("Failed to load module '%s'", specifier), Undefined
-	}
-	if moduleErr := record.GetError(); moduleErr != nil {
-		status := vm.runtimeErrorFrom(moduleErr, "Module '%s' failed to load: %s", specifier, moduleErr.Error())
-		if isModuleSyntaxFailure(moduleErr) {
-			if n := len(vm.errors); n > 0 {
-				if re, ok := vm.errors[n-1].(*errors.RuntimeError); ok {
-					re.Resolution = true
-				}
-			}
-		}
-		return status, Undefined
-	}
-	return InterpretOK, Undefined
 }
 
 // callCatchingException runs op, which may call into JavaScript, and turns a

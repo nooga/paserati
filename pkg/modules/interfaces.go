@@ -52,6 +52,19 @@ type ModuleLoader interface {
 	// LoadModule loads a module and all its dependencies
 	LoadModule(specifier string, fromPath string) (vm.ModuleRecord, error)
 
+	// LoadImport loads the module an import asks for, telling requests with
+	// different attributes apart. LoadModule stands for the attributes the
+	// importer names (NoteImports).
+	LoadImport(req ImportRequest) (vm.ModuleRecord, error)
+
+	// NoteImports tells the loader about the imports of a module it did not
+	// load itself.
+	NoteImports(program *parser.Program, path string)
+
+	// RetryFailed makes the modules that failed to load load again when next
+	// requested.
+	RetryFailed()
+
 	// LoadModuleParallel loads a module using parallel processing
 	LoadModuleParallel(specifier string, fromPath string) (vm.ModuleRecord, error)
 
@@ -136,6 +149,9 @@ type ModuleRegistry interface {
 
 	// Remove removes a module from the cache
 	Remove(specifier string)
+
+	// RemoveFailed removes the modules that failed to load
+	RemoveFailed()
 
 	// Clear clears all cached modules
 	Clear()

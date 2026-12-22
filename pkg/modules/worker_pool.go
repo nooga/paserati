@@ -325,6 +325,7 @@ func extractImportSpecs(program *parser.Program) []*ImportSpec {
 			if node != nil && node.Source != nil {
 				spec := &ImportSpec{
 					ModulePath: node.Source.Value,
+					Attributes: node.Attributes,
 				}
 				specs = append(specs, spec)
 			}
@@ -333,6 +334,7 @@ func extractImportSpecs(program *parser.Program) []*ImportSpec {
 			if node != nil && node.Source != nil {
 				spec := &ImportSpec{
 					ModulePath: node.Source.Value,
+					Attributes: node.Attributes,
 				}
 				specs = append(specs, spec)
 			}

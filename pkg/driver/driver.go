@@ -1035,7 +1035,9 @@ func RunFile(filename string) bool {
 
 // LoadModule loads a module and all its dependencies using the module system.
 // This enables cross-module type checking and proper import/export resolution.
+// A module that failed to load before is tried again.
 func (p *Paserati) LoadModule(specifier string, fromPath string) (vm.ModuleRecord, error) {
+	p.moduleLoader.RetryFailed()
 	return p.moduleLoader.LoadModule(specifier, fromPath)
 }
 
@@ -1044,7 +1046,10 @@ func (p *Paserati) LoadModule(specifier string, fromPath string) (vm.ModuleRecor
 func (p *Paserati) RunModule(filename string) bool {
 	// Load the module using the module system
 	// Use sequential loading for now until parallel processing is fully debugged
-	moduleRecordInterface, err := p.moduleLoader.LoadModule(filename, ".")
+	moduleRecordInterface, err := p.LoadModule(filename, ".")
+	if thrown := p.importException(err); thrown != nil {
+		return p.DisplayResult("", vm.Undefined, thrown)
+	}
 	if err != nil {
 		loadErr := &errors.CompileError{
 			Position: errors.Position{Line: 0, Column: 0},
@@ -1075,6 +1080,9 @@ func (p *Paserati) RunModule(filename string) bool {
 		return false
 	}
 
+	if thrown := p.importException(moduleRecord.Error); thrown != nil {
+		return p.DisplayResult("", vm.Undefined, thrown)
+	}
 	if moduleRecord.Error != nil {
 		moduleErr := &errors.CompileError{
 			Position: errors.Position{Line: 0, Column: 0},
@@ -1170,7 +1178,10 @@ func (p *Paserati) RunModule(filename string) bool {
 // of RunModule with the value return capability of RunCode.
 func (p *Paserati) RunModuleWithValue(filename string) (vm.Value, []errors.PaseratiError, []errors.PaseratiError) {
 	// Load the module using the module system
-	moduleRecordInterface, err := p.moduleLoader.LoadModule(filename, ".")
+	moduleRecordInterface, err := p.LoadModule(filename, ".")
+	if thrown := p.importException(err); thrown != nil {
+		return vm.Undefined, nil, thrown
+	}
 	if err != nil {
 		loadErr := &errors.CompileError{
 			Position: errors.Position{Line: 0, Column: 0},
@@ -1198,6 +1209,9 @@ func (p *Paserati) RunModuleWithValue(filename string) (vm.Value, []errors.Paser
 		return vm.Undefined, []errors.PaseratiError{moduleErr}, nil
 	}
 
+	if thrown := p.importException(moduleRecord.Error); thrown != nil {
+		return vm.Undefined, nil, thrown
+	}
 	if moduleRecord.Error != nil {
 		moduleErr := &errors.CompileError{
 			Position: errors.Position{Line: 0, Column: 0},
@@ -1348,8 +1362,15 @@ func (p *Paserati) runAsModule(sourceCode string, program *parser.Program, modul
 	p.compiler.SetIgnoreTypeErrors(p.ignoreTypeErrors)
 	p.compiler.SetSkipTypeCheck(p.skipTypeCheck)
 
+	// The loader has not seen this module, so it does not know its imports.
+	p.moduleLoader.RetryFailed()
+	p.moduleLoader.NoteImports(program, vm.ModuleReferrer(moduleName))
+
 	chunk, compileAndTypeErrs := p.compiler.Compile(program)
 	if len(compileAndTypeErrs) > 0 {
+		if thrown := p.importExceptionIn(compileAndTypeErrs); thrown != nil {
+			return vm.Undefined, thrown
+		}
 		return vm.Undefined, compileAndTypeErrs
 	}
 	if chunk == nil {

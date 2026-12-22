@@ -64,11 +64,18 @@ type moduleFailure struct {
 
 // thrownModuleFailure is the failure of a module that threw exc.
 func (vm *VM) thrownModuleFailure(exc Value) *moduleFailure {
-	return &moduleFailure{thrown: exc, hasThrown: true, errs: []errors.PaseratiError{&errors.RuntimeError{
-		Position: errors.Position{Line: 1, Column: 1},
-		Msg:      fmt.Sprintf("Uncaught exception: %s", vm.formatExceptionDisplay(exc)),
-		Thrown:   exc,
-	}}}
+	return moduleFailureFrom([]errors.PaseratiError{vm.UncaughtError(exc)})
+}
+
+// moduleFailureFrom is the failure reported as errs.
+func moduleFailureFrom(errs []errors.PaseratiError) *moduleFailure {
+	f := &moduleFailure{errs: errs}
+	if len(errs) > 0 {
+		if re, ok := errs[0].(*errors.RuntimeError); ok {
+			f.thrown, f.hasThrown = re.Thrown.(Value)
+		}
+	}
+	return f
 }
 
 // internalModuleFailure is a failure that is not a JavaScript exception.
@@ -85,7 +92,7 @@ func (vm *VM) takeModuleFailure() *moduleFailure {
 	}
 	err := vm.errors[n-1]
 	vm.errors = vm.errors[:n-1]
-	return &moduleFailure{errs: []errors.PaseratiError{err}}
+	return moduleFailureFrom([]errors.PaseratiError{err})
 }
 
 // moduleFailureReason is the value a promise for the module is rejected with.
@@ -484,13 +491,7 @@ func (vm *VM) SettleExecutingModule(resolvedPath string, errs []errors.PaseratiE
 		vm.asyncModuleFulfilled(ctx)
 		return
 	}
-	f := &moduleFailure{errs: errs}
-	if re, ok := errs[0].(*errors.RuntimeError); ok {
-		if thrown, ok := re.Thrown.(Value); ok {
-			f.thrown, f.hasThrown = thrown, true
-		}
-	}
-	vm.asyncModuleRejected(ctx, f)
+	vm.asyncModuleRejected(ctx, moduleFailureFrom(errs))
 }
 
 // runEventLoopUntil runs jobs, timers and host events until done reports

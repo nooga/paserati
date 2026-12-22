@@ -95,6 +95,15 @@ type moduleLoader struct {
 	// first import (@types/node's child_process imports "node:net").
 	ambientFiles map[string]ambientFile
 
+	// attributes are the import attributes of the requests of the modules
+	// loaded so far, for lookups that do not name them (NoteImports).
+	attributes map[string]map[string]string
+	// refused holds the ImportErrors of the load going on, and failed says
+	// that a module failed to load; RetryFailed forgets both. refused is
+	// guarded by mutex.
+	refused map[string]error
+	failed  bool
+
 	// State
 	mutex       sync.RWMutex
 	initialized bool
@@ -212,21 +221,42 @@ func (ml *moduleLoader) LoadModuleParallel(specifier string, fromPath string) (v
 	return ml.loadModuleParallelImpl(specifier, fromPath)
 }
 
-// loadModuleSequential implements sequential module loading
+// loadModuleSequential implements sequential module loading. The specifier
+// may also be a resolved path, and is imported with whatever attributes the
+// module at fromPath names.
 func (ml *moduleLoader) loadModuleSequential(specifier string, fromPath string) (vm.ModuleRecord, error) {
-	debugPrintf("// [ModuleLoader] loadModuleSequential START: %s from %s\n", specifier, fromPath)
+	return ml.loadRequest(ml.requestFor(specifier, fromPath), false)
+}
 
-	// Check if this is a JSON module based on file extension
-	if strings.HasSuffix(specifier, ".json") {
+// loadRequest loads the module req asks for. Unless exact, a specifier that
+// is the resolved path of a loaded module names that module.
+func (ml *moduleLoader) loadRequest(req ImportRequest, exact bool) (vm.ModuleRecord, error) {
+	record, err := ml.loadRequested(req, exact)
+	if record != nil && record.GetError() != nil {
+		ml.failed = true
+	}
+	return record, err
+}
+
+func (ml *moduleLoader) loadRequested(req ImportRequest, exact bool) (vm.ModuleRecord, error) {
+	specifier, fromPath := req.Specifier, req.Referrer
+	debugPrintf("// [ModuleLoader] loadRequest START: %s from %s\n", specifier, fromPath)
+
+	// Check if this is a JSON module, by attribute or by file extension
+	moduleType, hasType := req.Attributes["type"]
+	if moduleType == "json" {
+		return ml.loadJSONRequest(req, exact)
+	}
+	if strings.HasSuffix(specifier, ".json") && !hasType && ml.cachedRequest(req, exact) == nil {
 		// A declaration file for the JSON file ("data.d.json.ts", which a
 		// type resolver prefers) is loaded as a module instead.
-		res, err := ml.resolveModule(specifier, fromPath)
+		res, err := ml.resolveRequest(req)
 		if res != nil && res.Source != nil {
 			_ = res.Source.Close()
 		}
 		if err != nil || strings.HasSuffix(res.ResolvedPath, ".json") {
 			debugPrintf("// [ModuleLoader] Detected .json extension, routing to loadJSONModule: %s\n", specifier)
-			return ml.loadJSONModule(specifier, fromPath)
+			return ml.loadJSONRequest(req, exact)
 		}
 	}
 
@@ -234,28 +264,16 @@ func (ml *moduleLoader) loadModuleSequential(specifier string, fromPath string) 
 		return rec, nil
 	}
 
-	// Check cache first. The key includes the importer: the same relative
-	// specifier text names different files from different directories (#183).
-	cacheKey := ModuleCacheKey(specifier, fromPath)
-	cachedRecord := ml.registry.Get(cacheKey)
-	debugPrintf("// [ModuleLoader] Cache check for %s: %v\n", specifier, cachedRecord != nil)
-	if cachedRecord != nil {
+	cacheKey := requestKey(req)
+	if cachedRecord := ml.cachedRequest(req, exact); cachedRecord != nil {
 		if moduleLoaderDebug {
 			debugPrintf("// [ModuleLoader] Returning cached module: %s (has error: %v)\n", specifier, cachedRecord.GetError() != nil)
 		}
 		return cachedRecord, nil
 	}
 
-	// A specifier that is already a canonical resolved path (the compiler emits
-	// those into bytecode, see Compiler.canonicalModulePath) maps straight to
-	// its record without going through the resolvers.
-	if existing := ml.registry.GetByResolvedPath(specifier); existing != nil {
-		ml.registry.Set(cacheKey, existing)
-		return existing, nil
-	}
-
 	// Resolve the module
-	resolved, err := ml.resolveModule(specifier, fromPath)
+	resolved, err := ml.resolveRequest(req)
 	if err != nil {
 		// A relative specifier no file answers can still match a pattern
 		// ambient module (`declare module "*!text"`), as in tsc.
@@ -327,6 +345,7 @@ func (ml *moduleLoader) loadModuleSequential(specifier string, fromPath string) 
 	// Extract and load dependencies before type checking
 	debugPrintf("// [ModuleLoader] About to extract imports for: %s (AST=%v)\n", specifier, record.AST != nil)
 	importSpecs := extractImportSpecs(record.AST)
+	ml.noteImports(importSpecs, record.ResolvedPath)
 	if moduleLoaderDebug {
 		debugPrintf("// [ModuleLoader] Found %d import specs in %s\n", len(importSpecs), record.ResolvedPath)
 	}
@@ -336,26 +355,16 @@ func (ml *moduleLoader) loadModuleSequential(specifier string, fromPath string) 
 		debugPrintf("// [ModuleLoader] Loading dependency: %s from %s\n", importSpec.ModulePath, record.ResolvedPath)
 		debugPrintf("// [ModuleLoader] About to make recursive call for dependency\n")
 
-		// Check if this is a JSON module import
-		isJSONModule := importSpec.Attributes != nil && importSpec.Attributes["type"] == "json"
-		if isJSONModule {
-			debugPrintf("// [ModuleLoader] Detected JSON module import: %s\n", importSpec.ModulePath)
-			// Load as JSON module
-			_, err := ml.loadJSONModule(importSpec.ModulePath, record.ResolvedPath)
-			if err != nil {
-				debugPrintf("// [ModuleLoader] Failed to load JSON module %s: %v\n", importSpec.ModulePath, err)
-			} else {
-				debugPrintf("// [ModuleLoader] Successfully loaded JSON module: %s\n", importSpec.ModulePath)
-			}
+		_, err := ml.loadRequest(ImportRequest{
+			Specifier:  importSpec.ModulePath,
+			Referrer:   record.ResolvedPath,
+			Attributes: importSpec.Attributes,
+		}, true)
+		if err != nil {
+			debugPrintf("// [ModuleLoader] Failed to load dependency %s: %v\n", importSpec.ModulePath, err)
+			// Continue with other dependencies rather than failing completely
 		} else {
-			// Load as regular JS/TS module
-			_, err := ml.loadModuleSequential(importSpec.ModulePath, record.ResolvedPath)
-			if err != nil {
-				debugPrintf("// [ModuleLoader] Failed to load dependency %s: %v\n", importSpec.ModulePath, err)
-				// Continue with other dependencies rather than failing completely
-			} else {
-				debugPrintf("// [ModuleLoader] Successfully loaded dependency: %s\n", importSpec.ModulePath)
-			}
+			debugPrintf("// [ModuleLoader] Successfully loaded dependency: %s\n", importSpec.ModulePath)
 		}
 	}
 
@@ -579,33 +588,65 @@ func (ml *moduleLoader) checkAndCompile(record *ModuleRecord, specifier string) 
 	return record, nil
 }
 
+// cachedRequest returns the module loaded for req before, if any. The key
+// includes the importer: the same relative specifier text names different
+// files from different directories (#183).
+func (ml *moduleLoader) cachedRequest(req ImportRequest, exact bool) *ModuleRecord {
+	key := requestKey(req)
+	if record := ml.registry.Get(key); record != nil {
+		return record
+	}
+	if exact {
+		return nil
+	}
+	// A specifier that is already a canonical resolved path (the compiler
+	// emits those into bytecode, see Compiler.canonicalModulePath) maps
+	// straight to its record without going through the resolvers.
+	existing := ml.registry.GetByResolvedPath(req.Specifier)
+	if existing != nil {
+		ml.registry.Set(key, existing)
+	}
+	return existing
+}
+
+// loadJSONRequest is loadJSONModule as a vm.ModuleRecord.
+func (ml *moduleLoader) loadJSONRequest(req ImportRequest, exact bool) (vm.ModuleRecord, error) {
+	record, err := ml.loadJSONModule(req, exact)
+	if record == nil {
+		return nil, err
+	}
+	return record, err
+}
+
 // parseModuleSequential parses a single module synchronously
 // loadJSONModule loads a JSON file as a module with a default export
-func (ml *moduleLoader) loadJSONModule(specifier string, fromPath string) (*ModuleRecord, error) {
-	debugPrintf("// [ModuleLoader] loadJSONModule START: %s from %s\n", specifier, fromPath)
+func (ml *moduleLoader) loadJSONModule(req ImportRequest, exact bool) (*ModuleRecord, error) {
+	debugPrintf("// [ModuleLoader] loadJSONModule START: %s from %s\n", req.Specifier, req.Referrer)
 
-	// Check cache first (keyed by importer + specifier, see ModuleCacheKey)
-	cacheKey := ModuleCacheKey(specifier, fromPath)
-	cachedRecord := ml.registry.Get(cacheKey)
-	if cachedRecord != nil {
-		debugPrintf("// [ModuleLoader] Returning cached JSON module: %s\n", specifier)
+	if cachedRecord := ml.cachedRequest(req, exact); cachedRecord != nil {
+		debugPrintf("// [ModuleLoader] Returning cached JSON module: %s\n", req.Specifier)
 		return cachedRecord, nil
 	}
-	if existing := ml.registry.GetByResolvedPath(specifier); existing != nil {
+
+	// Resolve the module
+	resolved, err := ml.resolveRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	cacheKey := requestKey(req)
+	path := jsonModulePath(resolved.ResolvedPath)
+	if existing := ml.registry.GetByResolvedPath(path); existing != nil {
+		if resolved.Source != nil {
+			_ = resolved.Source.Close()
+		}
 		ml.registry.Set(cacheKey, existing)
 		return existing, nil
 	}
 
-	// Resolve the module
-	resolved, err := ml.resolveModule(specifier, fromPath)
-	if err != nil {
-		return nil, err
-	}
-
 	// Create module record
 	record := &ModuleRecord{
-		Specifier:    specifier,
-		ResolvedPath: resolved.ResolvedPath,
+		Specifier:    req.Specifier,
+		ResolvedPath: path,
 		State:        ModuleResolved,
 		LoadTime:     time.Now(),
 		IsJSON:       true, // Mark as JSON module
@@ -643,7 +684,7 @@ func (ml *moduleLoader) loadJSONModule(specifier string, fromPath string) (*Modu
 	// JSON modules are immediately ready - they don't need parsing/compilation
 	// The JSONData will be set when the module is imported in the compiler
 	record.State = ModuleCompiled
-	debugPrintf("// [ModuleLoader] JSON module loaded: %s\n", specifier)
+	debugPrintf("// [ModuleLoader] JSON module loaded: %s\n", req.Specifier)
 	return record, nil
 }
 
@@ -792,32 +833,7 @@ func (ml *moduleLoader) loadModuleParallelImpl(specifier string, fromPath string
 
 // resolveModule resolves a module specifier using the resolver chain
 func (ml *moduleLoader) resolveModule(specifier string, fromPath string) (*ResolvedModule, error) {
-	debugPrintf("// [ModuleLoader] resolveModule: %s from %s\n", specifier, fromPath)
-	for _, resolver := range ml.resolvers {
-		if resolver.CanResolve(specifier) {
-			debugPrintf("// [ModuleLoader] Trying resolver: %T\n", resolver)
-			resolved, err := ml.callResolver(resolver, specifier, fromPath)
-			if err == nil {
-				debugPrintf("// [ModuleLoader] Resolved to: %s\n", resolved.ResolvedPath)
-				return resolved, nil
-			}
-			debugPrintf("// [ModuleLoader] Resolver failed: %v\n", err)
-			// Continue to next resolver if this one fails
-		}
-	}
-
-	return nil, fmt.Errorf("no resolver could handle specifier: %s", specifier)
-}
-
-// callResolver calls resolver.Resolve, one call at a time unless the
-// resolver is a ConcurrentResolver (parse-ahead resolves from many
-// goroutines while the loader resolves too).
-func (ml *moduleLoader) callResolver(resolver ModuleResolver, specifier, fromPath string) (*ResolvedModule, error) {
-	if cr, ok := resolver.(ConcurrentResolver); !ok || !cr.ConcurrentSafe() {
-		ml.resolveMu.Lock()
-		defer ml.resolveMu.Unlock()
-	}
-	return resolver.Resolve(specifier, fromPath)
+	return ml.resolveRequest(ml.requestFor(specifier, fromPath))
 }
 
 // createParseJob creates a parse job for a module
@@ -1039,7 +1055,7 @@ func (ml *moduleLoader) GetModule(specifier, fromPath string) *ModuleRecord {
 	if rec := ml.ambientRecord(specifier); rec != nil {
 		return rec
 	}
-	if record := ml.registry.Get(ModuleCacheKey(specifier, fromPath)); record != nil {
+	if record := ml.registry.Get(requestKey(ml.requestFor(specifier, fromPath))); record != nil {
 		return record
 	}
 	return ml.registry.GetByResolvedPath(specifier)

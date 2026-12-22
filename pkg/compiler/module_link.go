@@ -31,7 +31,7 @@ type linkModule struct {
 
 	local    map[string]bool         // export names bound in the module itself
 	indirect map[string]linkIndirect // export name -> imported binding
-	stars    []string                // `export * from` specifiers
+	stars    []moduleRef             // the modules of `export * from`
 	imports  []linkImport            // named and default imports
 	requests []linkRequest           // every requested module, in order
 	hasTLA   bool                    // the top level uses await
@@ -82,8 +82,19 @@ func (c *Compiler) SummarizeModule(path string, program *parser.Program) any {
 	return m
 }
 
-type linkIndirect struct {
+// moduleRef names a module the way a declaration does.
+type moduleRef struct {
 	spec       string
+	attributes map[string]string
+}
+
+// from is the request for r by the module at path.
+func (r moduleRef) from(path string) modules.ImportRequest {
+	return modules.ImportRequest{Specifier: r.spec, Referrer: path, Attributes: r.attributes}
+}
+
+type linkIndirect struct {
+	moduleRef
 	importName string // "*" for `export * as ns from`
 	node       parser.Node
 }
@@ -92,13 +103,13 @@ type linkIndirect struct {
 const sourcePhaseImport = "<source>"
 
 type linkImport struct {
-	spec       string
+	moduleRef
 	importName string
 	node       parser.Node
 }
 
 type linkRequest struct {
-	spec string
+	moduleRef
 	node parser.Node
 }
 
@@ -131,7 +142,7 @@ func (c *Compiler) checkModuleLinking(program *parser.Program) {
 	var linkFailure error
 	var linkFailureNode parser.Node
 	for _, req := range l.root.requests {
-		_, err := l.load(l.root, req.spec)
+		_, err := l.load(l.root, req.moduleRef)
 		if err == nil {
 			continue
 		}
@@ -149,7 +160,7 @@ func (c *Compiler) checkModuleLinking(program *parser.Program) {
 		return
 	}
 	for _, imp := range l.root.imports {
-		target, err := l.load(l.root, imp.spec)
+		target, err := l.load(l.root, imp.moduleRef)
 		if err != nil {
 			l.failLoad(imp.node, err)
 			return
@@ -235,7 +246,7 @@ func (l *moduleLinker) resolveExport(m *linkModule, name string, resolveSet map[
 		return &linkBinding{m.key, name}, false, nil
 	}
 	if ind, ok := m.indirect[name]; ok {
-		target, err := l.load(m, ind.spec)
+		target, err := l.load(m, ind.moduleRef)
 		if err != nil {
 			return nil, false, err
 		}
@@ -248,8 +259,8 @@ func (l *moduleLinker) resolveExport(m *linkModule, name string, resolveSet map[
 		return nil, false, nil // a star export never provides default
 	}
 	var starResolution *linkBinding
-	for _, spec := range m.stars {
-		target, err := l.load(m, spec)
+	for _, star := range m.stars {
+		target, err := l.load(m, star)
 		if err != nil {
 			return nil, false, err
 		}
@@ -282,9 +293,10 @@ func (e *linkLoadError) Error() string {
 
 func (e *linkLoadError) Unwrap() error { return e.cause }
 
-// load returns the entries of the module spec names, as requested from m.
-func (l *moduleLinker) load(m *linkModule, spec string) (*linkModule, error) {
-	rec, err := l.c.moduleLoader.LoadModule(spec, m.fromPath)
+// load returns the entries of the module ref names, as requested from m.
+func (l *moduleLinker) load(m *linkModule, ref moduleRef) (*linkModule, error) {
+	spec := ref.spec
+	rec, err := l.c.moduleLoader.LoadImport(ref.from(m.fromPath))
 	if err != nil {
 		return nil, &linkLoadError{spec, err}
 	}
@@ -363,23 +375,24 @@ func newLinkModule(key, fromPath string, program *parser.Program) *linkModule {
 		local:    make(map[string]bool),
 		indirect: make(map[string]linkIndirect),
 	}
-	type importBinding struct{ spec, importName string }
-	importedLocals := make(map[string]importBinding)
-	request := func(src *parser.StringLiteral, node parser.Node) {
-		if src != nil {
-			m.requests = append(m.requests, linkRequest{src.Value, node})
-		}
+	type importBinding struct {
+		moduleRef
+		importName string
 	}
+	importedLocals := make(map[string]importBinding)
 
 	for _, stmt := range program.Statements {
 		switch s := stmt.(type) {
 		case *parser.ImportDeclaration:
-			if s.Source == nil || s.Attributes["type"] == "json" {
+			if s.Source == nil {
 				continue
 			}
-			spec := s.Source.Value
+			spec := moduleRef{s.Source.Value, s.Attributes}
 			if !s.IsTypeOnly {
-				request(s.Source, s)
+				m.requests = append(m.requests, linkRequest{spec, s})
+			}
+			if s.Attributes["type"] == "json" {
+				continue // compileJSONImport checks the names
 			}
 			for _, sp := range s.Specifiers {
 				switch is := sp.(type) {
@@ -407,13 +420,14 @@ func newLinkModule(key, fromPath string, program *parser.Program) *linkModule {
 			if s.Source == nil {
 				continue
 			}
+			ref := moduleRef{s.Source.Value, s.Attributes}
 			if !s.IsTypeOnly {
-				request(s.Source, s)
+				m.requests = append(m.requests, linkRequest{ref, s})
 			}
 			if s.Exported != nil {
-				m.indirect[moduleExportNameValue(s.Exported)] = linkIndirect{s.Source.Value, "*", s}
+				m.indirect[moduleExportNameValue(s.Exported)] = linkIndirect{ref, "*", s}
 			} else {
-				m.stars = append(m.stars, s.Source.Value)
+				m.stars = append(m.stars, ref)
 			}
 		case *parser.ExportNamedDeclaration:
 			if s.Declaration != nil {
@@ -422,8 +436,12 @@ func newLinkModule(key, fromPath string, program *parser.Program) *linkModule {
 				}
 				continue
 			}
-			if s.Source != nil && !s.IsTypeOnly {
-				request(s.Source, s)
+			var ref moduleRef
+			if s.Source != nil {
+				ref = moduleRef{s.Source.Value, s.Attributes}
+				if !s.IsTypeOnly {
+					m.requests = append(m.requests, linkRequest{ref, s})
+				}
 			}
 			for _, spec := range s.Specifiers {
 				es, ok := spec.(*parser.ExportNamedSpecifier)
@@ -437,7 +455,7 @@ func newLinkModule(key, fromPath string, program *parser.Program) *linkModule {
 					if s.IsTypeOnly {
 						m.local[exported] = true
 					} else {
-						m.indirect[exported] = linkIndirect{s.Source.Value, local, es}
+						m.indirect[exported] = linkIndirect{ref, local, es}
 					}
 				default:
 					m.local[exported] = true
@@ -468,7 +486,7 @@ func newLinkModule(key, fromPath string, program *parser.Program) *linkModule {
 			if ib, isImport := importedLocals[moduleExportNameValue(es.Local)]; isImport {
 				exported := moduleExportNameValue(es.Exported)
 				delete(m.local, exported)
-				m.indirect[exported] = linkIndirect{ib.spec, ib.importName, es}
+				m.indirect[exported] = linkIndirect{ib.moduleRef, ib.importName, es}
 			}
 		}
 	}
@@ -487,20 +505,20 @@ func exportedLocalNames(decl parser.Statement) map[string]bool {
 }
 
 // asyncModulesOfDeferredImport is GatherAsynchronousTransitiveDependencies
-// for `import defer` of spec: the modules with top-level await reachable
+// for `import defer` of ref: the modules with top-level await reachable
 // from it through synchronous modules, as canonical paths in evaluation
 // order. A deferred module that itself uses top-level await is its own
 // (only) entry.
-func (c *Compiler) asyncModulesOfDeferredImport(spec string) []string {
+func (c *Compiler) asyncModulesOfDeferredImport(ref moduleRef) []string {
 	if c.moduleLoader == nil || c.moduleBindings == nil {
 		return nil
 	}
 	fromPath := c.linkFromPath()
 	var out []string
 	seen := map[string]bool{}
-	var visit func(spec, from string)
-	visit = func(spec, from string) {
-		rec, err := c.moduleLoader.LoadModule(spec, from)
+	var visit func(ref moduleRef, from string)
+	visit = func(ref moduleRef, from string) {
+		rec, err := c.moduleLoader.LoadImport(ref.from(from))
 		if err != nil {
 			return
 		}
@@ -523,10 +541,10 @@ func (c *Compiler) asyncModulesOfDeferredImport(spec string) []string {
 			return
 		}
 		for _, req := range lm.requests {
-			visit(req.spec, record.ResolvedPath)
+			visit(req.moduleRef, record.ResolvedPath)
 		}
 	}
-	visit(spec, fromPath)
+	visit(ref, fromPath)
 	return out
 }
 
