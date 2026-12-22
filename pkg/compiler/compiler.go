@@ -3048,6 +3048,9 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 				// same function), so leaving it out here made `try { C } catch`
 				// before `class C {}` yield the raw sentinel instead of
 				// throwing.
+				if symbolRef.IsTDZ {
+					c.emitCheckUninitialized(hint, node.Token.Line)
+				}
 			} else if c.currentFuncWithDepth > 0 {
 				// Inside a with block in the CURRENT function, with-object properties shadow outer block variables.
 				// NOTE: We use currentFuncWithDepth (not withBlockDepth) because this is still within
@@ -3056,6 +3059,9 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 				srcReg := symbolRef.Register
 				nameIdx := c.chunk.AddConstant(vm.NewString(node.Value))
 				c.emitGetWithOrLocal(hint, int(nameIdx), srcReg, node.Token.Line)
+				if symbolRef.IsTDZ {
+					c.emitCheckUninitialized(hint, node.Token.Line)
+				}
 			} else {
 				debugPrintf("// DEBUG Identifier '%s': NOT LOCAL, but in outer block scope of SAME function, using direct register access R%d\n", node.Value, symbolRef.Register)
 				// Variable is defined in an outer block scope of the same function (or at top level)

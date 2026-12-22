@@ -1,6 +1,9 @@
 package vm
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // Global var and function bindings live in heap slots, but ECMAScript also
 // makes them own data properties of the global object (the global
@@ -405,4 +408,56 @@ func (vm *VM) storeUnboundGlobal(frame *CallFrame, ip, idx int, value Value, chu
 // which has the module's path in front for a module's own binding.
 func bareGlobalName(name string) string {
 	return name[strings.LastIndexByte(name, 0)+1:]
+}
+
+// globalNamed reads the global called name for code in a with block, whose
+// objects do not have it, as OpGetGlobal reads one by its slot (#797). An
+// unresolvable name is a ReferenceError unless undefinedIfMissing.
+//
+//go:noinline
+func (vm *VM) globalNamed(frame *CallFrame, ip int, name string, undefinedIfMissing bool) (Value, storeOutcome) {
+	frame.ip = ip
+	if idx, ok := vm.heap.nameToIndex[name]; ok {
+		if v, set := vm.heap.Get(idx); set {
+			if v.typ != TypeUninitialized {
+				return v, storeContinue
+			}
+			vm.ThrowReferenceError(uninitializedBinding(name))
+			return Undefined, vm.afterThrow()
+		}
+	}
+	if vm.GlobalObject != nil && vm.GlobalObject.Has(name) {
+		vm.helperCallDepth++
+		v, err := vm.GetProperty(NewValueFromPlainObject(vm.GlobalObject), name)
+		vm.helperCallDepth--
+		switch {
+		case vm.unwinding:
+			return Undefined, storeExit
+		case vm.handlerFound:
+			vm.handlerFound = false
+			return Undefined, storeReload
+		case err == nil:
+			return v, storeContinue
+		}
+		if excErr, ok := err.(ExceptionError); ok {
+			vm.throwException(excErr.GetExceptionValue())
+		} else {
+			vm.ThrowTypeError(err.Error())
+		}
+		return Undefined, vm.afterThrow()
+	}
+	if undefinedIfMissing {
+		return Undefined, storeContinue
+	}
+	vm.ThrowReferenceError(fmt.Sprintf("%s is not defined", name))
+	return Undefined, vm.afterThrow()
+}
+
+// afterThrow is where a run loop goes on after throwing an exception.
+func (vm *VM) afterThrow() storeOutcome {
+	if vm.unwinding || vm.frameCount == 0 {
+		return storeExit
+	}
+	vm.handlerFound = false
+	return storeReload
 }

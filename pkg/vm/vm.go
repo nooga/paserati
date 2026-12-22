@@ -5416,7 +5416,8 @@ startExecution:
 			ip++
 			vm.truncateFrameWithObjects(keep)
 
-		case OpGetWithProperty:
+		case OpGetWithProperty, OpGetWithPropertyOrUndefined:
+			undefinedIfMissing := OpCode(code[ip-1]) == OpGetWithPropertyOrUndefined
 			destReg := code[ip]
 			nameHi := code[ip+1]
 			nameLo := code[ip+2]
@@ -5681,49 +5682,14 @@ startExecution:
 				}
 			}
 			if !found {
-				// First check GlobalObject (for properties directly set on globalThis)
-				if val, ok := vm.GlobalObject.GetOwn(propName); ok {
-					registers[destReg] = val
-				} else if globalIdx, exists := vm.heap.nameToIndex[propName]; exists {
-					// Check heap for top-level var/function declarations
-					if val, ok := vm.heap.Get(globalIdx); ok {
-						registers[destReg] = val
-					} else {
-						frame.ip = ip
-						vm.ThrowReferenceError(fmt.Sprintf("%s is not defined", propName))
-						if vm.handlerFound {
-							vm.handlerFound = false
-							goto reloadFrame
-						}
-						if !vm.unwinding {
-							// Exception was caught by a handler, reload frame and continue
-							frame = &vm.frames[vm.frameCount-1]
-							closure = frame.closure
-							function = closure.Fn
-							registers = frame.registers
-							ip = frame.ip
-							goto reloadFrame
-						}
-						return InterpretRuntimeError, Undefined
-					}
-				} else {
-					frame.ip = ip
-					vm.ThrowReferenceError(fmt.Sprintf("%s is not defined", propName))
-					if vm.handlerFound {
-						vm.handlerFound = false
-						goto reloadFrame
-					}
-					if !vm.unwinding {
-						// Exception was caught by a handler, reload frame and continue
-						frame = &vm.frames[vm.frameCount-1]
-						closure = frame.closure
-						function = closure.Fn
-						registers = frame.registers
-						ip = frame.ip
-						goto reloadFrame
-					}
+				val, outcome := vm.globalNamed(frame, ip, propName, undefinedIfMissing)
+				if outcome == storeReload {
+					goto reloadFrame
+				}
+				if outcome == storeExit {
 					return InterpretRuntimeError, Undefined
 				}
+				registers[destReg] = val
 			}
 
 		case OpSetWithProperty:
@@ -6601,21 +6567,14 @@ startExecution:
 				// No with-object had the property at binding time, or it's no longer valid
 				if localReg == 255 {
 					// No local fallback - use global lookup
-					if val, ok := vm.GlobalObject.GetOwn(propName); ok {
-						registers[destReg] = val
-					} else if globalIdx, exists := vm.heap.nameToIndex[propName]; exists {
-						if val, ok := vm.heap.Get(globalIdx); ok {
-							registers[destReg] = val
-						} else {
-							frame.ip = ip
-							status := vm.runtimeError("%s is not defined", propName)
-							return status, Undefined
-						}
-					} else {
-						frame.ip = ip
-						status := vm.runtimeError("%s is not defined", propName)
-						return status, Undefined
+					val, outcome := vm.globalNamed(frame, ip, propName, false)
+					if outcome == storeReload {
+						goto reloadFrame
 					}
+					if outcome == storeExit {
+						return InterpretRuntimeError, Undefined
+					}
+					registers[destReg] = val
 				} else {
 					// Use local variable
 					registers[destReg] = registers[localReg]

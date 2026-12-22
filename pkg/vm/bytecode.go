@@ -255,6 +255,10 @@ const (
 	// prototype chain ([[GetOwnProperty]] at each link, so Proxy traps are used). for-in
 	// emits it instead of OpIn when OpGetOwnKeys reported a Proxy on the chain.
 	OpForInHasKey OpCode = 221
+
+	// OpGetWithPropertyOrUndefined is OpGetWithProperty for the operand of
+	// typeof: undefined if the name is unresolvable.
+	OpGetWithPropertyOrUndefined OpCode = 222
 	// --- END NEW ---
 
 	// --- NEW: Array Slice Support for Rest Elements ---
@@ -593,6 +597,8 @@ func (op OpCode) String() string {
 		return "OpPopWithObject"
 	case OpGetWithProperty:
 		return "OpGetWithProperty"
+	case OpGetWithPropertyOrUndefined:
+		return "OpGetWithPropertyOrUndefined"
 	case OpSetWithProperty:
 		return "OpSetWithProperty"
 	case OpGetWithOrLocal:
@@ -1518,7 +1524,7 @@ func (c *Chunk) disassembleInstruction(builder *strings.Builder, offset int) int
 		return c.simpleInstruction(builder, instruction.String(), offset) // No operands
 	case OpTruncateWith:
 		return c.byteOperandInstruction(builder, instruction.String(), offset) // N
-	case OpGetWithProperty:
+	case OpGetWithProperty, OpGetWithPropertyOrUndefined:
 		return c.registerConstantInstruction(builder, instruction.String(), offset, true) // Rx NameIdx(16bit)
 	case OpSetWithProperty:
 		return c.constantRegisterInstruction(builder, instruction.String(), offset, "property") // NameIdx(16bit) ValueReg

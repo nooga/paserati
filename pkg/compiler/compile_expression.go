@@ -2209,6 +2209,14 @@ func (c *Compiler) compileTypeofExpression(node *parser.TypeofExpression, hint R
 			if hint == NoHint || hint == BadRegister {
 				hint = c.regAlloc.Alloc()
 			}
+			if c.withBlockDepth > 0 {
+				nameIdx := c.chunk.AddConstant(vm.String(ident.Value))
+				c.emitOpCode(vm.OpGetWithPropertyOrUndefined, node.Token.Line)
+				c.emitByte(byte(hint))
+				c.emitUint16(nameIdx)
+				c.emitTypeof(hint, hint, node.Token.Line)
+				return hint, nil
+			}
 			// Under the key the binding actually lives at, when it is one of this
 			// module's own not-yet-compiled top-level declarations (#192).
 			c.emitTypeofIdentifier(hint, c.unresolvedGlobalKey(ident.Value), node.Token.Line)
