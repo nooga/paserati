@@ -2148,6 +2148,22 @@ func (c *Compiler) compilePrefixExpression(node *parser.PrefixExpression, hint R
 	return hint, nil
 }
 
+// mayHaveArguments reports whether `arguments` here can be a function's
+// implicit binding, rather than an ordinary (global) name: there is an
+// enclosing function that is not an arrow, or the code is a direct eval, whose
+// caller may be one, or a class field initializer, where it is an early error.
+func (c *Compiler) mayHaveArguments() bool {
+	if c.isClassFieldInitializer || c.callerScopeDesc != nil {
+		return true
+	}
+	for enc := c; enc != nil; enc = enc.enclosing {
+		if enc.isFunctionBody && !enc.isArrowFunction {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Compiler) compileTypeofExpression(node *parser.TypeofExpression, hint Register) (Register, errors.PaseratiError) {
 	// Special case: typeof with identifier should not throw ReferenceError for undefined variables
 	// Per ECMAScript spec, typeof is the only operator with this behavior
@@ -2163,7 +2179,7 @@ func (c *Compiler) compileTypeofExpression(node *parser.TypeofExpression, hint R
 		isUnresolvedImport := !found && c.IsModuleMode() && c.moduleBindings != nil &&
 			c.moduleBindings.IsImported(ident.Value)
 
-		if !found && ident.Value != "arguments" && !isUnresolvedImport {
+		if !found && !(ident.Value == "arguments" && c.mayHaveArguments()) && !isUnresolvedImport {
 			// Identifier doesn't exist (and it's not 'arguments' or an import) - emit
 			// special OpTypeofIdentifier that returns "undefined"
 			if hint == NoHint || hint == BadRegister {

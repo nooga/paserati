@@ -2998,6 +2998,15 @@ func (p *Parser) parseExpression(precedence int) Expression {
 	}
 	debugPrint("parseExpression(prec=%d): after prefix, leftExp=%T, cur='%s', peek='%s'", precedence, leftExp, p.curToken.Literal, p.peekToken.Literal)
 
+	// An ArrowFunction is an AssignmentExpression, so like yield it cannot be
+	// the operand of a tighter operator (`await async () => 0`, `!x => 0`).
+	// LESSGREATER is also how a for-head is parsed, where an arrow is fine.
+	if precedence > ASSIGNMENT && precedence != LESSGREATER && !p.tscDiagnostics {
+		if arrow, ok := leftExp.(*ArrowFunctionLiteral); ok && !arrow.Parenthesized {
+			p.addError(yieldTok, "Malformed arrow function parameter list")
+		}
+	}
+
 	return p.parseInfixContinuation(leftExp, precedence)
 }
 
