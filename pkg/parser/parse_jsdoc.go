@@ -716,19 +716,61 @@ func (p *Parser) applyJSDocToVarDeclarator(rng [2]int, d *VarDeclarator) {
 			p.checkJSDocParamTags(rng, v)
 		}
 	}
-	if d.TypeAnnotation != nil {
-		return
+	if d.TypeAnnotation == nil {
+		d.TypeAnnotation = p.jsdocTypeTag(rng)
 	}
+}
+
+// jsdocTypeTag is the type of a doc comment's @type tag, nil without one.
+func (p *Parser) jsdocTypeTag(rng [2]int) Expression {
 	for _, t := range p.docTags(rng) {
 		if t.name != "type" || t.typOff < 0 {
 			continue
 		}
-		src, _, _ := jsdocTypeToTS(t.typ)
-		if ty := p.parseJSDocTypeIn(src, docPad(p.l.Input(), t.typOff), nil); ty != nil {
-			d.TypeAnnotation = ty
+		src, optional, _ := jsdocTypeToTS(t.typ)
+		if optional { // `T=` includes undefined
+			src = "(" + src + ") | undefined"
 		}
-		return
+		return p.parseJSDocTypeIn(src, docPad(p.l.Input(), t.typOff), nil)
 	}
+	return nil
+}
+
+// applyJSDocToClassField applies the tags of a JS class field's doc comment
+// that stand for syntax: its @type, and the @readonly and accessibility
+// modifiers.
+func (p *Parser) applyJSDocToClassField(rng [2]int, pd *PropertyDefinition) {
+	if pd.TypeAnnotation == nil {
+		pd.TypeAnnotation = p.jsdocTypeTag(rng)
+	}
+	for _, t := range p.docTags(rng) {
+		if t.name == "readonly" {
+			pd.Readonly = true
+		}
+	}
+	if private, protected := p.jsdocAccess(rng); (private || protected) && !pd.IsPrivate && !pd.IsProtected {
+		pd.IsPrivate, pd.IsProtected, pd.IsPublic = private, protected, false
+	}
+}
+
+// applyJSDocToClassMethod applies a JS method's @private and @protected.
+func (p *Parser) applyJSDocToClassMethod(rng [2]int, md *MethodDefinition) {
+	if private, protected := p.jsdocAccess(rng); (private || protected) && !md.IsPrivate && !md.IsProtected {
+		md.IsPrivate, md.IsProtected, md.IsPublic = private, protected, false
+	}
+}
+
+// jsdocAccess reads the @private and @protected tags of a doc comment.
+func (p *Parser) jsdocAccess(rng [2]int) (private, protected bool) {
+	for _, t := range p.docTags(rng) {
+		switch t.name {
+		case "private":
+			return true, false
+		case "protected":
+			return false, true
+		}
+	}
+	return false, false
 }
 
 // IsJavaScriptName reports whether a source name is a JavaScript file.
