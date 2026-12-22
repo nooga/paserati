@@ -3761,6 +3761,9 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 	optionalProperties := make(map[string]bool)
 
 	readOnlyProperties := make(map[string]bool)
+	// The object types without the key parameter in them, which are the same
+	// for every key: finding that out walks all they lead to.
+	keyless := map[*types.ObjectType]*types.ObjectType{}
 	// For each key in the iteration, compute the resulting property
 	for _, keyType := range iterationKeys {
 		literalType, ok := keyType.(*types.LiteralType)
@@ -3780,11 +3783,18 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 
 		// Compute the value type for this property
 		// We need to substitute P with the current key in the value type
-		valueType := c.substituteTypeParameterInType(
+		memo := maps.Clone(keyless)
+		valueType := c.substituteTypeParameterInTypeMemo(
 			mappedType.ValueType,
 			mappedType.TypeParameter,
 			keyType,
+			memo,
 		)
+		for obj, substituted := range memo {
+			if obj == substituted {
+				keyless[obj] = obj
+			}
+		}
 
 		if valueType != nil {
 			types.SetOrdered(properties, &propertyOrder, keyName, valueType)
