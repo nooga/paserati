@@ -216,6 +216,27 @@ func (fn *FunctionObject) GetOrCreatePrototype() Value {
 	return fn.GetOrCreatePrototypeWithVM(nil)
 }
 
+// prototypeParent is what the object a function gets as its .prototype
+// inherits from: an intrinsic of the function's own realm, whichever realm is
+// current when the object is first needed.
+func (fn *FunctionObject) prototypeParent(vm *VM) Value {
+	if vm == nil {
+		return DefaultObjectPrototype
+	}
+	object, generator, asyncGenerator := vm.ObjectPrototype, vm.GeneratorPrototype, vm.AsyncGeneratorPrototype
+	if r := vm.foreignRealm(fn); r != nil {
+		object, generator, asyncGenerator = r.ObjectPrototype, r.GeneratorPrototype, r.AsyncGeneratorPrototype
+	}
+	switch {
+	case !fn.IsGenerator:
+		return object
+	case fn.IsAsync:
+		return asyncGenerator
+	default:
+		return generator
+	}
+}
+
 // GetOrCreatePrototypeWithVM lazily creates and returns the function's prototype property,
 // using the VM's prototypes for proper inheritance chain setup.
 func (fn *FunctionObject) GetOrCreatePrototypeWithVM(vm *VM) Value {
@@ -229,26 +250,8 @@ func (fn *FunctionObject) GetOrCreatePrototypeWithVM(vm *VM) Value {
 		return proto
 	}
 
-	// Determine the correct prototype parent based on function type
-	var prototypeParent Value = DefaultObjectPrototype
-
-	// When we have a VM, use the proper prototypes
-	if vm != nil {
-		if fn.IsAsync && fn.IsGenerator {
-			// Async generator function's .prototype should inherit from AsyncGeneratorPrototype
-			prototypeParent = vm.AsyncGeneratorPrototype
-		} else if fn.IsGenerator {
-			// Generator function's .prototype should inherit from GeneratorPrototype
-			prototypeParent = vm.GeneratorPrototype
-		} else {
-			// Regular function's .prototype should inherit from Object.prototype
-			// This ensures user-defined constructor prototypes have toString(), valueOf(), etc.
-			prototypeParent = vm.ObjectPrototype
-		}
-	}
-
 	// Create prototype lazily with the appropriate parent
-	prototypeObj := NewObject(prototypeParent)
+	prototypeObj := NewObject(fn.prototypeParent(vm))
 	// Per ECMAScript spec, function.prototype is: writable=true, enumerable=false, configurable=false
 	// (This applies to both regular functions and generator functions)
 	w, e, c := true, false, false
@@ -303,18 +306,7 @@ func (c *ClosureObject) GetPrototypeWithVM(vm *VM) Value {
 		if c.Properties == nil {
 			c.Properties = newPropertiesTable()
 		}
-		var parent Value = DefaultObjectPrototype
-		if vm != nil {
-			switch {
-			case c.Fn.IsAsync && c.Fn.IsGenerator:
-				parent = vm.AsyncGeneratorPrototype
-			case c.Fn.IsGenerator:
-				parent = vm.GeneratorPrototype
-			default:
-				parent = vm.ObjectPrototype
-			}
-		}
-		protoObj := NewObject(parent)
+		protoObj := NewObject(c.Fn.prototypeParent(vm))
 		w, e, cfg := true, false, false
 		c.Properties.DefineOwnProperty("prototype", protoObj, &w, &e, &cfg)
 		if !c.Fn.IsGenerator {
