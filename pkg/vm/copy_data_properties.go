@@ -69,7 +69,7 @@ func (vm *VM) copyDataPropertiesFromProxy(dest Value, source Value, excluded []V
 			continue
 		}
 		if hasGopd && gopdTrap.IsCallable() {
-			desc, err := vm.Call(gopdTrap, handler, []Value{proxy.Target(), k})
+			desc, err := ProxyGetOwnPropertyHook(vm, proxy, k)
 			if err != nil {
 				return err
 			}

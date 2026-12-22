@@ -1549,3 +1549,7 @@ var ProxySetHook func(vm *VM, proxy Value, propName string, value Value, receive
 // builtins package next to Reflect.deleteProperty. It returns false when the
 // property exists and is non-configurable.
 var CallableDeleteHook func(target Value, key Value) bool
+
+// ProxyGetOwnPropertyHook is the Proxy [[GetOwnProperty]](P), installed by the
+// builtins package. It gives the property's descriptor object, or undefined.
+var ProxyGetOwnPropertyHook func(vm *VM, proxy *ProxyObject, key Value) (Value, error)

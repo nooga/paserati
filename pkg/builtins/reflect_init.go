@@ -500,21 +500,11 @@ func reflectProxyDefineDataProperty(vmInstance *vm.VM, proxyVal vm.Value, propKe
 	handler := proxy.Handler()
 	target := proxy.Target()
 
-	// GetMethod(handler, "getOwnPropertyDescriptor"): side-effect-only call,
-	// matching the block this supersedes - its result isn't consulted.
-	var getOwnPropDescTrap vm.Value
-	var hasGetOwnPropDesc bool
-	switch handler.Type() {
-	case vm.TypeObject:
-		getOwnPropDescTrap, hasGetOwnPropDesc = handler.AsPlainObject().Get("getOwnPropertyDescriptor")
-	case vm.TypeDictObject:
-		getOwnPropDescTrap, hasGetOwnPropDesc = handler.AsDictObject().Get("getOwnPropertyDescriptor")
-	}
-	if hasGetOwnPropDesc && getOwnPropDescTrap.Type() != vm.TypeUndefined && getOwnPropDescTrap.Type() != vm.TypeNull {
-		if !getOwnPropDescTrap.IsCallable() {
-			return false, vmInstance.NewTypeError("'getOwnPropertyDescriptor' on proxy: trap is not a function")
-		}
-		if _, err := vmInstance.Call(getOwnPropDescTrap, handler, []vm.Value{target, vm.NewString(propKey)}); err != nil {
+	// The result does not matter here, but the trap runs and is checked.
+	if trap, err := proxyGetMethod(vmInstance, handler, "getOwnPropertyDescriptor"); err != nil {
+		return false, err
+	} else if !trap.IsUndefined() {
+		if _, err := proxyGetOwnProperty(vmInstance, proxy, vm.NewString(propKey)); err != nil {
 			return false, err
 		}
 	}
@@ -571,19 +561,11 @@ func reflectProxyDefineDataPropertyByKey(vmInstance *vm.VM, proxyVal vm.Value, s
 	handler := proxy.Handler()
 	target := proxy.Target()
 
-	var getOwnPropDescTrap vm.Value
-	var hasGetOwnPropDesc bool
-	switch handler.Type() {
-	case vm.TypeObject:
-		getOwnPropDescTrap, hasGetOwnPropDesc = handler.AsPlainObject().Get("getOwnPropertyDescriptor")
-	case vm.TypeDictObject:
-		getOwnPropDescTrap, hasGetOwnPropDesc = handler.AsDictObject().Get("getOwnPropertyDescriptor")
-	}
-	if hasGetOwnPropDesc && getOwnPropDescTrap.Type() != vm.TypeUndefined && getOwnPropDescTrap.Type() != vm.TypeNull {
-		if !getOwnPropDescTrap.IsCallable() {
-			return false, vmInstance.NewTypeError("'getOwnPropertyDescriptor' on proxy: trap is not a function")
-		}
-		if _, err := vmInstance.Call(getOwnPropDescTrap, handler, []vm.Value{target, sym}); err != nil {
+	// The result does not matter here, but the trap runs and is checked.
+	if trap, err := proxyGetMethod(vmInstance, handler, "getOwnPropertyDescriptor"); err != nil {
+		return false, err
+	} else if !trap.IsUndefined() {
+		if _, err := proxyGetOwnProperty(vmInstance, proxy, sym); err != nil {
 			return false, err
 		}
 	}
