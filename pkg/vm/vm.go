@@ -593,6 +593,8 @@ type VM struct {
 	// Regex cache - stores compiled regex engines keyed by "pattern\x00flags"
 	// Per-VM to avoid global state and allow proper cleanup
 	regexCache map[string]*cachedCompiledRegex
+
+	constructCaller constructCaller // see realm_call.go
 }
 
 // ExecutionContext saves the complete VM state for recursive execution
@@ -4578,7 +4580,8 @@ startExecution:
 				// prepareCall already handles it correctly. So does a class
 				// constructor: only prepareCall throws the "cannot be invoked
 				// without 'new'" TypeError (paserati#517).
-				if !calleeFunc.IsGenerator && !calleeFunc.IsAsync && !calleeFunc.NeedsParamSpillSlots() && !calleeFunc.IsClassConstructor {
+				// Nor can a callee of another realm (see realm_call.go).
+				if !calleeFunc.IsGenerator && !calleeFunc.IsAsync && !calleeFunc.NeedsParamSpillSlots() && !calleeFunc.IsClassConstructor && vm.foreignRealm(calleeFunc) == nil {
 					canPerformTCO = true
 				}
 			} else if calleeVal.Type() == TypeFunction {
@@ -4588,7 +4591,7 @@ startExecution:
 				// - Generators need special return handling (generator objects)
 				// - Async functions need Promise wrapping which is done in prepareCall
 				// Native functions are TypeNativeFunction, not TypeFunction, so they're already excluded
-				if !funcToCall.IsGenerator && !funcToCall.IsAsync && !funcToCall.NeedsParamSpillSlots() && !funcToCall.IsClassConstructor {
+				if !funcToCall.IsGenerator && !funcToCall.IsAsync && !funcToCall.NeedsParamSpillSlots() && !funcToCall.IsClassConstructor && vm.foreignRealm(funcToCall) == nil {
 					calleeClosure = &ClosureObject{
 						Fn:       funcToCall,
 						Upvalues: []*Upvalue{},
@@ -4845,7 +4848,8 @@ startExecution:
 				// Native functions are TypeNativeFunction, not TypeClosure, so they're already excluded
 				// A callee with spilled parameters (paserati#467) falls back
 				// to prepareCall too - see the matching comment on OpTailCall.
-				if !calleeFunc.IsGenerator && !calleeFunc.IsAsync && !calleeFunc.NeedsParamSpillSlots() && !calleeFunc.IsClassConstructor {
+				// Nor can a callee of another realm (see realm_call.go).
+				if !calleeFunc.IsGenerator && !calleeFunc.IsAsync && !calleeFunc.NeedsParamSpillSlots() && !calleeFunc.IsClassConstructor && vm.foreignRealm(calleeFunc) == nil {
 					canPerformTCO = true
 				}
 			} else if calleeVal.Type() == TypeFunction {
@@ -4855,7 +4859,7 @@ startExecution:
 				// - Generators need special return handling (generator objects)
 				// - Async functions need Promise wrapping which is done in prepareCall
 				// Native functions are TypeNativeFunction, not TypeFunction, so they're already excluded
-				if !funcToCall.IsGenerator && !funcToCall.IsAsync && !funcToCall.NeedsParamSpillSlots() && !funcToCall.IsClassConstructor {
+				if !funcToCall.IsGenerator && !funcToCall.IsAsync && !funcToCall.NeedsParamSpillSlots() && !funcToCall.IsClassConstructor && vm.foreignRealm(funcToCall) == nil {
 					calleeClosure = &ClosureObject{
 						Fn:       funcToCall,
 						Upvalues: []*Upvalue{},
@@ -6987,7 +6991,7 @@ startExecution:
 						finalResult = constructorThisValue // Base constructor: return the instance
 					} else if result.Type() != TypeUndefined {
 						// ECMAScript 10.2.2 step 11c: derived constructor returning non-object, non-undefined
-						vm.ThrowTypeError("Derived constructors may only return object or undefined")
+						vm.throwConstructTypeError("Derived constructors may only return object or undefined")
 						if !vm.unwinding {
 							// Exception was caught by a handler, reload frame and continue
 							frame = &vm.frames[vm.frameCount-1]
@@ -7002,7 +7006,7 @@ startExecution:
 						return InterpretRuntimeError, vm.currentException
 					} else if constructorThisValue.typ == TypeUninitialized {
 						// ECMAScript 10.2.2 step 13: derived constructor returned undefined without super()
-						vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+						vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 						if !vm.unwinding {
 							// Exception was caught by a handler, reload frame and continue
 							frame = &vm.frames[vm.frameCount-1]
@@ -7051,7 +7055,7 @@ startExecution:
 						finalResult = constructorThisValue // Base constructor: return the instance
 					} else if result.Type() != TypeUndefined {
 						// ECMAScript 10.2.2 step 11c: derived constructor returning non-object, non-undefined
-						vm.ThrowTypeError("Derived constructors may only return object or undefined")
+						vm.throwConstructTypeError("Derived constructors may only return object or undefined")
 						if !vm.unwinding {
 							// Exception was caught by a handler, reload frame and continue
 							frame = &vm.frames[vm.frameCount-1]
@@ -7066,7 +7070,7 @@ startExecution:
 						return InterpretRuntimeError, vm.currentException
 					} else if constructorThisValue.typ == TypeUninitialized {
 						// ECMAScript 10.2.2 step 13: derived constructor returned undefined without super()
-						vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+						vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 						if !vm.unwinding {
 							// Exception was caught by a handler, reload frame and continue
 							frame = &vm.frames[vm.frameCount-1]
@@ -7105,7 +7109,7 @@ startExecution:
 					finalResult = constructorThisValue // Base constructor: return the instance
 				} else if result.Type() != TypeUndefined {
 					// ECMAScript 10.2.2 step 11c: derived constructor returning non-object, non-undefined
-					vm.ThrowTypeError("Derived constructors may only return object or undefined")
+					vm.throwConstructTypeError("Derived constructors may only return object or undefined")
 					if !vm.unwinding {
 						frame = &vm.frames[vm.frameCount-1]
 						closure = frame.closure
@@ -7119,7 +7123,7 @@ startExecution:
 					return InterpretRuntimeError, Undefined
 				} else if constructorThisValue.typ == TypeUninitialized {
 					// ECMAScript 10.2.2 step 13: derived constructor returned undefined without super()
-					vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+					vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 					if !vm.unwinding {
 						frame = &vm.frames[vm.frameCount-1]
 						closure = frame.closure
@@ -7263,7 +7267,7 @@ startExecution:
 				if isConstructor {
 					if isDerivedConstructor && constructorThisValue.typ == TypeUninitialized {
 						// ECMAScript 10.2.2 step 13: derived constructor returned undefined without super()
-						vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+						vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 						if !vm.unwinding {
 							// Exception was caught by a handler, reload frame and continue
 							frame = &vm.frames[vm.frameCount-1]
@@ -7308,7 +7312,7 @@ startExecution:
 				if isConstructor {
 					if isDerivedConstructor && constructorThisValue.typ == TypeUninitialized {
 						// ECMAScript 10.2.2 step 13: derived constructor returned undefined without super()
-						vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+						vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 						if !vm.unwinding {
 							// Exception was caught by a handler, reload frame and continue
 							frame = &vm.frames[vm.frameCount-1]
@@ -7348,7 +7352,7 @@ startExecution:
 			if isConstructor {
 				if isDerivedConstructor && constructorThisValue.typ == TypeUninitialized {
 					// ECMAScript 10.2.2 step 13: derived constructor returned undefined without super()
-					vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+					vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 					if !vm.unwinding {
 						frame = &vm.frames[vm.frameCount-1]
 						closure = frame.closure
@@ -7477,18 +7481,10 @@ startExecution:
 			// Create the closure Value using the constructor
 			// newClosureVal := NewClosure(protoFunc, upvalues)
 			// Create a new closure value using the value-level constructor
-			closureVal := NewClosure(protoFunc, upvalues)
+			closureVal := NewClosure(vm.functionForClosure(protoFunc, frame), upvalues)
 
 			// Set the function's [[Prototype]] to the appropriate prototype
 			if cl := closureVal.AsClosure(); cl != nil && cl.Fn != nil {
-				// Set the function's [[Realm]] - inherit from enclosing function if it's
-				// from a different realm (e.g., cross-realm Function constructor calls).
-				if frame.closure != nil && frame.closure.Fn != nil && frame.closure.Fn.HomeRealm != nil {
-					cl.Fn.HomeRealm = frame.closure.Fn.HomeRealm
-				} else {
-					cl.Fn.HomeRealm = vm.currentRealm
-				}
-
 				// Generator functions have GeneratorFunction.prototype as their [[Prototype]]
 				// Async generator functions have AsyncGeneratorFunction.prototype
 				// Async functions have AsyncFunction.prototype
@@ -7649,18 +7645,10 @@ startExecution:
 				}
 			}
 
-			closureVal := NewClosure(protoFunc, upvalues)
+			closureVal := NewClosure(vm.functionForClosure(protoFunc, frame), upvalues)
 
 			// Set the function's [[Prototype]] to the appropriate prototype
 			if cl := closureVal.AsClosure(); cl != nil && cl.Fn != nil {
-				// Set the function's [[Realm]] - inherit from enclosing function if it's
-				// from a different realm (e.g., cross-realm Function constructor calls).
-				if frame.closure != nil && frame.closure.Fn != nil && frame.closure.Fn.HomeRealm != nil {
-					cl.Fn.HomeRealm = frame.closure.Fn.HomeRealm
-				} else {
-					cl.Fn.HomeRealm = vm.currentRealm
-				}
-
 				// Generator functions have GeneratorFunction.prototype as their [[Prototype]]
 				// Async generator functions have AsyncGeneratorFunction.prototype
 				// Async functions have AsyncFunction.prototype
@@ -12306,6 +12294,22 @@ startExecution:
 				// Constructor call on closure
 				constructorClosure := AsClosure(constructorVal)
 				constructorFunc := constructorClosure.Fn
+				// A constructor of another realm runs there (realm_call.go).
+				if constructorFunc.HomeRealm != vm.currentRealm && constructorFunc.HomeRealm != nil && constructorFunc.hasConstruct() {
+					if !vm.newAcrossRealm(constructorVal, constructorReg, argCount, inheritNewTarget, frame, callerIP, destReg, callerRegisters) {
+						if vm.unwinding {
+							return InterpretRuntimeError, Undefined
+						}
+						frame = &vm.frames[vm.frameCount-1]
+						closure = frame.closure
+						function = closure.Fn
+						code = function.Chunk.Code
+						constants = function.Chunk.Constants
+						registers = frame.registers
+						ip = frame.ip
+					}
+					continue
+				}
 				// Check if it's an arrow function - arrow functions cannot be constructors
 				if constructorFunc.IsArrowFunction {
 					frame.ip = callerIP
@@ -15683,7 +15687,7 @@ startExecution:
 						} else if !isDerivedConstructor {
 							result = constructorThisValue
 						} else if result.Type() != TypeUndefined {
-							vm.ThrowTypeError("Derived constructors may only return object or undefined")
+							vm.throwConstructTypeError("Derived constructors may only return object or undefined")
 							if !vm.unwinding {
 								// Exception was caught by a handler, reload frame and continue
 								frame = &vm.frames[vm.frameCount-1]
@@ -15697,7 +15701,7 @@ startExecution:
 							}
 							return InterpretRuntimeError, vm.currentException
 						} else if constructorThisValue.typ == TypeUninitialized {
-							vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+							vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 							if !vm.unwinding {
 								// Exception was caught by a handler, reload frame and continue
 								frame = &vm.frames[vm.frameCount-1]
@@ -15738,7 +15742,7 @@ startExecution:
 						} else if !isDerivedConstructor {
 							finalResult = constructorThisValue
 						} else if result.Type() != TypeUndefined {
-							vm.ThrowTypeError("Derived constructors may only return object or undefined")
+							vm.throwConstructTypeError("Derived constructors may only return object or undefined")
 							if !vm.unwinding {
 								// Exception was caught by a handler, reload frame and continue
 								frame = &vm.frames[vm.frameCount-1]
@@ -15752,7 +15756,7 @@ startExecution:
 							}
 							return InterpretRuntimeError, vm.currentException
 						} else if constructorThisValue.typ == TypeUninitialized {
-							vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+							vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 							if !vm.unwinding {
 								// Exception was caught by a handler, reload frame and continue
 								frame = &vm.frames[vm.frameCount-1]
@@ -15786,7 +15790,7 @@ startExecution:
 						finalResult = constructorThisValue
 					} else if result.Type() != TypeUndefined {
 						// ECMAScript 10.2.2 step 11c: derived constructor returning non-object, non-undefined
-						vm.ThrowTypeError("Derived constructors may only return object or undefined")
+						vm.throwConstructTypeError("Derived constructors may only return object or undefined")
 						if !vm.unwinding {
 							frame = &vm.frames[vm.frameCount-1]
 							closure = frame.closure
@@ -15800,7 +15804,7 @@ startExecution:
 						return InterpretRuntimeError, Undefined
 					} else if constructorThisValue.typ == TypeUninitialized {
 						// ECMAScript 10.2.2 step 13: derived constructor returned undefined without super()
-						vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+						vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 						if !vm.unwinding {
 							frame = &vm.frames[vm.frameCount-1]
 							closure = frame.closure
@@ -18418,7 +18422,7 @@ startExecution:
 						} else if !isDerivedConstructor {
 							result = constructorThisValue
 						} else if result.Type() != TypeUndefined {
-							vm.ThrowTypeError("Derived constructors may only return object or undefined")
+							vm.throwConstructTypeError("Derived constructors may only return object or undefined")
 							if !vm.unwinding {
 								frame = &vm.frames[vm.frameCount-1]
 								closure = frame.closure
@@ -18431,7 +18435,7 @@ startExecution:
 							}
 							return InterpretRuntimeError, vm.currentException
 						} else if constructorThisValue.typ == TypeUninitialized {
-							vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+							vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 							if !vm.unwinding {
 								frame = &vm.frames[vm.frameCount-1]
 								closure = frame.closure
@@ -18467,7 +18471,7 @@ startExecution:
 						} else if !isDerivedConstructor {
 							finalResult = constructorThisValue
 						} else if result.Type() != TypeUndefined {
-							vm.ThrowTypeError("Derived constructors may only return object or undefined")
+							vm.throwConstructTypeError("Derived constructors may only return object or undefined")
 							if !vm.unwinding {
 								frame = &vm.frames[vm.frameCount-1]
 								closure = frame.closure
@@ -18480,7 +18484,7 @@ startExecution:
 							}
 							return InterpretRuntimeError, vm.currentException
 						} else if constructorThisValue.typ == TypeUninitialized {
-							vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+							vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 							if !vm.unwinding {
 								frame = &vm.frames[vm.frameCount-1]
 								closure = frame.closure
@@ -18511,7 +18515,7 @@ startExecution:
 					} else if !isDerivedConstructor {
 						finalResult = constructorThisValue
 					} else if result.Type() != TypeUndefined {
-						vm.ThrowTypeError("Derived constructors may only return object or undefined")
+						vm.throwConstructTypeError("Derived constructors may only return object or undefined")
 						if !vm.unwinding {
 							frame = &vm.frames[vm.frameCount-1]
 							closure = frame.closure
@@ -18524,7 +18528,7 @@ startExecution:
 						}
 						return InterpretRuntimeError, Undefined
 					} else if constructorThisValue.typ == TypeUninitialized {
-						vm.ThrowReferenceError("Must call super constructor in derived class before returning from derived constructor")
+						vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
 						if !vm.unwinding {
 							frame = &vm.frames[vm.frameCount-1]
 							closure = frame.closure
@@ -20525,6 +20529,9 @@ func (vm *VM) executeGeneratorWithException(genObj *GeneratorObject, exception V
 
 // startGenerator begins execution of a generator function using sentinel frame isolation
 func (vm *VM) startGenerator(genObj *GeneratorObject, sentValue Value) (Value, error) {
+	if home := vm.foreignRealmOf(genObj.Function); home != nil {
+		return vm.inRealm(home, func() (Value, error) { return vm.startGenerator(genObj, sentValue) })
+	}
 	// Get the generator function
 	funcVal := genObj.Function
 
@@ -20661,6 +20668,9 @@ func (vm *VM) startGenerator(genObj *GeneratorObject, sentValue Value) (Value, e
 
 // resumeGenerator resumes execution from a yield point using sentinel frame isolation
 func (vm *VM) resumeGenerator(genObj *GeneratorObject, sentValue Value) (Value, error) {
+	if home := vm.foreignRealmOf(genObj.Function); home != nil {
+		return vm.inRealm(home, func() (Value, error) { return vm.resumeGenerator(genObj, sentValue) })
+	}
 	// Check if generator has saved state
 	if genObj.Frame == nil {
 		// Generator has no saved frame - it must be completed
@@ -20907,6 +20917,9 @@ func (vm *VM) resumeGenerator(genObj *GeneratorObject, sentValue Value) (Value, 
 
 // resumeGeneratorWithException resumes execution from a yield point and throws an exception at that point
 func (vm *VM) resumeGeneratorWithException(genObj *GeneratorObject, exception Value) (Value, error) {
+	if home := vm.foreignRealmOf(genObj.Function); home != nil {
+		return vm.inRealm(home, func() (Value, error) { return vm.resumeGeneratorWithException(genObj, exception) })
+	}
 	// Clean up stale unwinding state from previous exception that crossed native boundary
 	// This happens when native code catches an exception from a VM call and then calls back into the VM
 	// Note: currentException might be Null if it was already cleared when passing error to native code
@@ -21159,6 +21172,9 @@ func (vm *VM) resumeGeneratorWithException(genObj *GeneratorObject, exception Va
 // resumeGeneratorWithReturn resumes a generator with a return completion
 // This allows finally blocks to execute before the generator completes
 func (vm *VM) resumeGeneratorWithReturn(genObj *GeneratorObject, returnValue Value) (Value, error) {
+	if home := vm.foreignRealmOf(genObj.Function); home != nil {
+		return vm.inRealm(home, func() (Value, error) { return vm.resumeGeneratorWithReturn(genObj, returnValue) })
+	}
 	// Check if generator has saved state
 	if genObj.Frame == nil {
 		// Generator has no saved frame - it's already completed
@@ -21378,6 +21394,9 @@ func (vm *VM) resumeGeneratorWithReturn(genObj *GeneratorObject, returnValue Val
 // resumeAsyncFunction resumes execution of an async function from an await point
 // Similar to resumeGenerator but for async/await suspension
 func (vm *VM) resumeAsyncFunction(promiseObj *PromiseObject, resolvedValue Value) (Value, error) {
+	if home := vm.foreignRealmOf(promiseObj.Function); home != nil {
+		return vm.inRealm(home, func() (Value, error) { return vm.resumeAsyncFunction(promiseObj, resolvedValue) })
+	}
 	// Check if promise has saved state
 	if promiseObj.Frame == nil {
 		// No saved frame - async function must have completed
@@ -21538,6 +21557,9 @@ func (vm *VM) resumeAsyncFunction(promiseObj *PromiseObject, resolvedValue Value
 
 // resumeAsyncFunctionWithException resumes execution from an await point and throws an exception
 func (vm *VM) resumeAsyncFunctionWithException(promiseObj *PromiseObject, exception Value) (Value, error) {
+	if home := vm.foreignRealmOf(promiseObj.Function); home != nil {
+		return vm.inRealm(home, func() (Value, error) { return vm.resumeAsyncFunctionWithException(promiseObj, exception) })
+	}
 	// Check if promise has saved state
 	if promiseObj.Frame == nil {
 		// No saved frame - async function must have completed

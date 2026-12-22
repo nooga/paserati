@@ -98,6 +98,18 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 	}
 	argCount := len(spreadArgs)
 
+	if result, handled, err := vm.constructAcrossRealm(constructorVal, spreadArgs, inheritNewTarget, frame, callerIP); handled {
+		if err != nil {
+			vm.throwConstructError(err)
+			if !vm.unwinding {
+				return InterpretOK, Undefined
+			}
+			return InterpretRuntimeError, Undefined
+		}
+		callerRegisters[destReg] = result
+		return InterpretOK, Undefined
+	}
+
 	switch constructorVal.Type() {
 	case TypeClosure:
 		constructorClosure := AsClosure(constructorVal)
