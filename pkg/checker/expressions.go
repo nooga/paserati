@@ -2348,6 +2348,14 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 					}
 				}
 
+				if _, isObj := memberType.(*types.ObjectType); !memberHasProperty && (isObj || memberType == types.NonPrimitive) {
+					// Every object type has Object.prototype's members.
+					if methodType := c.env.GetPrimitivePrototypeMethodType("object", propertyName); methodType != nil {
+						memberHasProperty = true
+						memberResultType = methodType
+					}
+				}
+
 				if memberHasProperty {
 					possibleTypes = append(possibleTypes, memberResultType)
 				} else {
@@ -2574,7 +2582,17 @@ func (c *Checker) checkIndexExpression(node *parser.IndexExpression) {
 	leftType = c.rel.GetWidenedType(leftType)
 
 	// Expand MappedType (e.g., Record<string, string>) to ObjectType with index signatures
+	unexpanded := leftType
 	leftType = c.expandIfMappedType(leftType)
+	// A mapped type over a type parameter's keys expands to no members here
+	// while tsc keeps it generic: nothing can be said about a key it lacks.
+	// Likewise a type parameter, widened to its constraint above.
+	expandedObj, _ := leftType.(*types.ObjectType)
+	_, generic := node.Left.GetComputedType().(*types.TypeParameterType)
+	generic = generic || unexpanded != leftType && expandedObj != nil && types.IsEmptyObjectType(expandedObj)
+	if leftType == types.NonPrimitive {
+		leftType = types.NewObjectType() // the apparent type of `object` is {}
+	}
 
 	isIndexStringLiteral := false
 	var indexStringValue string
@@ -2718,6 +2736,13 @@ func (c *Checker) checkIndexExpression(node *parser.IndexExpression) {
 					}
 					if !found {
 						resultType = types.Any
+						if v := stringIndexValueType(base); v != nil {
+							if w := c.rel.GetWidenedType(indexType); w == types.Number {
+								resultType = v // a string signature covers number keys
+							}
+						} else if !generic {
+							c.reportUnindexableKey(node, base, leftType.String(), indexType)
+						}
 					}
 				}
 			} else {

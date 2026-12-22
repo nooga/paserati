@@ -343,7 +343,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 	if interfaceType == nil {
 		if builtin := c.builtinInterface(node.Name.Value); builtin != nil {
 			interfaceType = builtin
-			c.env.DefineTypeAlias(node.Name.Value, builtin)
+			c.env.setTypeAlias(node.Name.Value, builtin)
 		}
 	}
 	if interfaceType == nil {
@@ -1751,7 +1751,7 @@ func (c *Checker) checkForOfStatement(node *parser.ForOfStatement) {
 				// Define the loop variable with the element type. var is
 				// function-scoped, so it does not belong in the loop scope.
 				if varStmt.Name != nil {
-					c.declarationEnv(true).Define(varStmt.Name.Value, elementType, false)
+					c.typeLoopVar(varStmt.Name.Value, elementType)
 					varStmt.ComputedType = elementType
 					varStmt.Name.SetComputedType(elementType)
 				}
@@ -2026,7 +2026,7 @@ func (c *Checker) checkForInStatement(node *parser.ForInStatement) {
 				// the immediately enclosing scope, not necessarily a function
 				// scope.
 				if varStmt.Name != nil {
-					c.declarationEnv(true).Define(varStmt.Name.Value, elementType, false)
+					c.typeLoopVar(varStmt.Name.Value, elementType)
 					varStmt.ComputedType = elementType
 					varStmt.Name.SetComputedType(elementType)
 				}
