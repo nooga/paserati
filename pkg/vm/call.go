@@ -321,6 +321,12 @@ func (vm *VM) prepareCallWithGeneratorMode(calleeVal Value, thisValue Value, arg
 		calleeClosure := AsClosure(calleeVal)
 		calleeFunc := calleeClosure.Fn
 
+		// A function of another realm runs there (realm_call.go).
+		if calleeFunc.HomeRealm != vm.currentRealm && calleeFunc.HomeRealm != nil {
+			currentFrame.ip = callerIP
+			return false, vm.callInRealm(calleeFunc.HomeRealm, originalCallee, thisValue, args, destReg, callerRegisters)
+		}
+
 		// Class constructors cannot be called without 'new' (per ECMAScript spec)
 		// Skip this check if we're in a constructor call context (e.g., via vm.Construct)
 		if calleeFunc.IsClassConstructor && !vm.inConstructorCall {
@@ -332,130 +338,11 @@ func (vm *VM) prepareCallWithGeneratorMode(calleeVal Value, thisValue Value, arg
 			return false, nil
 		}
 
-		// Check if this is an async generator function (both flags set)
-		if calleeFunc.IsAsync && calleeFunc.IsGenerator && !isGeneratorExecution {
-			// Create an async generator object instead of calling the function
-			genVal := NewAsyncGenerator(calleeVal)
-			genObj := genVal.AsAsyncGenerator()
-
-			// Store the arguments and 'this' value for when the generator starts
-			genObj.Args = make([]Value, len(args))
-			copy(genObj.Args, args)
-			genObj.This = vm.ordinaryCallBindThis(calleeFunc, thisValue)
-
-			// Execute generator prologue synchronously (parameter initialization)
-			// Only execute if prologue hasn't been run yet (state is GeneratorStart)
-			if genObj.State == GeneratorStart {
-				callerIP = currentFrame.ip
-				if debugPrepareCall {
-					fmt.Printf("[CALL] About to execute prologue for func=%s, state=%s\n", calleeFunc.Name, genObj.State.String())
-				}
-				prologueStatus := vm.executeGeneratorPrologue((*GeneratorObject)(genObj))
-				if debugPrepareCall {
-					fmt.Printf("[CALL] Prologue returned status=%d, state now=%s\n", prologueStatus, genObj.State.String())
-				}
-				if prologueStatus != InterpretOK {
-					// Prologue failed - throw the saved exception fresh (frame.ip already set to handler by throwException)
-					vm.throwException(vm.lastThrownException)
-					return false, nil // Exception was thrown
-				}
-				// Prologue succeeded - restore caller IP
-				currentFrame.ip = callerIP
-			}
-
-			// Set the generator's prototype AFTER prologue execution (per ECMAScript spec 14.4.10).
-			// The spec says the generator object is created after FunctionDeclarationInstantiation,
-			// which means default parameter expressions can modify .prototype before it's read.
-			// Read from closure's Properties first (shadows Fn.Properties), then fall back to Fn.Properties.
-			// GetPrototypeWithVM creates the lazily-materialized .prototype
-			// (inheriting from %AsyncGeneratorPrototype%) if nothing has read
-			// it yet, as the sync generator path below does.
-			prototypeVal := calleeClosure.GetPrototypeWithVM(vm)
-
-			// If .prototype is an object, use it as the generator's prototype
-			// Otherwise, use the default AsyncGeneratorPrototype
-			if prototypeVal.IsObject() && prototypeVal.Type() == TypeObject {
-				genObj.Prototype = prototypeVal
-			} else {
-				genObj.Prototype = vm.AsyncGeneratorPrototype
-			}
-
-			callerRegisters[destReg] = genVal
+		// Generator and async functions do not run on a frame of this call.
+		// (Unless we're already executing the generator.)
+		if (calleeFunc.IsGenerator || calleeFunc.IsAsync) && !isGeneratorExecution {
+			vm.callSuspendable(calleeVal, thisValue, args, destReg, callerRegisters)
 			return false, nil // Don't switch frames
-		}
-
-		// Check if this is a generator function (but skip if we're already executing a generator)
-		if calleeFunc.IsGenerator && !isGeneratorExecution {
-			if debugPrepareCall {
-				fmt.Printf("[CALL] Generator detected: func=%s, creating generator object\n", calleeFunc.Name)
-			}
-			// Create a generator object instead of calling the function
-			genVal := NewGenerator(calleeVal)
-			genObj := genVal.AsGenerator()
-
-			// Store the arguments and 'this' value for when the generator starts
-			// We'll need to pass these when ExecuteGenerator is called
-			genObj.Args = make([]Value, len(args))
-			copy(genObj.Args, args)
-			genObj.This = vm.ordinaryCallBindThis(calleeFunc, thisValue)
-
-			// Execute generator prologue synchronously (parameter initialization)
-			// Only execute if prologue hasn't been run yet (state is GeneratorStart)
-			if genObj.State == GeneratorStart {
-				callerIP = currentFrame.ip
-				if debugPrepareCall {
-					fmt.Printf("[CALL] About to execute prologue for func=%s, state=%s\n", calleeFunc.Name, genObj.State.String())
-				}
-				prologueStatus := vm.executeGeneratorPrologue(genObj)
-				if debugPrepareCall {
-					fmt.Printf("[CALL] Prologue returned status=%d, state now=%s\n", prologueStatus, genObj.State.String())
-				}
-				if prologueStatus != InterpretOK {
-					// Prologue failed - throw the saved exception fresh (frame.ip already set to handler by throwException)
-					vm.throwException(vm.lastThrownException)
-					return false, nil // Exception was thrown
-				}
-				// Prologue succeeded - restore caller IP
-				currentFrame.ip = callerIP
-			}
-
-			// Set the generator's prototype AFTER prologue execution (per ECMAScript spec 14.4.10).
-			// The spec says the generator object is created after FunctionDeclarationInstantiation,
-			// which means default parameter expressions can modify .prototype before it's read.
-			// Use GetPrototypeWithVM which creates the prototype lazily if it doesn't exist.
-			prototypeVal := calleeClosure.GetPrototypeWithVM(vm)
-
-			// If .prototype is an object, use it as the generator's prototype
-			// Otherwise, use the default GeneratorPrototype
-			if prototypeVal.IsObject() && prototypeVal.Type() == TypeObject {
-				genObj.Prototype = prototypeVal
-			} else {
-				genObj.Prototype = vm.GeneratorPrototype
-			}
-
-			if debugPrepareCall {
-				fmt.Printf("[CALL] Returning generator object for func=%s, state=%s\n", calleeFunc.Name, genObj.State.String())
-			}
-			callerRegisters[destReg] = genVal
-			return false, nil // Don't switch frames
-		}
-
-		// Check if this is an async function - wrap execution in a Promise
-		// Skip this if we're executing a generator (including async generators)
-		if calleeFunc.IsAsync && !isGeneratorExecution {
-			// An async arrow function still has a lexical 'this' binding -
-			// it must use its captured 'this', not the call site's receiver.
-			// This check has to happen here, ahead of the IsArrowFunction
-			// branch below, because the async path returns early without
-			// ever reaching it (see paserati#199).
-			asyncThis := vm.ordinaryCallBindThis(calleeFunc, thisValue)
-			if calleeFunc.IsArrowFunction {
-				asyncThis = calleeClosure.CapturedThis
-			}
-			// Create a Promise and start async execution
-			promiseVal := vm.executeAsyncFunction(calleeVal, asyncThis, args)
-			callerRegisters[destReg] = promiseVal
-			return false, nil // Don't switch frames - async execution happens via microtasks
 		}
 
 		// Arity checking: real JS never enforces a minimum argument count on an

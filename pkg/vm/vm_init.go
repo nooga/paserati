@@ -2338,6 +2338,11 @@ func (vm *VM) ConstructWithNewTarget(constructor Value, args []Value, newTarget 
 			return Undefined, fmt.Errorf("function is not a constructor")
 		}
 
+		// A constructor of another realm runs there (realm_call.go).
+		if home := vm.foreignRealm(fn); home != nil {
+			return vm.constructInRealm(home, constructor, args, newTarget)
+		}
+
 		// Get prototype from newTarget (not constructor)
 		// Per ECMAScript, the prototype is determined by newTarget
 		//
