@@ -261,6 +261,11 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 			// An import binding is immutable: assigning to it is a TypeError
 			// (after the right-hand side is evaluated).
 			if !found && c.isImportBinding(lhsNode.Value) {
+				if node.Operator != "=" {
+					if _, err := c.compileNode(lhsNode, hint); err != nil {
+						return BadRegister, err
+					}
+				}
 				if _, err := c.compileNode(node.Value, hint); err != nil {
 					return BadRegister, err
 				}

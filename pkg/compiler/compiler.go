@@ -1173,6 +1173,9 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 	// TypeScript mode (type checking enabled): default to strict mode
 	// JavaScript mode (type checking disabled or skipped): respect "use strict" directive or inherited strict mode
 	c.chunk.IsModule = moduleGoal
+	if moduleGoal && c.enclosing == nil {
+		c.chunk.ModuleEnv = &vm.ModuleEnvironment{Shared: c.moduleGlobalKey("") == ""}
+	}
 	if !c.ignoreTypeErrors && !c.skipTypeCheck && !c.notAlwaysStrict {
 		// TypeScript mode - always strict
 		c.chunk.IsStrict = true
@@ -1464,8 +1467,21 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 				continue // Skip defining this function
 			}
 
-			// 3. Create the Closure with the actual freeSymbols (not nil)
-			closureReg := c.emitClosure(c.regAlloc.Alloc(), funcConstIndex, funcLit, freeSymbols) // Use actual freeSymbols
+			// 3. Create the Closure with the actual freeSymbols (not nil).
+			// A module's functions are created before its code runs.
+			var closureReg Register
+			if moduleGoal && len(freeSymbols) == 0 {
+				globalIdx := c.GetOrAssignGlobalIndex(c.moduleGlobalKey(name))
+				if c.declareModuleFunction(globalIdx, funcConstIndex) {
+					c.currentSymbolTable.DefineGlobal(name, globalIdx)
+					c.MarkVarGlobal(globalIdx)
+					continue
+				}
+				closureReg = c.regAlloc.Alloc()
+				c.emitLoadConstant(closureReg, funcConstIndex, funcLit.Token.Line)
+			} else {
+				closureReg = c.emitClosure(c.regAlloc.Alloc(), funcConstIndex, funcLit, freeSymbols)
+			}
 
 			if c.isStrictEvalCode() {
 				if sym, _, found := c.currentSymbolTable.Resolve(name); found && sym.Register != nilRegister {
@@ -1542,6 +1558,10 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 			// of the same name (e.g. `var undefined = 42`, see #440
 			// follow-up; OpSetGlobalInit resets writability for exactly this
 			// reason).
+			if moduleGoal && c.declareModuleVar(globalIdx) {
+				c.MarkVarGlobal(globalIdx)
+				continue
+			}
 			tempReg := c.regAlloc.Alloc()
 			switch {
 			case c.isIndirectEval || c.callerScopeDesc != nil:
@@ -1588,11 +1608,13 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 				// `let undefined = 42`, #440 follow-up). The TDZ guard itself
 				// keys off the Uninitialized sentinel value, not the
 				// writable flag, so resetting writability here is harmless.
-				tempReg := c.regAlloc.Alloc()
-				c.emitLoadUninitialized(tempReg, 0)
-				c.emitSetGlobalInit(globalIdx, tempReg, 0)
-				c.regAlloc.Free(tempReg)
+				c.declareUninitializedGlobal(globalIdx)
 				debugPrintf("[Compile TDZHoist] TDZ hoisted let/const '%s' at global index %d\n", name, globalIdx)
+			}
+			// Classes too. Their names stay out of the symbol table until the
+			// declaration is compiled (see the pre-registration above).
+			for _, name := range collectClassDeclarations(program.Statements) {
+				c.declareUninitializedGlobal(c.GetOrAssignGlobalIndex(c.moduleGlobalKey(name)))
 			}
 		} else {
 			// Eval code creates its own fresh lexical Environment Record for let/const
@@ -1693,6 +1715,14 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 		c.chunk.ScopeDesc = c.generateScopeDescriptor()
 		debugPrintf("// [Compiler] Module/script has direct eval, generated scope descriptor with %d locals\n",
 			len(c.chunk.ScopeDesc.LocalNames))
+	}
+
+	if env := c.chunk.ModuleEnv; env != nil && env.Shared && c.moduleBindings != nil {
+		env.Exports = make(map[string]uint16)
+		for name, idx := range c.GetExportGlobalIndices() {
+			env.Exports[name] = uint16(idx)
+		}
+		env.ReExports = c.GetReExports()
 	}
 
 	// Return the chunk (even if errors occurred, it might be partially useful for debugging?)
@@ -3018,9 +3048,6 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 				// same function), so leaving it out here made `try { C } catch`
 				// before `class C {}` yield the raw sentinel instead of
 				// throwing.
-				if symbolRef.IsTDZ {
-					c.emitCheckUninitialized(hint, node.Token.Line)
-				}
 			} else if c.currentFuncWithDepth > 0 {
 				// Inside a with block in the CURRENT function, with-object properties shadow outer block variables.
 				// NOTE: We use currentFuncWithDepth (not withBlockDepth) because this is still within
@@ -3081,6 +3108,9 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 				debugPrintf("// DEBUG Identifier '%s': In with block (current func), using OpGetWithOrLocal\n", node.Value)
 				nameIdx := c.chunk.AddConstant(vm.NewString(node.Value))
 				c.emitGetWithOrLocal(hint, int(nameIdx), srcReg, node.Token.Line)
+				if symbolRef.IsTDZ {
+					c.emitCheckUninitialized(hint, node.Token.Line)
+				}
 			} else {
 				// TDZ check for let/const local variables
 				if symbolRef.IsTDZ {
@@ -5273,6 +5303,7 @@ func (c *Compiler) compileExportNamedDeclaration(node *parser.ExportNamedDeclara
 						globalIdx := int(c.GetOrAssignGlobalIndex(c.moduleGlobalKey(exportName)))
 						c.moduleBindings.DefineExport(localName, exportName, vm.Undefined, nil, globalIdx)
 
+						c.declareModuleNamespace(globalIdx, importRef.SourceModule)
 						nsReg := c.regAlloc.Alloc()
 						c.emitEvalModule(importRef.SourceModule, node.Token)
 						c.emitCreateNamespace(nsReg, importRef.SourceModule, node.Token.Line)
@@ -5305,6 +5336,7 @@ func (c *Compiler) compileExportDefaultDeclaration(node *parser.ExportDefaultDec
 	// value; an anonymous function or class is named "default".
 	var resultReg Register
 	var err errors.PaseratiError
+	hoistedDefault := -1 // constant of an anonymous function declaration
 	switch d := node.Declaration.(type) {
 	case *parser.FunctionLiteral:
 		if d.Name != nil && node.IsDeclaration {
@@ -5315,7 +5347,12 @@ func (c *Compiler) compileExportDefaultDeclaration(node *parser.ExportDefaultDec
 				return BadRegister, compileErr
 			}
 			resultReg = c.regAlloc.Alloc()
-			c.emitClosure(resultReg, funcConstIndex, d, freeSymbols)
+			if node.IsDeclaration && len(freeSymbols) == 0 && c.chunk.ModuleEnv != nil {
+				hoistedDefault = int(funcConstIndex)
+				c.emitLoadConstant(resultReg, funcConstIndex, node.Token.Line)
+			} else {
+				c.emitClosure(resultReg, funcConstIndex, d, freeSymbols)
+			}
 		} else {
 			resultReg, err = c.compileNode(d, hint)
 		}
@@ -5358,10 +5395,17 @@ func (c *Compiler) compileExportDefaultDeclaration(node *parser.ExportDefaultDec
 		}
 		globalIdx := c.GetOrAssignGlobalIndex(key)
 		c.moduleBindings.DefineExport("default", "default", vm.Undefined, nil, int(globalIdx))
+		if env := c.chunk.ModuleEnv; env != nil {
+			if hoistedDefault >= 0 {
+				env.Functions = append(env.Functions, vm.ModuleFunctionBinding{Slot: globalIdx, Constant: uint16(hoistedDefault)})
+			} else {
+				env.Uninitialized = append(env.Uninitialized, globalIdx)
+			}
+		}
 
 		// IMPORTANT: Store the compiled value to the global slot
 		// This ensures the default export value is accessible via the module namespace
-		c.emitSetGlobal(globalIdx, resultReg, node.Token.Line)
+		c.emitSetGlobalInit(globalIdx, resultReg, node.Token.Line)
 
 		debugPrintf("// [Compiler] Default export registered at global[%d]\n", globalIdx)
 	} else {
@@ -5417,6 +5461,7 @@ func (c *Compiler) compileExportAllDeclaration(node *parser.ExportAllDeclaration
 		globalIdx := int(c.GetOrAssignGlobalIndex(c.moduleGlobalKey(nsName)))
 		c.moduleBindings.DefineExport(nsName, nsName, vm.Undefined, nil, globalIdx)
 
+		c.declareModuleNamespace(globalIdx, sourceModule)
 		nsReg := c.regAlloc.Alloc()
 		c.emitEvalModule(sourceModule, node.Token)
 		c.emitCreateNamespace(nsReg, sourceModule, node.Token.Line)
@@ -5500,12 +5545,7 @@ func (c *Compiler) compileExportAllDeclaration(node *parser.ExportAllDeclaration
 		}
 		c.moduleBindings.StarReExports[exportName] = sourceModule
 
-		tempReg := c.regAlloc.Alloc()
 		c.emitEvalModule(sourceModule, node.Token)
-		c.emitGetModuleExport(tempReg, sourceModule, exportName, node.Token.Line)
-		globalIdxUint16 := c.GetOrAssignGlobalIndex(key)
-		c.emitSetGlobal(globalIdxUint16, tempReg, node.Token.Line)
-		c.regAlloc.Free(tempReg)
 	}
 
 	debugPrintf("// [Compiler] Completed re-export transformation for %d exports\n", len(seen))
@@ -5774,6 +5814,12 @@ func (c *Compiler) emitImportResolve(destReg Register, importName string, line i
 			// snapshot. A unified-heap index here would collide across modules
 			// (SettingsManager, valid, parse, default, …).
 			debugPrintf("// [Compiler] emitImportResolve: Module export lookup for '%s'\n", importName)
+			if importName != importRef.SourceName {
+				if c.chunk.ImportNames == nil {
+					c.chunk.ImportNames = make(map[int]string)
+				}
+				c.chunk.ImportNames[len(c.chunk.Code)] = importName
+			}
 			c.emitGetModuleExport(destReg, importRef.SourceModule, importRef.SourceName, line)
 		}
 	} else {

@@ -112,6 +112,11 @@ func (o *ObjectInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if thisValue.Type() == vm.TypeNull || thisValue.Type() == vm.TypeUndefined {
 			return vm.Undefined, vmInstance.NewTypeError("Cannot convert undefined or null to object")
 		}
+		if keyVal.Type() != vm.TypeSymbol {
+			if err := vmInstance.CheckNamespaceBinding(thisValue, keyVal.ToString()); err != nil {
+				return vm.Undefined, err
+			}
+		}
 		// Handle symbol and string keys
 		if keyVal.Type() == vm.TypeSymbol {
 			key := vm.NewSymbolKey(keyVal)
@@ -360,6 +365,11 @@ func (o *ObjectInitializer) InitRuntime(ctx *RuntimeContext) error {
 				return vm.Undefined, nil
 			}
 			keyVal = resolved
+		}
+		if keyVal.Type() != vm.TypeSymbol {
+			if err := vmInstance.CheckNamespaceBinding(thisValue, keyVal.ToString()); err != nil {
+				return vm.Undefined, err
+			}
 		}
 		if keyVal.Type() == vm.TypeSymbol {
 			// Guard on Type() before AsX() - AsPlainObject()/AsDictObject()/
@@ -1971,6 +1981,9 @@ func objectKeysWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 		obj = converted
 	}
 
+	if err := vmInstance.CheckNamespaceBindings(obj); err != nil {
+		return vm.Undefined, err
+	}
 	keys := vm.NewArray()
 	keysArray := keys.AsArray()
 
@@ -4094,6 +4107,9 @@ func objectHasOwnWithVM(vmInstance *vm.VM, args []vm.Value) (vm.Value, error) {
 		if isSymbol {
 			return vm.BooleanValue(plainObj.HasOwnByKey(vm.NewSymbolKey(keyVal))), nil
 		}
+		if err := vmInstance.CheckNamespaceBinding(obj, keyVal.ToString()); err != nil {
+			return vm.Undefined, err
+		}
 		_, hasOwn := plainObj.GetOwn(keyVal.ToString())
 		return vm.BooleanValue(hasOwn), nil
 	}
@@ -5536,6 +5552,12 @@ func objectGetOwnPropertyDescriptorWithVM(vmInstance *vm.VM, args []vm.Value) (v
 
 		// No trap, delegate to target
 		return objectGetOwnPropertyDescriptorWithVM(vmInstance, []vm.Value{proxy.Target(), args[1]})
+	}
+
+	if !keyIsSymbol {
+		if err := vmInstance.CheckNamespaceBinding(obj, propName); err != nil {
+			return vm.Undefined, err
+		}
 	}
 
 	// First argument must be object-like (including functions)

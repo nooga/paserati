@@ -52,7 +52,9 @@ type moduleEvaluation struct {
 	waiters []func(*moduleFailure)
 
 	entry   bool // the host runs the module's code
-	entered bool // the module's requests have been evaluated
+	entered bool // the module's requests have been evaluated, or are being
+
+	requestsDone bool // entry only: its code goes on to set up its bindings
 }
 
 // moduleFailure is how evaluating or loading a module failed.
@@ -470,6 +472,7 @@ func (vm *VM) evaluateEntryRequests(ctx *ModuleContext) *moduleFailure {
 	if !vm.runEventLoopUntil(func() bool { return e.pending == 0 || e.failure != nil }) {
 		return vm.internalModuleFailure(topLevelAwaitStuck)
 	}
+	e.requestsDone = true
 	return e.failure
 }
 

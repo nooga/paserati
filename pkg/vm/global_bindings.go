@@ -400,3 +400,9 @@ func (vm *VM) storeUnboundGlobal(frame *CallFrame, ip, idx int, value Value, chu
 	}
 	return storeContinue
 }
+
+// bareGlobalName is the name the program uses for the heap name of a global,
+// which has the module's path in front for a module's own binding.
+func bareGlobalName(name string) string {
+	return name[strings.LastIndexByte(name, 0)+1:]
+}
