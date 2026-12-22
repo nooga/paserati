@@ -74,3 +74,66 @@ func TestHeadersConstructorAcceptsExistingHeadersInstance(t *testing.T) {
 		t.Fatalf("copy.get(\"X-Test\") = %q, want %q", result.ToString(), "abc")
 	}
 }
+
+// TestFetchHeadersOnTheWire covers the headers of a real exchange (#785):
+// what an iterable init sends, bytes above 0x7F both ways, and the headers
+// of the response, which cannot be changed.
+func TestFetchHeadersOnTheWire(t *testing.T) {
+	var got http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header
+		w.Header().Add("Set-Cookie", "a=1")
+		w.Header().Add("Set-Cookie", "b=2")
+		w.Header().Set("X-Latin", "caf\xe9")
+	}))
+	defer server.Close()
+
+	p := NewPaserati()
+	defer p.Cleanup()
+	p.SetSkipTypeCheck(true)
+	v, errs := p.RunCode(`
+		function* pairs() { yield ["X-A", "1"]; yield ["x-a", "2"]; yield ["X-Latin", "caf\u00e9"]; }
+		const { headers } = await fetch("`+server.URL+`", { headers: pairs() });
+		let guard = "none";
+		try { headers.set("a", "1"); } catch (e) { guard = e.name; }
+		const bad = await fetch("`+server.URL+`", { headers: { "a b": "1" } }).catch((e) => e.name);
+		[headers.getSetCookie().join("|"), headers.get("x-latin") === "caf\u00e9",
+			headers instanceof Headers, guard, bad, headers.get("Nope")].join();
+	`, RunOptions{})
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	if want := "a=1|b=2,true,true,TypeError,TypeError,"; v.ToString() != want {
+		t.Errorf("got %q, want %q", v.ToString(), want)
+	}
+	if a := got.Values("X-A"); len(a) != 2 || a[0] != "1" || a[1] != "2" {
+		t.Errorf("X-A = %q", a)
+	}
+	if l := got.Get("X-Latin"); l != "caf\xe9" {
+		t.Errorf("X-Latin = %q", l)
+	}
+}
+
+// TestHeadersOfAnotherRealm: each realm has its own Headers.
+func TestHeadersOfAnotherRealm(t *testing.T) {
+	p := NewPaserati()
+	defer p.Cleanup()
+	p.SetSkipTypeCheck(true)
+	other, err := p.NewContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.vmInstance.GlobalObject.SetOwn("other", other.Global())
+	v, errs := p.RunCode(`
+		const h = new other.Headers({ A: "1" });
+
+		[h instanceof other.Headers, h instanceof Headers,
+			new Headers(h).get("a"), new Headers() instanceof Headers].join();
+	`, RunOptions{})
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	if want := "true,false,1,true"; v.ToString() != want {
+		t.Errorf("got %q, want %q", v.ToString(), want)
+	}
+}

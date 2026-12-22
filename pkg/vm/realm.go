@@ -111,6 +111,9 @@ type Realm struct {
 	// Symbol registry for Symbol.for()
 	SymbolRegistry map[string]Value
 
+	// HeadersPrototype is the initial Headers.prototype (Fetch).
+	HeadersPrototype Value
+
 	// Intrinsic functions
 	ThrowTypeErrorFunc Value // %ThrowTypeError% - for strict mode arguments.callee/caller
 

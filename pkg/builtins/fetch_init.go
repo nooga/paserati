@@ -49,22 +49,9 @@ func (f *FetchInitializer) Priority() int {
 }
 
 func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
-	// Headers type (prototype) with iterator methods
-	headersType := types.NewObjectType().
-		WithProperty("get", types.NewSimpleFunction([]types.Type{types.String}, types.String)).
-		WithProperty("has", types.NewSimpleFunction([]types.Type{types.String}, types.Boolean)).
-		WithProperty("set", types.NewSimpleFunction([]types.Type{types.String, types.String}, types.Undefined)).
-		WithProperty("delete", types.NewSimpleFunction([]types.Type{types.String}, types.Undefined)).
-		WithProperty("append", types.NewSimpleFunction([]types.Type{types.String, types.String}, types.Undefined)).
-		WithProperty("entries", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("keys", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("values", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("forEach", types.NewSimpleFunction([]types.Type{types.Any}, types.Undefined))
-
-	// Headers constructor type (callable with new)
+	headersType, headersInitType := headersTypes()
 	headersConstructorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{}, headersType).                      // Headers()
-		WithSimpleCallSignature([]types.Type{types.NewObjectType()}, headersType). // Headers(init)
+		WithConstructSignature(types.SigOptional([]types.Type{headersInitType}, headersType, []bool{true})).
 		WithProperty("prototype", headersType)
 
 	if err := ctx.DefineGlobal("Headers", headersConstructorType); err != nil {
@@ -94,7 +81,7 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 	responseInitType := types.NewObjectType().
 		WithOptionalProperty("status", types.Number).
 		WithOptionalProperty("statusText", types.String).
-		WithOptionalProperty("headers", types.NewUnionType(headersType, types.NewObjectType()))
+		WithOptionalProperty("headers", headersInitType)
 
 	// Response constructor type
 	responseConstructorType := types.NewObjectType().
@@ -113,7 +100,7 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 	// RequestInit type with all standard options
 	requestInitType := types.NewObjectType().
 		WithOptionalProperty("method", types.String).
-		WithOptionalProperty("headers", types.NewUnionType(headersType, types.NewObjectType())).
+		WithOptionalProperty("headers", headersInitType).
 		WithOptionalProperty("body", types.NewUnionType(types.String, types.NewObjectType())).
 		WithOptionalProperty("signal", types.Any).         // AbortSignal
 		WithOptionalProperty("redirect", types.String).    // "follow" | "error" | "manual"
@@ -173,32 +160,7 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 	vmInstance := ctx.VM
 
-	// Create Headers.prototype
-	headersProto := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-	// Create Headers constructor as a proper constructor with new support
-	headersConstructorFn := func(args []vm.Value) (vm.Value, error) {
-		headers := &FetchHeaders{headers: make(http.Header)}
-
-		// Initialize with headers if provided
-		if len(args) > 0 && args[0].Type() != vm.TypeUndefined && args[0].Type() != vm.TypeNull {
-			mergeHeadersFrom(headers, args[0])
-		}
-
-		return createHeadersObject(vmInstance, headers), nil
-	}
-
-	// Use NewConstructorWithProps to make it callable with 'new'
-	headersConstructor := vm.NewConstructorWithProps(1, false, "Headers", headersConstructorFn)
-	if headersConstructor.Type() == vm.TypeNativeFunctionWithProps {
-		ctorProps := headersConstructor.AsNativeFunctionWithProps()
-		ctorProps.Properties.DefineFixedProperty("prototype", vm.NewValueFromPlainObject(headersProto))
-	}
-
-	// Set constructor on prototype
-	headersProto.SetOwnNonEnumerable("constructor", headersConstructor)
-
-	if err := ctx.DefineGlobal("Headers", headersConstructor); err != nil {
+	if err := installHeaders(ctx); err != nil {
 		return err
 	}
 
@@ -210,7 +172,7 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 		var bodyBytes []byte
 		status := 200
 		statusText := "OK"
-		headers := &FetchHeaders{headers: make(http.Header)}
+		headers := newFetchHeaders()
 
 		// Parse body if provided
 		if len(args) > 0 && args[0].Type() != vm.TypeUndefined && args[0].Type() != vm.TypeNull {
@@ -227,9 +189,6 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 				if st, exists := initObj.GetOwn("statusText"); exists && st.Type() == vm.TypeString {
 					statusText = st.ToString()
 				}
-				if h, exists := initObj.GetOwn("headers"); exists && h.Type() != vm.TypeUndefined {
-					headers = parseHeaders(h)
-				}
 			} else if args[1].Type() == vm.TypeDictObject {
 				initObj := args[1].AsDictObject()
 				if s, exists := initObj.GetOwn("status"); exists && s.IsNumber() {
@@ -238,9 +197,13 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 				if st, exists := initObj.GetOwn("statusText"); exists && st.Type() == vm.TypeString {
 					statusText = st.ToString()
 				}
-				if h, exists := initObj.GetOwn("headers"); exists && h.Type() != vm.TypeUndefined {
-					headers = parseHeaders(h)
-				}
+			}
+			h, err := headersOfInit(vmInstance, args[1])
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if h != nil {
+				headers = h
 			}
 		}
 
@@ -276,7 +239,7 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 				Status:     0,
 				StatusText: "",
 				URL:        "",
-				Headers:    &FetchHeaders{headers: make(http.Header)},
+				Headers:    &FetchHeaders{headers: make(http.Header), immutable: true},
 				bodyState:  bodyState,
 				bodyStream: bodyStream,
 				bodyUsed:   false,
@@ -300,8 +263,9 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 			if status != 301 && status != 302 && status != 303 && status != 307 && status != 308 {
 				return vm.Undefined, vmInstance.NewRangeError("Invalid redirect status code")
 			}
-			headers := &FetchHeaders{headers: make(http.Header)}
-			headers.headers.Set("Location", url)
+			headers := newFetchHeaders()
+			headers.set("Location", url)
+			headers.immutable = true
 			bodyState, bodyStream := newImmediateFetchBody(vmInstance, nil)
 			response := &FetchResponse{
 				vm:         vmInstance,
@@ -331,8 +295,7 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 			status := 200
 			statusText := "OK"
-			headers := &FetchHeaders{headers: make(http.Header)}
-			headers.headers.Set("Content-Type", "application/json")
+			headers := newFetchHeaders()
 
 			// Parse init options if provided
 			if len(args) > 1 && args[1].Type() != vm.TypeUndefined && args[1].Type() != vm.TypeNull {
@@ -344,14 +307,17 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 					if st, exists := initObj.GetOwn("statusText"); exists && st.Type() == vm.TypeString {
 						statusText = st.ToString()
 					}
-					if h, exists := initObj.GetOwn("headers"); exists && h.Type() != vm.TypeUndefined {
-						headers = parseHeaders(h)
-						// Ensure Content-Type is set for JSON
-						if headers.headers.Get("Content-Type") == "" {
-							headers.headers.Set("Content-Type", "application/json")
-						}
-					}
 				}
+				h, err := headersOfInit(vmInstance, args[1])
+				if err != nil {
+					return vm.Undefined, err
+				}
+				if h != nil {
+					headers = h
+				}
+			}
+			if _, ok := headers.get("Content-Type"); !ok {
+				headers.set("Content-Type", "application/json")
 			}
 
 			bodyState, bodyStream := newImmediateFetchBody(vmInstance, jsonBytes)
@@ -391,7 +357,7 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 			vm:             vmInstance,
 			Method:         "GET",
 			URL:            "",
-			Headers:        &FetchHeaders{headers: make(http.Header)},
+			Headers:        newFetchHeaders(),
 			body:           nil,
 			bodyUsed:       false,
 			Cache:          "default",
@@ -416,8 +382,12 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 				if m, exists := inputObj.GetOwn("method"); exists {
 					req.Method = m.ToString()
 				}
-				if h, exists := inputObj.GetOwn("headers"); exists {
-					req.Headers = parseHeaders(h)
+				h, err := headersOfInit(vmInstance, input)
+				if err != nil {
+					return vm.Undefined, err
+				}
+				if h != nil {
+					req.Headers = h
 				}
 				if c, exists := inputObj.GetOwn("cache"); exists {
 					req.Cache = c.ToString()
@@ -454,6 +424,13 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 			} else if args[1].Type() == vm.TypeDictObject {
 				parseRequestInitDict(req, args[1].AsDictObject())
 			}
+			h, err := headersOfInit(vmInstance, args[1])
+			if err != nil {
+				return vm.Undefined, err
+			}
+			if h != nil {
+				req.Headers = h
+			}
 		}
 
 		return createRequestObject(vmInstance, req, requestProto), nil
@@ -486,7 +463,7 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// init)` followed by sending that request - so when input is itself
 		// a Request instance (recovered via the internal slot
 		// createRequestObject stashes on it, the same pattern
-		// mergeHeadersFrom uses for Headers), pull url/method/headers/body/
+		// headersFromInit uses for Headers), pull url/method/headers/body/
 		// signal/redirect off of it as defaults, then let an explicit init
 		// argument's own properties override them. Without this, args[0]
 		// was stringified unconditionally below (ToString() on a Request
@@ -501,7 +478,7 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 				merged := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
 				merged.SetOwn("method", vm.NewString(req.Method))
-				merged.SetOwn("headers", createHeadersObject(vmInstance, &FetchHeaders{headers: req.Headers.headers.Clone()}))
+				merged.SetOwn("headers", createHeadersObject(vmInstance, req.Headers.clone()))
 				if req.body != nil {
 					merged.SetOwn("body", vm.NewString(string(req.body)))
 				}
@@ -531,6 +508,19 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 
 				init = vm.NewValueFromPlainObject(merged)
 			}
+		}
+
+		// Reading the headers can run script code (iterators, getters), which
+		// the request goroutine below must not.
+		headers, err := headersOfInit(vmInstance, init)
+		if err != nil {
+			if ee, ok := err.(vm.ExceptionError); ok {
+				return vmInstance.NewRejectedPromise(ee.GetExceptionValue()), nil
+			}
+			return vm.Undefined, err
+		}
+		if headers == nil {
+			headers = newFetchHeaders()
 		}
 
 		// Check for pre-aborted signal synchronously before spawning goroutine
@@ -637,7 +627,7 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 		// that before the rejection is scheduled can make the drain exit
 		// with the promise settled but its continuation never resumed).
 		go func() {
-			err := doFetchRequestWithContext(ctx, cancel, rt, vmInstance, promiseObj, url, init)
+			err := doFetchRequestWithContext(ctx, cancel, rt, vmInstance, promiseObj, url, init, headers)
 
 			if err != nil {
 				// Classify by the error type doFetchRequestWithContext
@@ -673,11 +663,6 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 	})
 
 	return ctx.DefineGlobal("fetch", fetchFn)
-}
-
-// FetchHeaders wraps http.Header for use in fetch API
-type FetchHeaders struct {
-	headers http.Header
 }
 
 // FetchResponse represents the Response object with VM reference for async methods
@@ -776,207 +761,6 @@ func boolToValue(b bool) vm.Value {
 		return vm.True
 	}
 	return vm.False
-}
-
-// createHeadersObject creates a Headers object for the VM
-func createHeadersObject(vmInstance *vm.VM, h *FetchHeaders) vm.Value {
-	obj := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-
-	// Brand the object with its backing FetchHeaders so code that reads a
-	// Headers-shaped value (fetch()'s request builder, parseHeaders, the
-	// Headers constructor itself) can recover the actual header data. Every
-	// accessor below is installed non-enumerable, so OwnKeys() on this
-	// object is always empty - reading headers via OwnKeys() alone silently
-	// drops everything set through .set()/.append()/new Headers(...) (#237).
-	obj.SetInternalSlots(h)
-
-	obj.SetOwnNonEnumerable("get", vm.NewNativeFunction(1, false, "get", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 {
-			return vm.NewString(""), nil
-		}
-		name := args[0].ToString()
-		return vm.NewString(h.headers.Get(name)), nil
-	}))
-
-	obj.SetOwnNonEnumerable("has", vm.NewNativeFunction(1, false, "has", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 {
-			return vm.False, nil
-		}
-		name := args[0].ToString()
-		return boolToValue(h.headers.Get(name) != ""), nil
-	}))
-
-	obj.SetOwnNonEnumerable("set", vm.NewNativeFunction(2, false, "set", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 2 {
-			return vm.Undefined, nil
-		}
-		name := args[0].ToString()
-		value := args[1].ToString()
-		h.headers.Set(name, value)
-		return vm.Undefined, nil
-	}))
-
-	obj.SetOwnNonEnumerable("delete", vm.NewNativeFunction(1, false, "delete", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 {
-			return vm.Undefined, nil
-		}
-		name := args[0].ToString()
-		h.headers.Del(name)
-		return vm.Undefined, nil
-	}))
-
-	obj.SetOwnNonEnumerable("append", vm.NewNativeFunction(2, false, "append", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 2 {
-			return vm.Undefined, nil
-		}
-		name := args[0].ToString()
-		value := args[1].ToString()
-		h.headers.Add(name, value)
-		return vm.Undefined, nil
-	}))
-
-	// entries() -> Iterator of [key, value] pairs
-	entriesFn := vm.NewNativeFunction(0, false, "entries", func(args []vm.Value) (vm.Value, error) {
-		// Snapshot entries into an array
-		data := vm.NewArray()
-		dataArr := data.AsArray()
-		for name, values := range h.headers {
-			for _, value := range values {
-				pair := vm.NewArray()
-				pairArr := pair.AsArray()
-				pairArr.Append(vm.NewString(name))
-				pairArr.Append(vm.NewString(value))
-				dataArr.Append(pair)
-			}
-		}
-
-		// Create iterator object
-		it := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-		it.SetOwnNonEnumerable("__data__", data)
-		it.SetOwnNonEnumerable("__index__", vm.IntegerValue(0))
-		it.SetOwnNonEnumerable("next", vm.NewNativeFunction(0, false, "next", func(a []vm.Value) (vm.Value, error) {
-			self := vmInstance.GetThis().AsPlainObject()
-			dataVal, _ := self.GetOwn("__data__")
-			idxVal, _ := self.GetOwn("__index__")
-			dataArray := dataVal.AsArray()
-			idx := int(idxVal.ToInteger())
-			result := vm.NewObject(vm.Undefined).AsPlainObject()
-			if idx >= dataArray.Length() {
-				result.SetOwn("value", vm.Undefined)
-				result.SetOwn("done", vm.True)
-				return vm.NewValueFromPlainObject(result), nil
-			}
-			result.SetOwn("value", dataArray.Get(idx))
-			result.SetOwn("done", vm.False)
-			self.SetOwnNonEnumerable("__index__", vm.IntegerValue(int32(idx+1)))
-			return vm.NewValueFromPlainObject(result), nil
-		}))
-		it.DefineOwnPropertyByKey(vm.NewSymbolKey(SymbolIterator), vm.NewNativeFunction(0, false, "[Symbol.iterator]", func(a []vm.Value) (vm.Value, error) {
-			return vm.NewValueFromPlainObject(it), nil
-		}), nil, nil, nil)
-		return vm.NewValueFromPlainObject(it), nil
-	})
-	obj.SetOwnNonEnumerable("entries", entriesFn)
-
-	// keys() -> Iterator of header names
-	obj.SetOwnNonEnumerable("keys", vm.NewNativeFunction(0, false, "keys", func(args []vm.Value) (vm.Value, error) {
-		// Snapshot keys into an array
-		data := vm.NewArray()
-		dataArr := data.AsArray()
-		for name := range h.headers {
-			dataArr.Append(vm.NewString(name))
-		}
-
-		// Create iterator object
-		it := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-		it.SetOwnNonEnumerable("__data__", data)
-		it.SetOwnNonEnumerable("__index__", vm.IntegerValue(0))
-		it.SetOwnNonEnumerable("next", vm.NewNativeFunction(0, false, "next", func(a []vm.Value) (vm.Value, error) {
-			self := vmInstance.GetThis().AsPlainObject()
-			dataVal, _ := self.GetOwn("__data__")
-			idxVal, _ := self.GetOwn("__index__")
-			dataArray := dataVal.AsArray()
-			idx := int(idxVal.ToInteger())
-			result := vm.NewObject(vm.Undefined).AsPlainObject()
-			if idx >= dataArray.Length() {
-				result.SetOwn("value", vm.Undefined)
-				result.SetOwn("done", vm.True)
-				return vm.NewValueFromPlainObject(result), nil
-			}
-			result.SetOwn("value", dataArray.Get(idx))
-			result.SetOwn("done", vm.False)
-			self.SetOwnNonEnumerable("__index__", vm.IntegerValue(int32(idx+1)))
-			return vm.NewValueFromPlainObject(result), nil
-		}))
-		it.DefineOwnPropertyByKey(vm.NewSymbolKey(SymbolIterator), vm.NewNativeFunction(0, false, "[Symbol.iterator]", func(a []vm.Value) (vm.Value, error) {
-			return vm.NewValueFromPlainObject(it), nil
-		}), nil, nil, nil)
-		return vm.NewValueFromPlainObject(it), nil
-	}))
-
-	// values() -> Iterator of header values
-	obj.SetOwnNonEnumerable("values", vm.NewNativeFunction(0, false, "values", func(args []vm.Value) (vm.Value, error) {
-		// Snapshot values into an array
-		data := vm.NewArray()
-		dataArr := data.AsArray()
-		for _, values := range h.headers {
-			for _, value := range values {
-				dataArr.Append(vm.NewString(value))
-			}
-		}
-
-		// Create iterator object
-		it := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
-		it.SetOwnNonEnumerable("__data__", data)
-		it.SetOwnNonEnumerable("__index__", vm.IntegerValue(0))
-		it.SetOwnNonEnumerable("next", vm.NewNativeFunction(0, false, "next", func(a []vm.Value) (vm.Value, error) {
-			self := vmInstance.GetThis().AsPlainObject()
-			dataVal, _ := self.GetOwn("__data__")
-			idxVal, _ := self.GetOwn("__index__")
-			dataArray := dataVal.AsArray()
-			idx := int(idxVal.ToInteger())
-			result := vm.NewObject(vm.Undefined).AsPlainObject()
-			if idx >= dataArray.Length() {
-				result.SetOwn("value", vm.Undefined)
-				result.SetOwn("done", vm.True)
-				return vm.NewValueFromPlainObject(result), nil
-			}
-			result.SetOwn("value", dataArray.Get(idx))
-			result.SetOwn("done", vm.False)
-			self.SetOwnNonEnumerable("__index__", vm.IntegerValue(int32(idx+1)))
-			return vm.NewValueFromPlainObject(result), nil
-		}))
-		it.DefineOwnPropertyByKey(vm.NewSymbolKey(SymbolIterator), vm.NewNativeFunction(0, false, "[Symbol.iterator]", func(a []vm.Value) (vm.Value, error) {
-			return vm.NewValueFromPlainObject(it), nil
-		}), nil, nil, nil)
-		return vm.NewValueFromPlainObject(it), nil
-	}))
-
-	// forEach(callback) - executes callback for each header
-	obj.SetOwnNonEnumerable("forEach", vm.NewNativeFunction(1, false, "forEach", func(args []vm.Value) (vm.Value, error) {
-		if len(args) < 1 || !args[0].IsCallable() {
-			return vm.Undefined, nil
-		}
-		callback := args[0]
-		for name, values := range h.headers {
-			for _, value := range values {
-				_, _ = vmInstance.Call(callback, vm.Undefined, []vm.Value{
-					vm.NewString(value),
-					vm.NewString(name),
-					vm.NewValueFromPlainObject(obj),
-				})
-			}
-		}
-		return vm.Undefined, nil
-	}))
-
-	// [Symbol.iterator] - calls entries() to return an iterator
-	obj.DefineOwnPropertyByKey(vm.NewSymbolKey(SymbolIterator), vm.NewNativeFunction(0, false, "[Symbol.iterator]", func(args []vm.Value) (vm.Value, error) {
-		// Call entries() to get the iterator
-		return vmInstance.Call(entriesFn, vm.Undefined, []vm.Value{})
-	}), nil, nil, nil)
-
-	return vm.NewValueFromPlainObject(obj)
 }
 
 // createResponseObject creates a Response object for the VM with async methods
@@ -1145,7 +929,7 @@ func createResponseObject(vmInstance *vm.VM, r *FetchResponse) vm.Value {
 			Status:     r.Status,
 			StatusText: r.StatusText,
 			URL:        r.URL,
-			Headers:    &FetchHeaders{headers: r.Headers.headers.Clone()},
+			Headers:    &FetchHeaders{headers: r.Headers.headers.Clone(), immutable: r.Headers.immutable},
 			bodyState:  clonedBodyState,
 			bodyStream: clonedBodyStream,
 			bodyUsed:   false,
@@ -1279,10 +1063,9 @@ func blobTypeFromContentType(contentType string) string {
 // Resolving here, strictly before the `go func(){...}()` below even starts,
 // makes that ordering impossible instead of merely unlikely. The caller
 // must NOT resolve/reject promiseObj again in the success case.
-func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, rt runtime.AsyncRuntime, vmInstance *vm.VM, promiseObj *vm.PromiseObject, url string, init vm.Value) error {
+func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, rt runtime.AsyncRuntime, vmInstance *vm.VM, promiseObj *vm.PromiseObject, url string, init vm.Value, headers *FetchHeaders) error {
 	// Default options
 	method := "GET"
-	headers := &FetchHeaders{headers: make(http.Header)}
 	var body io.Reader
 	redirectMode := "follow" // "follow", "error", "manual"
 
@@ -1302,11 +1085,6 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 			// Method
 			if m, exists := initObj.GetOwn("method"); exists && m.Type() == vm.TypeString {
 				method = strings.ToUpper(m.ToString())
-			}
-
-			// Headers
-			if h, exists := initObj.GetOwn("headers"); exists && h.Type() != vm.TypeUndefined {
-				mergeHeadersFrom(headers, h)
 			}
 
 			// Body
@@ -1395,7 +1173,7 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 	}
 
 	// Set headers
-	req.Header = headers.headers
+	req.Header = headers.wire()
 
 	// Perform request - blocks until headers arrive (or ResponseHeaderTimeout
 	// fires), not until the body is fully read.
@@ -1412,7 +1190,8 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 	}
 
 	// Create response headers
-	responseHeaders := &FetchHeaders{headers: resp.Header}
+	responseHeaders := headersFromWire(resp.Header)
+	responseHeaders.immutable = true
 
 	// Determine response type
 	responseType := "basic"
@@ -1532,57 +1311,11 @@ func valueToBytes(v vm.Value) []byte {
 	return []byte{}
 }
 
-// parseHeaders parses a value into FetchHeaders
-func parseHeaders(v vm.Value) *FetchHeaders {
-	headers := &FetchHeaders{headers: make(http.Header)}
-	mergeHeadersFrom(headers, v)
-	return headers
-}
-
-// mergeHeadersFrom reads header entries out of v - which may be a real
-// Headers instance, or a plain object/dict literal such as
-// { "Content-Type": "application/json" } - into dst.
-//
-// A Headers instance's own data lives behind SetInternalSlots (see
-// createHeadersObject): every one of its get/set/append/etc. accessors is
-// installed non-enumerable, so OwnKeys() on it is always empty. Reading
-// headers via OwnKeys() alone therefore silently drops everything set
-// through a real Headers object's .set()/.append(), or passed as
-// new Headers(anotherHeadersInstance) - #237. Check for that internal state
-// first and only fall back to OwnKeys() for genuine object/dict literals.
-func mergeHeadersFrom(dst *FetchHeaders, v vm.Value) {
-	if v.Type() == vm.TypeObject {
-		obj := v.AsPlainObject()
-		if h, ok := obj.InternalSlots().(*FetchHeaders); ok && h != nil {
-			for name, values := range h.headers {
-				for _, value := range values {
-					dst.headers.Add(name, value)
-				}
-			}
-			return
-		}
-		for _, key := range obj.OwnKeys() {
-			if val, exists := obj.GetOwn(key); exists {
-				dst.headers.Set(key, val.ToString())
-			}
-		}
-	} else if v.Type() == vm.TypeDictObject {
-		dictObj := v.AsDictObject()
-		for _, key := range dictObj.OwnKeys() {
-			if val, exists := dictObj.GetOwn(key); exists {
-				dst.headers.Set(key, val.ToString())
-			}
-		}
-	}
-}
-
-// parseRequestInit parses RequestInit options from a PlainObject
+// parseRequestInit parses RequestInit options from a PlainObject, except
+// headers
 func parseRequestInit(req *FetchRequest, initObj *vm.PlainObject) {
 	if m, exists := initObj.GetOwn("method"); exists && m.Type() == vm.TypeString {
 		req.Method = strings.ToUpper(m.ToString())
-	}
-	if h, exists := initObj.GetOwn("headers"); exists && h.Type() != vm.TypeUndefined {
-		req.Headers = parseHeaders(h)
 	}
 	if b, exists := initObj.GetOwn("body"); exists && b.Type() != vm.TypeUndefined && b.Type() != vm.TypeNull {
 		req.body = valueToBytes(b)
@@ -1610,13 +1343,11 @@ func parseRequestInit(req *FetchRequest, initObj *vm.PlainObject) {
 	}
 }
 
-// parseRequestInitDict parses RequestInit options from a DictObject
+// parseRequestInitDict parses RequestInit options from a DictObject, except
+// headers
 func parseRequestInitDict(req *FetchRequest, initObj *vm.DictObject) {
 	if m, exists := initObj.GetOwn("method"); exists && m.Type() == vm.TypeString {
 		req.Method = strings.ToUpper(m.ToString())
-	}
-	if h, exists := initObj.GetOwn("headers"); exists && h.Type() != vm.TypeUndefined {
-		req.Headers = parseHeaders(h)
 	}
 	if b, exists := initObj.GetOwn("body"); exists && b.Type() != vm.TypeUndefined && b.Type() != vm.TypeNull {
 		req.body = valueToBytes(b)
@@ -1654,7 +1385,7 @@ func createRequestObject(vmInstance *vm.VM, req *FetchRequest, _ *vm.PlainObject
 	// neither of which round-trip through the JS-visible properties below
 	// ("body" is always exposed as null; "signal" here is whatever value
 	// was passed in, but reading it back this way is more direct and
-	// matches how mergeHeadersFrom already prefers internal state) -
+	// matches how headersFromInit already prefers internal state) -
 	// instead of stringifying the Request object itself into a URL.
 	obj.SetInternalSlots(req)
 
@@ -1684,7 +1415,7 @@ func createRequestObject(vmInstance *vm.VM, req *FetchRequest, _ *vm.PlainObject
 			vm:             vmInstance,
 			Method:         req.Method,
 			URL:            req.URL,
-			Headers:        &FetchHeaders{headers: req.Headers.headers.Clone()},
+			Headers:        req.Headers.clone(),
 			body:           req.body,
 			bodyUsed:       false,
 			Cache:          req.Cache,
