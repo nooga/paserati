@@ -1481,11 +1481,13 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 			// Update the symbol table entry to mark it as global
 			c.currentSymbolTable.DefineGlobal(name, globalIdx)
 
-			// 5. Store the function in the VM's globals array. Eval code
-			// creates the binding with CreateGlobalFunctionBinding, which
-			// also redefines an existing configurable global property.
+			// 5. Store the function in the VM's globals array. Scripts and
+			// eval code create the binding with CreateGlobalFunctionBinding,
+			// which also redefines an existing configurable global property.
 			if c.isIndirectEval || c.callerScopeDesc != nil {
 				c.emitDeclareGlobal(globalIdx, name, vm.DeclareGlobalFunction|vm.DeclareGlobalDeletable, closureReg, funcLit.Token.Line)
+			} else if !moduleGoal {
+				c.emitDeclareGlobal(globalIdx, name, vm.DeclareGlobalFunction, closureReg, funcLit.Token.Line)
 			} else {
 				c.emitSetGlobal(globalIdx, closureReg, funcLit.Token.Line)
 			}
@@ -1532,20 +1534,21 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 			// Define as global with undefined value
 			globalIdx := c.GetOrAssignGlobalIndex(c.moduleGlobalKey(name))
 			c.currentSymbolTable.DefineGlobal(name, globalIdx)
-			// Emit code to initialize to undefined. Use the *Init opcode, not
-			// plain OpSetGlobal: this is establishing a brand new `var`
-			// binding, which - like `let`/`const` - must not be blocked by a
-			// pre-existing non-writable global of the same name (e.g. `var
-			// undefined = 42`, see #440 follow-up; OpSetGlobalInit resets
-			// writability for exactly this reason).
-			//
-			// Eval code instead leaves an existing binding of the name
-			// alone (CreateGlobalVarBinding): `var x;` in eval must not reset
-			// the caller's x to undefined.
+			// In a Script or eval code this is CreateGlobalVarBinding, which
+			// leaves an existing binding of the name alone: `var x;` must not
+			// reset a global x to undefined (#794). A module's var is always
+			// a new binding; it uses the *Init opcode because, like
+			// `let`/`const`, it must not be blocked by a non-writable global
+			// of the same name (e.g. `var undefined = 42`, see #440
+			// follow-up; OpSetGlobalInit resets writability for exactly this
+			// reason).
 			tempReg := c.regAlloc.Alloc()
-			if c.isIndirectEval || c.callerScopeDesc != nil {
+			switch {
+			case c.isIndirectEval || c.callerScopeDesc != nil:
 				c.emitDeclareGlobal(globalIdx, name, vm.DeclareGlobalDeletable, tempReg, 0)
-			} else {
+			case !moduleGoal:
+				c.emitDeclareGlobal(globalIdx, name, 0, tempReg, 0)
+			default:
 				c.emitLoadUndefined(tempReg, 0)
 				c.emitSetGlobalInit(globalIdx, tempReg, 0)
 			}

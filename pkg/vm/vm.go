@@ -1823,6 +1823,9 @@ func (vm *VM) Interpret(chunk *Chunk) (Value, []errors.PaseratiError) {
 	// Mark var declaration globals as non-configurable (DontDelete) per ECMAScript spec
 	// This must be done before execution so that delete operations respect the configurability
 	for _, idx := range chunk.VarGlobalIndices {
+		if !chunk.IsModule && vm.globalBindingExists(int(idx)) {
+			continue // a Script's var keeps the attributes of an existing global
+		}
 		if err := vm.heap.SetConfigurable(int(idx), false); err != nil {
 			// If the index doesn't exist yet, resize the heap and set it
 			vm.heap.Resize(int(idx) + 1)
