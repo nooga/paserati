@@ -400,8 +400,9 @@ func (c *Checker) addClassIndexSignatures(body *parser.ClassBody, target *types.
 	if len(declared) == 0 {
 		return
 	}
+	// A declared signature hides the inherited one of the same key type.
 	target.Materialize()
-	target.IndexSignatures = append(target.IndexSigs(), declared...)
+	target.IndexSignatures = inheritIndexSignatures(declared, []*types.ObjectType{target})
 }
 
 func hasDeclaredStringIndex(t *types.ObjectType) bool {

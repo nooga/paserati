@@ -446,31 +446,40 @@ func (c *Checker) checkClassIndexAgainstBase(name *parser.Identifier, body *pars
 		}
 		obj, _ = c.resolveStructural(obj.Bases()[0]).(*types.ObjectType)
 	}
-	for _, own := range instanceType.IndexSigs() {
-		if own.Synthetic || (own.KeyType != types.String && own.KeyType != types.Number) {
+	for _, base := range baseSigs {
+		if base.ValueType == nil || (base.KeyType != types.String && base.KeyType != types.Number) {
 			continue
 		}
-		for _, base := range baseSigs {
-			// An own string signature applies to a base number one as well.
-			applies := own.KeyType == base.KeyType || (own.KeyType == types.String && base.KeyType == types.Number)
-			if !applies || own.ValueType == nil || base.ValueType == nil {
+		// The class's signature for the key: its own for numbers, else the
+		// string one, which applies to numbers as well.
+		var own *types.IndexSignature
+		for _, sig := range instanceType.IndexSigs() {
+			if sig.Synthetic || sig.ValueType == nil {
 				continue
 			}
-			if c.isAssignableWithExpansion(c.resolveTypeofDeep(own.ValueType, 0), c.resolveTypeofDeep(base.ValueType, 0)) {
-				continue
+			if sig.KeyType == base.KeyType {
+				own = sig
+				break
 			}
-			className := name.Value
-			if instanceType.ClassMeta != nil {
-				className = instanceType.ClassMeta.DisplayName()
+			if own == nil && sig.KeyType == types.String {
+				own = sig
 			}
-			keyName := "string"
-			if base.KeyType == types.Number {
-				keyName = "number"
-			}
-			c.addErrorAtStart(name, errors.TS2415, fmt.Sprintf(
-				"Class '%s' incorrectly extends base class '%s'.\n  '%s' index signatures are incompatible.",
-				className, instanceType.Bases()[0].String(), keyName))
-			return
 		}
+		if own == nil || own == base ||
+			c.isAssignableWithExpansion(c.resolveTypeofDeep(own.ValueType, 0), c.resolveTypeofDeep(base.ValueType, 0)) {
+			continue
+		}
+		className := name.Value
+		if instanceType.ClassMeta != nil {
+			className = instanceType.ClassMeta.DisplayName()
+		}
+		keyName := "string"
+		if base.KeyType == types.Number {
+			keyName = "number"
+		}
+		c.addErrorAtStart(name, errors.TS2415, fmt.Sprintf(
+			"Class '%s' incorrectly extends base class '%s'.\n  '%s' index signatures are incompatible.",
+			className, instanceType.Bases()[0].String(), keyName))
+		return
 	}
 }

@@ -2367,15 +2367,12 @@ func (c *Checker) extractParameterTypes(fn *parser.FunctionLiteral) []types.Type
 
 // extractOptionalParams determines which parameters are optional
 func (c *Checker) extractOptionalParams(fn *parser.FunctionLiteral) []bool {
+	flags := c.optionalParamFlags(fn.Parameters, false)
 	optionalParams := make([]bool, 0, len(fn.Parameters))
-
-	for _, param := range fn.Parameters {
-		if param.IsThis {
-			continue
+	for i, param := range fn.Parameters {
+		if !param.IsThis {
+			optionalParams = append(optionalParams, flags[i])
 		}
-		// A parameter is optional if it's explicitly marked optional (y?: number)
-		// or if it has a default value (y: number = 42)
-		optionalParams = append(optionalParams, param.Optional || param.DefaultValue != nil)
 	}
 
 	return optionalParams
@@ -2447,6 +2444,9 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 	var constructorType types.Type
 	var superType types.Type
 	var exists bool
+	dropAnyBase(instanceType)
+	// A base that is in error is not an any base: nothing is inherited.
+	errorsBefore := len(c.errors)
 
 	debugPrintf("// [Checker Class] Analyzing superclass expression type: %T\n", superClassExpr)
 
@@ -2580,9 +2580,10 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 			// If visiting didn't produce a type, it's likely an error already reported
 			constructorType = types.Any
 		}
-		if _, isCall := superClassExpr.(*parser.CallExpression); isCall && constructorType == types.Any && c.deferMethodBodies {
-			// A mixin application of a function Pass 2 declares: wired
-			// once it is (wireDeferredClassBases).
+		if awaitsDeclaration(superClassExpr) && constructorType == types.Any && c.deferMethodBodies {
+			// A mixin application of a function, or a member of a variable,
+			// that Pass 2 declares: wired once it is
+			// (wireDeferredClassBases).
 			c.deferredHeritageChecks = append(c.deferredHeritageChecks, deferredHeritageCheck{env: c.env, instance: instanceType, wireOnly: true, base: superClassExpr})
 		}
 		superType = constructorType
@@ -2750,6 +2751,10 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 		}
 	}
 
+	if constructorType == types.Any && len(c.errors) == errorsBefore {
+		superInstanceType = newAnyBaseInstance()
+	}
+
 	// Set inheritance relationship in class metadata
 	if instanceType.ClassMeta != nil {
 		// For simple inheritance, use the identifier name; for generic, use the string representation
@@ -2772,9 +2777,17 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 	// object members is a base.
 	if parts := intersectionInstanceParts(superObjType); parts != nil {
 		instanceType.BaseTypes = append(instanceType.Bases(), parts...)
+		for _, part := range parts {
+			c.inheritBaseIndexSignatures(instanceType, part)
+		}
+		return
+	}
+	if hasBaseType(superInstanceType, instanceType) {
+		// A class that extends itself through its bases (TS2506) has none.
 		return
 	}
 	instanceType.BaseTypes = append(instanceType.Bases(), superInstanceType)
+	c.inheritBaseIndexSignatures(instanceType, superInstanceType)
 
 	if checkerDebug {
 		debugPrintf("// [Checker Class] Successfully set up inheritance: %s extends %s\n", instanceType.GetClassName(), superClassExpr.String())
@@ -3411,6 +3424,12 @@ func isWideningInitializer(node parser.Node) bool {
 func (c *Checker) inheritStaticMembers(constructorType, instanceType *types.ObjectType) {
 	if constructorType == nil || instanceType == nil || instanceType.ClassMeta == nil {
 		return
+	}
+	for _, base := range instanceType.Bases() {
+		if isAnyBaseInstance(base) {
+			c.inheritBaseIndexSignatures(constructorType, base)
+			return
+		}
 	}
 	baseCtor, ok := c.resolveStructural(instanceType.ClassMeta.SuperConstructorType).(*types.ObjectType)
 	if !ok || baseCtor == nil || baseCtor == constructorType {

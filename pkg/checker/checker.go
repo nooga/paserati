@@ -2745,7 +2745,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	}
 	debugPrintf("// --- Checker - Pass 3: Complete ---\n")
 	c.resolveDeferredTypeofMembers(true)
-	c.runPostponedMethodBodies(globalEnv)
+	c.runPostponedMethodBodies(globalEnv, false)
 
 	// --- Pass 3.5: Check deferred computed key expressions ---
 	// These are computed property keys from class/interface bodies that were deferred
@@ -2877,6 +2877,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		}
 	}
 	debugPrintf("// --- Checker - Pass 5: Complete ---\n")
+	c.runPostponedMethodBodies(globalEnv, true)
 
 	for _, decl := range c.implicitExports() {
 		c.processExportDeclaration(decl)
