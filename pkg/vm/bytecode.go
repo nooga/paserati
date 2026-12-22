@@ -934,7 +934,14 @@ type Chunk struct {
 	// finished, called from code in another module: the VM's "current module"
 	// is then the caller's, not the one containing the code (#183 follow-up).
 	// Empty for script (non-module) compiles.
-	ModulePath     string
+	ModulePath string
+	// ModuleRequests are the modules a module's top-level code depends on, by
+	// canonical path and in source order ([[RequestedModules]]). They are all
+	// evaluated before the code runs; see module_evaluation.go.
+	ModuleRequests []string
+	// HasAwait: this code itself (not a function inside it) awaits. For a
+	// module's top-level code that is [[HasTLA]].
+	HasAwait       bool
 	ExceptionTable []ExceptionHandler // Exception handlers for try/catch blocks
 	// CallSiteNames names the callee of call instructions for error messages
 	// ("o.run is not a function"), keyed by the offset just past the

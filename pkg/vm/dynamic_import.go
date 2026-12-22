@@ -115,75 +115,45 @@ func (vm *VM) dynamicImport(specifierValue, options Value, flags byte, modulePat
 		}
 	}
 
-	// Load, link and evaluate through the standard module machinery. A
-	// relative specifier resolves against the module containing this
-	// import() call, which is not necessarily the one running now.
+	// Load and link now; a relative specifier resolves against the module
+	// containing this import() call, which is not necessarily the one
+	// running now.
 	prevImportFrom := vm.currentModulePath
 	if modulePath != "" {
 		vm.currentModulePath = modulePath
 	}
-	var status InterpretResult
-	var moduleErrVal Value
-	phase := flags & dynamicImportPhaseMask
-	if phase == ImportPhaseEvaluation {
-		status, moduleErrVal = vm.executeModule(specifier)
-	} else {
-		// Source and defer phases load and link without evaluating.
-		status, moduleErrVal = vm.loadModuleWithoutEvaluating(specifier)
-	}
-	var ctxExists bool
-	var namespaceObj Value
-	if status == InterpretOK && phase == ImportPhaseDefer {
-		ctxExists = true
-		namespaceObj = vm.createDeferredNamespace(specifier)
-	} else if status == InterpretOK {
-		contextKey, _ := vm.moduleContextKey(specifier)
-		_, ctxExists = vm.moduleContexts[contextKey]
-		if ctxExists {
-			// The module's one cached [[Namespace]] (GetModuleNamespace).
-			namespaceObj = vm.createModuleNamespace(contextKey)
-		}
-	}
-	vm.currentModulePath = prevImportFrom
+	defer func() { vm.currentModulePath = prevImportFrom }()
 
+	phase := flags & dynamicImportPhaseMask
+	if phase != ImportPhaseEvaluation {
+		// Source and defer phases load and link without evaluating.
+		if status, _ := vm.loadModuleWithoutEvaluating(specifier); status != InterpretOK {
+			return reject(vm.moduleFailureReason(vm.takeModuleFailure(), specifier))
+		}
+		if phase == ImportPhaseSource {
+			// GetModuleSource of a Source Text Module Record is always abrupt.
+			return rejectWith(vm.NewSyntaxError(fmt.Sprintf("Source phase import is not available for module '%s'", specifier)))
+		}
+		vm.resolvePromise(promiseObj, vm.createDeferredNamespace(specifier))
+		return promiseVal
+	}
+
+	ctx, status := vm.moduleContextFor(specifier)
 	if status != InterpretOK {
-		// Reject with the module's own thrown value when there is one; per
-		// spec import() rejects with the abrupt completion's value.
-		if moduleErrVal != Null && moduleErrVal != Undefined {
-			if len(vm.errors) > 0 {
-				vm.errors = vm.errors[:len(vm.errors)-1]
-			}
-			return reject(moduleErrVal)
-		}
-		errorMsg := fmt.Sprintf("Failed to load module '%s'", specifier)
-		syntaxFailure := false
-		if len(vm.errors) > 0 {
-			lastErr := vm.errors[len(vm.errors)-1]
-			errorMsg = lastErr.Error()
-			if re, ok := lastErr.(*errors.RuntimeError); ok && re.Resolution {
-				syntaxFailure = true
-			}
-			vm.errors = vm.errors[:len(vm.errors)-1]
-		}
-		if syntaxFailure {
-			return rejectWith(vm.NewSyntaxError(errorMsg))
-		}
-		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-		errObj.SetOwnNonEnumerable("name", NewString("Error"))
-		errObj.SetOwnNonEnumerable("message", NewString(errorMsg))
-		return reject(NewValueFromPlainObject(errObj))
+		return reject(vm.moduleFailureReason(vm.takeModuleFailure(), specifier))
 	}
-	if phase == ImportPhaseSource {
-		// GetModuleSource of a Source Text Module Record is always abrupt.
-		return rejectWith(vm.NewSyntaxError(fmt.Sprintf("Source phase import is not available for module '%s'", specifier)))
-	}
-	if !ctxExists {
-		errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-		errObj.SetOwnNonEnumerable("name", NewString("Error"))
-		errObj.SetOwnNonEnumerable("message", NewString(fmt.Sprintf("Module '%s' was loaded but context is missing", specifier)))
-		return reject(NewValueFromPlainObject(errObj))
-	}
-	vm.resolvePromise(promiseObj, namespaceObj)
+	contextKey, _ := vm.moduleContextKey(specifier)
+	// ContinueDynamicImport evaluates in a job. Here the module runs before
+	// import() returns, up to its first wait: hosts implement a synchronous
+	// require() of a module with import(), and read the promise at once.
+	vm.whenEvaluated(ctx, func(failure *moduleFailure) {
+		if failure != nil {
+			reject(vm.moduleFailureReason(failure, specifier))
+			return
+		}
+		// The module's one cached [[Namespace]] (GetModuleNamespace).
+		vm.resolvePromise(promiseObj, vm.createModuleNamespace(contextKey))
+	})
 	return promiseVal
 }
 

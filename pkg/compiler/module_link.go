@@ -2,12 +2,12 @@ package compiler
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/nooga/paserati/pkg/errors"
 	"github.com/nooga/paserati/pkg/modules"
 	"github.com/nooga/paserati/pkg/parser"
+	"github.com/nooga/paserati/pkg/vm"
 )
 
 // Module linking (ECMA-262 16.2.1.6.4 InitializeEnvironment, the part that
@@ -341,23 +341,9 @@ func isLinkFailure(err error) bool {
 	return ok && ce.Resolution
 }
 
-// linkFromPath is the path this module's specifiers resolve against. A
-// module file named by a relative path is made absolute: the file system
-// resolver joins a relative importer path onto its own base directory, which
-// already locates the importer, so a relative one would be applied twice.
+// linkFromPath is the path this module's specifiers resolve against.
 func (c *Compiler) linkFromPath() string {
-	path := c.moduleBindings.ModulePath
-	if path == "" {
-		return "."
-	}
-	if !filepath.IsAbs(path) {
-		if abs, err := filepath.Abs(path); err == nil {
-			if info, statErr := os.Stat(abs); statErr == nil && !info.IsDir() {
-				return abs
-			}
-		}
-	}
-	return path
+	return vm.ModuleReferrer(c.moduleBindings.ModulePath)
 }
 
 func canonicalLinkKey(path string) string {

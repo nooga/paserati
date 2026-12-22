@@ -156,6 +156,7 @@ type ModuleContext struct {
 	resolvedPath      string           // Canonical path, used as fromPath for nested relative imports
 	record            ModuleRecord     // Loader record; nil for contexts pre-registered by the driver
 	collectingExports bool             // Guard against re-export collection recursion
+	evaluation        moduleEvaluation // Where evaluation stands (module_evaluation.go)
 }
 
 // PendingAction represents actions that should be performed after finally blocks complete
@@ -586,9 +587,9 @@ type VM struct {
 	// Execution context stack for recursive module execution
 	executionContextStack []ExecutionContext
 
-	// Track if we're in module execution to handle errors differently
-	inModuleExecution    bool
-	moduleExecutionDepth int
+	// asyncEvaluations numbers the modules that start evaluating
+	// asynchronously ([[AsyncEvaluationOrder]], module_evaluation.go).
+	asyncEvaluations uint64
 
 	// Regex cache - stores compiled regex engines keyed by "pattern\x00flags"
 	// Per-VM to avoid global state and allow proper cleanup
@@ -1360,10 +1361,27 @@ func (vm *VM) SetCurrentModulePath(modulePath string) {
 }
 
 func (vm *VM) moduleFromPath() string {
-	if vm.currentModulePath == "" {
+	return ModuleReferrer(vm.currentModulePath)
+}
+
+// ModuleReferrer is the path the specifiers in the module at path resolve
+// against. A module file named by a relative path is made absolute: the file
+// system resolver joins a relative importer path onto its own base directory,
+// which already locates the importer, so a relative one would be applied
+// twice; and import() must name a file the way a static import does, or the
+// two would be different modules.
+func ModuleReferrer(path string) string {
+	if path == "" {
 		return "."
 	}
-	return vm.currentModulePath
+	if !filepath.IsAbs(path) {
+		if abs, err := filepath.Abs(path); err == nil {
+			if info, statErr := os.Stat(abs); statErr == nil && !info.IsDir() {
+				return abs
+			}
+		}
+	}
+	return path
 }
 
 // moduleContextKey maps an import specifier, as written at the current import
@@ -1408,12 +1426,18 @@ func (vm *VM) RegisterExecutingModule(resolvedPath string, chunk *Chunk) {
 	if resolvedPath == "" {
 		return
 	}
-	vm.moduleContexts[resolvedPath] = &ModuleContext{
+	ctx := &ModuleContext{
 		chunk:        chunk,
 		exports:      make(map[string]Value),
 		executing:    true,
 		resolvedPath: resolvedPath,
+		evaluation:   moduleEvaluation{state: moduleEvaluating, entry: true},
 	}
+	if chunk != nil && chunk.HasAwait {
+		vm.markAsync(ctx)
+		ctx.evaluation.state = moduleEvaluatingAsync
+	}
+	vm.moduleContexts[resolvedPath] = ctx
 }
 
 // FinishExecutingModule marks a module registered via RegisterExecutingModule as fully
@@ -15908,12 +15932,10 @@ startExecution:
 
 			modulePath := modulePathValue.AsString()
 			// fmt.Printf("// [VM] OpEvalModule: Executing module '%s' (current context: '%s')\n", modulePath, vm.currentModulePath)
-			status, result := vm.executeModule(modulePath)
-			if status != InterpretOK {
-				// fmt.Printf("// [VM] OpEvalModule: Module '%s' execution failed with status %d\n", modulePath, status)
-				return status, result
+			if failure := vm.evalRequestedModule(modulePath, function.Chunk); failure != nil {
+				vm.errors = append(vm.errors, failure.errs...)
+				return InterpretRuntimeError, failure.thrown
 			}
-			// fmt.Printf("// [VM] OpEvalModule: Module '%s' executed successfully (current context: '%s')\n", modulePath, vm.currentModulePath)
 			// Restore IP to continue after OpEvalModule
 			frame.ip = ip
 
@@ -16514,59 +16536,10 @@ startExecution:
 				case PromiseRejected:
 					vm.triggerPromiseReactions(awaitedPromise, false)
 				}
-				if !resumed {
-					rt := vm.GetAsyncRuntime()
-					deadlockRetries := 0
-					for !resumed {
-						progress := false
-						if rt.RunNextTicks() {
-							progress = true
-						} else if rt.RunUntilIdle() {
-							progress = true
-						} else if rt.RunDueTimers() {
-							progress = true
-						} else if rt.RunMacrotasks() {
-							progress = true
-						} else if rt.HasPendingExternalOps() {
-							rt.WaitForExternalOp()
-							progress = true
-						} else if rt.HasPendingTimers() {
-							rt.WaitForIdleProgress()
-							progress = true
-						}
-						if !progress {
-							// Each check above locks/unlocks the runtime's
-							// mutex separately, rather than deciding "nothing
-							// is pending" from one atomic snapshot. That
-							// leaves a gap a background goroutine can land
-							// in: e.g. fetch()'s body-drain goroutine (or a
-							// Response.text()/.json()/etc drainBody
-							// goroutine) can schedule the microtask that
-							// resumes this very await *and* end its external
-							// op in the window between this loop's
-							// RunUntilIdle() call (too early to see that
-							// microtask - not scheduled yet) and its
-							// HasPendingExternalOps() call (too late - the
-							// op has already ended) - so every check above
-							// reports nothing pending even though real work
-							// is sitting in the microtask queue (#238).
-							// HasPendingWork() takes a single snapshot under
-							// the runtime's own lock, so it can't be fooled
-							// by that same race - if it says something is
-							// pending, retry instead of wrongly declaring
-							// deadlock (mirrors the identical guard in
-							// VM.DrainUntilIdle, async_runtime.go). Capped
-							// the same way, in case something really is
-							// stuck forever.
-							if rt.HasPendingWork() && deadlockRetries < 1_000_000 {
-								deadlockRetries++
-								continue
-							}
-							frame.ip = ip
-							status := vm.runtimeError("Top-level await: promise remains pending with no microtasks to process")
-							return status, Undefined
-						}
-					}
+				if !vm.runEventLoopUntil(func() bool { return resumed }) {
+					frame.ip = ip
+					status := vm.runtimeError(topLevelAwaitStuck)
+					return status, Undefined
 				}
 				// Promise has settled - return result or throw
 				if tlaState == PromiseFulfilled {
@@ -16707,7 +16680,7 @@ startExecution:
 							// Don't resolve - the new await's handlers will take over
 						} else {
 							// Async function completed - resolve with final value
-							vm.resolvePromise(asyncPromise, result)
+							vm.resolveAsyncBody(asyncPromise, result)
 						}
 					},
 					Reject: func(reason Value) {
@@ -16749,7 +16722,7 @@ startExecution:
 							// Don't resolve - the new await's handlers will take over
 						} else {
 							// Async function completed - resolve with final value
-							vm.resolvePromise(asyncPromise, result)
+							vm.resolveAsyncBody(asyncPromise, result)
 						}
 					},
 				},
@@ -21759,7 +21732,6 @@ func (vm *VM) setGlobalInTable(globalIdx uint16, value Value) {
 // 	return value
 // }
 
-// executeModule executes a module idempotently with context switching
 // parseJSONString parses a JSON string and converts it to a VM Value
 func (vm *VM) parseJSONString(jsonText string) (Value, error) {
 	var jsonData interface{}
@@ -21797,31 +21769,18 @@ func (vm *VM) convertJSONToValue(value interface{}) Value {
 		return Undefined
 	}
 }
-func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
-	// fmt.Printf("// [VM] executeModule: CALLED for module '%s'\n", modulePath)
+
+// moduleContextFor returns this realm's instance of the module modulePath
+// names at the current import site, loading and instantiating it if this is
+// the first request for it. It does not evaluate it (module_evaluation.go
+// does). When the module cannot be loaded the context is nil and the error is
+// the last of vm.errors.
+func (vm *VM) moduleContextFor(modulePath string) (*ModuleContext, InterpretResult) {
 	// Contexts are keyed by resolved path, not by the specifier text (#183).
 	contextKey, moduleRecord := vm.moduleContextKey(modulePath)
 
-	// Check if module is already cached and executed
-	if moduleCtx, exists := vm.moduleContexts[contextKey]; exists {
-		if moduleCtx.executed {
-			// Module already executed, ensure exports are collected and return success
-			if len(moduleCtx.exports) == 0 {
-				// fmt.Printf("// [VM] executeModule: Module '%s' already executed but exports not collected, collecting now\n", modulePath)
-				vm.collectModuleExports(modulePath, moduleCtx)
-			}
-			// fmt.Printf("// [VM] executeModule: Module '%s' already executed, returning success (%d exports)\n", modulePath, len(moduleCtx.exports))
-			return InterpretOK, Undefined
-		}
-		if moduleCtx.executing {
-			// Module is currently being executed, return success to avoid recursion
-			// fmt.Printf("// [VM] executeModule: Module '%s' is already being executed, avoiding recursion\n", modulePath)
-			return InterpretOK, Undefined
-		}
-	}
-
 	// Load the module if not cached
-	if _, exists := vm.moduleContexts[contextKey]; !exists {
+	if known := vm.moduleContexts[contextKey]; known == nil {
 		// Before asking the module loader to resolve+compile this path, check whether
 		// it's actually a currently-executing module already registered under a
 		// different (but equivalent) specifier -- most commonly the entry module,
@@ -21832,11 +21791,11 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 		// the copy actually running.
 		if aliased := vm.findExecutingModuleContext(contextKey); aliased != nil {
 			vm.moduleContexts[contextKey] = aliased
-			return InterpretOK, Undefined
+			return aliased, InterpretOK
 		}
 
 		if vm.moduleLoader == nil {
-			return vm.runtimeError("No module loader available"), Undefined
+			return nil, vm.runtimeError("No module loader available")
 		}
 
 		// moduleContextKey already asked the loader for the record, resolving
@@ -21847,7 +21806,7 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 			if err == nil {
 				err = fmt.Errorf("module loader returned no record")
 			}
-			return vm.runtimeErrorFrom(err, "Failed to load module '%s': %s", modulePath, err.Error()), Undefined
+			return nil, vm.runtimeErrorFrom(err, "Failed to load module '%s': %s", modulePath, err.Error())
 		}
 
 		// Check if the module had any errors during loading/compilation
@@ -21863,7 +21822,7 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 					}
 				}
 			}
-			return status, Undefined
+			return nil, status
 		}
 
 		// Contexts are keyed by resolved path, so a second spelling of the same
@@ -21878,14 +21837,8 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 				if path == contextKey || ctx == nil || ctx.resolvedPath != resolvedPath {
 					continue
 				}
-				// Only alias the key when we can actually skip re-running the
-				// chunk below; otherwise leave moduleContexts untouched so the
-				// fresh-context path below (unchanged) is the single writer.
-				if ctx.executed || ctx.executing {
-					vm.moduleContexts[contextKey] = ctx
-					return InterpretOK, Undefined
-				}
-				break
+				vm.moduleContexts[contextKey] = ctx
+				return ctx, InterpretOK
 			}
 		}
 
@@ -21901,27 +21854,27 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 						re.Resolution = true
 					}
 				}
-				return status, Undefined
+				return nil, status
 			}
 
 			// Create module context for JSON module with default export
-			vm.moduleContexts[contextKey] = &ModuleContext{
+			ctx := &ModuleContext{
 				chunk:        nil, // JSON modules don't have chunks
 				exports:      map[string]Value{"default": jsonValue},
 				executed:     true, // JSON modules are immediately "executed"
+				evaluation:   moduleEvaluation{state: moduleEvaluated},
 				resolvedPath: moduleRecord.GetResolvedPath(),
 				record:       moduleRecord,
 			}
-			return InterpretOK, Undefined
+			vm.moduleContexts[contextKey] = ctx
+			return ctx, InterpretOK
 		}
 
 		// Get the compiled chunk from the module
 		chunk := moduleRecord.GetCompiledChunk()
 		if chunk == nil {
-			// fmt.Printf("// [VM] executeModule: Module '%s' has no compiled chunk\n", modulePath)
-			return vm.runtimeError("Module '%s' has no compiled chunk", modulePath), Undefined
+			return nil, vm.runtimeError("Module '%s' has no compiled chunk", modulePath)
 		}
-		// fmt.Printf("// [VM] executeModule: Module '%s' has compiled chunk\n", modulePath)
 
 		// The loader's chunk is the session-wide compile result and is never
 		// run itself: each realm gets a private instance, so inline caches,
@@ -21948,19 +21901,14 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 		}
 	}
 
-	moduleCtx := vm.moduleContexts[contextKey]
+	return vm.moduleContexts[contextKey], InterpretOK
+}
 
-	// If already executed, return success
-	if moduleCtx.executed {
-		return InterpretOK, Undefined
-	}
-
-	// Mark module as currently executing to prevent recursion
-	moduleCtx.executing = true
-	defer func() {
-		// Clear executing flag when done (whether success or failure)
-		moduleCtx.executing = false
-	}()
+// runModuleBody runs the code of a module without top-level await to
+// completion (ExecuteModule without a capability) and returns how it failed,
+// if it did. The modules it requests have been evaluated already.
+func (vm *VM) runModuleBody(moduleCtx *ModuleContext) *moduleFailure {
+	modulePath := moduleCtx.resolvedPath
 
 	// The module frame runs on top of the current stack (see below), so the
 	// caller's frames and registers are left untouched; only the current
@@ -21971,44 +21919,16 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 	savedModulePath := vm.currentModulePath
 
 	// Set current module context for nested relative imports and import.meta
-	if moduleCtx.resolvedPath != "" {
-		vm.currentModulePath = moduleCtx.resolvedPath
-	} else {
-		vm.currentModulePath = modulePath
-	}
-	// fmt.Printf("// [VM DEBUG] executeModule: Context switch from '%s' to '%s'\n", savedPath, modulePath)
+	vm.currentModulePath = modulePath
+	defer func() { vm.currentModulePath = savedModulePath }()
 
 	// Execute the module with isolated error handling
 	chunk := moduleCtx.chunk
-	// fmt.Printf("// [VM] executeModule: About to call vm.Interpret for module '%s' (chunk size: %d bytes)\n", modulePath, len(chunk.Code))
-	// fmt.Printf("// [VM] executeModule: Current frame count: %d, next reg slot: %d, module depth: %d\n", vm.frameCount, vm.nextRegSlot, vm.moduleExecutionDepth)
-
-	// Debug: Show unified heap state before execution (disabled)
-	// fmt.Printf("// [VM] executeModule: Unified heap before execution: size=%d\n", vm.heap.Size())
-	// for i := 0; i < vm.heap.Size() && i < 25; i++ {
-	//	value, exists := vm.heap.Get(i)
-	//	if exists {
-	//		fmt.Printf("//   unified heap[%d] = %s\n", i, value.ToString())
-	//	}
-	// }
-
-	// Track that we're entering module execution
-	vm.inModuleExecution = true
-	vm.moduleExecutionDepth++
 
 	// Save current errors to isolate module execution errors from caller errors
-	savedErrors := make([]errors.PaseratiError, len(vm.errors))
-	copy(savedErrors, vm.errors)
-	vm.errors = vm.errors[:0] // Clear errors for clean module execution
-
-	// fmt.Printf("// [VM DEBUG] === STARTING MODULE EXECUTION: %s ===\n", modulePath)
-
-	// Debug: Show the chunk being executed
-	// fmt.Printf("// [VM DEBUG] Module chunk disassembly for '%s':\n", modulePath)
-	// chunkName := fmt.Sprintf("module:%s", modulePath)
-	// disassembly := chunk.DisassembleChunk(chunkName)
-	// fmt.Print(disassembly)
-	// fmt.Printf("// [VM DEBUG] === END CHUNK DISASSEMBLY ===\n")
+	savedErrors := vm.errors
+	vm.errors = nil
+	defer func() { vm.errors = savedErrors }()
 
 	// Instead of calling vm.Interpret recursively, execute the module chunk directly
 	// to avoid nested frame management issues
@@ -22039,7 +21959,7 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 	savedRegMark := vm.regDir.mark()
 	savedCrossedNative := vm.unwindingCrossedNative
 	if vm.frameCount >= len(vm.frames) {
-		return vm.runtimeError("Frame stack overflow during module execution"), Undefined
+		return vm.internalModuleFailure("Frame stack overflow during module execution")
 	}
 
 	// Push the module frame ON TOP of the current stack, like a nested eval
@@ -22058,7 +21978,7 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 	frame.ip = 0
 	regWindow, windowStart, pushMark, ok := vm.regDir.push(scriptRegSize)
 	if !ok {
-		return vm.runtimeError("Register stack overflow during module execution"), Undefined
+		return vm.internalModuleFailure("Register stack overflow during module execution")
 	}
 	frame.registers = regWindow
 	for i := range frame.registers {
@@ -22102,7 +22022,7 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 
 	// Run the module; vm.run() returns when the module frame returns (direct
 	// call) or, when there was no caller frame, when the stack empties.
-	resultStatus, result := vm.run()
+	resultStatus, _ := vm.run()
 
 	// Capture any JavaScript exception that was thrown but not caught
 	// This happens when the module contains throw statements without try/catch.
@@ -22114,109 +22034,24 @@ func (vm *VM) executeModule(modulePath string) (InterpretResult, Value) {
 	// InterpretRuntimeError for some other reason - e.g. an internal panic
 	// recovered by vm.run() (see #108) - discarding the real error in vm.errors
 	// for a misleading, generic "Uncaught exception: undefined".
-	var moduleException Value
-	var hasModuleException bool
+	var failure *moduleFailure
 	if vm.unwinding && vm.hasException {
-		moduleException = vm.currentException
-		hasModuleException = true
+		failure = vm.thrownModuleFailure(vm.currentException)
 		// Clear the unwinding state since we're handling the exception here.
 		// The unwinder stopped at our direct-call frame and flagged the
 		// crossing; we consume the exception, so put that flag back too.
 		vm.unwinding = false
 		vm.clearException()
 		vm.unwindingCrossedNative = savedCrossedNative
-		resultStatus = InterpretRuntimeError
+	} else if resultStatus == InterpretRuntimeError && len(vm.errors) > 0 {
+		failure = &moduleFailure{errs: vm.errors}
 	}
 
 	// Restore frame state after module execution (pops the module frame, and
 	// anything an uncaught exception left above it)
 	vm.frameCount = savedFrameCount
 	vm.regDir.popTo(savedRegMark)
-	// fmt.Printf("// [VM DEBUG] executeModule: Module '%s' completed, frameCount restored to %d\n", modulePath, vm.frameCount)
-
-	// With unified heap, no need to copy globals back to module context
-	// All modules share the same heap and updates are automatically visible
-
-	// Convert result status to errors if needed
-	var errs []errors.PaseratiError
-	if resultStatus == InterpretRuntimeError {
-		// If we have a JS exception, that takes precedence
-		if hasModuleException {
-			// Create a RuntimeError from the exception - format like handleUncaughtException
-			displayStr := vm.formatExceptionDisplay(moduleException)
-			runtimeErr := &errors.RuntimeError{
-				Position: errors.Position{Line: 1, Column: 1},
-				Msg:      fmt.Sprintf("Uncaught exception: %s", displayStr),
-				Thrown:   moduleException,
-			}
-			errs = []errors.PaseratiError{runtimeErr}
-			vm.errors = append(vm.errors[:0], runtimeErr) // Clear and add only the exception
-		} else {
-			errs = make([]errors.PaseratiError, len(vm.errors))
-			copy(errs, vm.errors)
-		}
-	}
-	// fmt.Printf("// [VM DEBUG] === FINISHED MODULE EXECUTION: %s (result: %s, errors: %d) ===\n", modulePath, result.Inspect(), len(errs))
-
-	// Restore previous errors after module execution (errors from caller context)
-	// Module execution errors are in 'errs', caller errors are in 'savedErrors'
-	if len(savedErrors) > 0 {
-		vm.errors = append(vm.errors, savedErrors...)
-	}
-
-	// Leaving module execution
-	vm.moduleExecutionDepth--
-	if vm.moduleExecutionDepth == 0 {
-		vm.inModuleExecution = false
-	}
-
-	// fmt.Printf("// [VM] executeModule: vm.Interpret completed for module '%s', errors: %d, result: %s\n", modulePath, len(errs), result.ToString())
-	// Debug output for module errors (disabled)
-	// if len(errs) > 0 {
-	//	for i, err := range errs {
-	//		fmt.Printf("// [VM] executeModule: Error %d: %s\n", i, err.Error())
-	//	}
-	// }
-
-	// Back to the importing module's context
-	vm.currentModulePath = savedModulePath
-
-	// With unified heap, success is determined by execution status rather than module globals
-	// Since moduleCtx.globals is nil (unified heap replaces it), check execution status directly
-	moduleExecutedSuccessfully := (resultStatus == InterpretOK || len(errs) == 0)
-
-	// fmt.Printf("// [VM DEBUG] executeModule: Module '%s' execution result: status=%d, errors=%d, success=%v\n",
-	//	modulePath, int(resultStatus), len(errs), moduleExecutedSuccessfully)
-
-	if moduleExecutedSuccessfully {
-		// Mark module as executed (either no errors or successful despite errors)
-		moduleCtx.executed = true
-		// fmt.Printf("// [VM] executeModule: Module '%s' marked as executed=true\n", modulePath)
-
-		// Collect exported values from the module execution IMMEDIATELY
-		vm.collectModuleExports(modulePath, moduleCtx)
-		// fmt.Printf("// [VM] executeModule: Module '%s' exports collected (%d exports)\n", modulePath, len(moduleCtx.exports))
-
-		// Note: Cannot populate moduleRecord.ExportValues due to import cycle restrictions
-		// The exports are available in moduleCtx.exports and will be used by createModuleNamespace
-
-		// Clear any stale errors from vm.errors since the module executed successfully
-		// This prevents failed first attempts from polluting the main script's error list
-		if len(errs) > 0 {
-			// fmt.Printf("// [VM] executeModule: Clearing %d stale errors since module succeeded\n", len(vm.errors))
-			vm.errors = vm.errors[:0]
-		}
-
-		return InterpretOK, result
-	} else {
-		// Module execution truly failed. Return the actual thrown value (if the
-		// module's abrupt completion was a JS exception) rather than Undefined -
-		// vm.currentException was already cleared above for isolation, so this
-		// is the only place a caller (e.g. OpDynamicImport, which must reject
-		// its promise with the module's own exception value per spec) can still
-		// get at it.
-		return InterpretRuntimeError, moduleException
-	}
+	return failure
 }
 
 // isModuleSyntaxFailure reports whether a module record's error comes down
@@ -22299,7 +22134,7 @@ func (vm *VM) collectModuleExports(modulePath string, moduleCtx *ModuleContext) 
 			vm.currentModulePath = moduleCtx.resolvedPath
 		}
 		for exportName, re := range reExports {
-			_, _ = vm.executeModule(re.SourceModule)
+			_ = vm.executeModule(re.SourceModule)
 			val := vm.getModuleExport(re.SourceModule, re.SourceName)
 			if val.Type() != TypeUndefined {
 				moduleCtx.exports[exportName] = val
@@ -22346,7 +22181,7 @@ func (vm *VM) GetModuleExport(fromResolvedPath, modulePath, exportName string) V
 	}
 	defer func() { vm.currentModulePath = prevFrom }()
 
-	_, _ = vm.executeModule(modulePath)
+	_ = vm.executeModule(modulePath)
 	return vm.getModuleExport(modulePath, exportName)
 }
 

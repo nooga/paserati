@@ -68,19 +68,15 @@ func (vm *VM) createDeferredNamespace(modulePath string) Value {
 		}
 		saved := vm.currentModulePath
 		vm.currentModulePath = importerPath
-		status, thrown := vm.executeModule(modulePath)
+		failure := vm.executeModule(modulePath)
 		vm.currentModulePath = saved
-		if status != InterpretOK {
-			if thrown != Undefined && thrown != Null {
-				if n := len(vm.errors); n > 0 {
-					vm.errors = vm.errors[:n-1]
-				}
-				return Undefined, exceptionError{exception: thrown}
+		if failure != nil {
+			if failure.hasThrown {
+				return Undefined, exceptionError{exception: failure.thrown}
 			}
 			msg := "Failed to evaluate module '" + modulePath + "'"
-			if n := len(vm.errors); n > 0 {
-				msg = vm.errors[n-1].Error()
-				vm.errors = vm.errors[:n-1]
+			if n := len(failure.errs); n > 0 {
+				msg = failure.errs[n-1].Error()
 			}
 			return Undefined, vm.NewTypeError(msg)
 		}
