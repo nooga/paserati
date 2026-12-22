@@ -203,7 +203,7 @@ func (vm *VM) proxyForInOwnProperty(proxy *ProxyObject, key string) (exists, enu
 	handler := proxy.Handler()
 	target := proxy.Target()
 	if trap, ok := proxyGetTrap(handler, "getOwnPropertyDescriptor"); ok && trap.IsCallable() {
-		desc, err := vm.Call(trap, handler, []Value{target, NewString(key)})
+		desc, err := ProxyGetOwnPropertyHook(vm, proxy, NewString(key))
 		if err != nil {
 			return false, false, err
 		}
