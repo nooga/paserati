@@ -119,21 +119,3 @@ func (c *Checker) reportSuperWithoutBase(superExpr parser.Node, classType *types
 		c.addErrorWithCode(superExpr, errors.TS2335, "'super' can only be referenced in a derived class.")
 	}
 }
-
-// memberKindsOf returns the member kinds recorded for a class. Instantiating a
-// generic class copies its ClassMetadata, so a copy is matched to the recorded
-// original by declaration site.
-func (c *Checker) memberKindsOf(meta *types.ClassMetadata) map[string]classMemberKind {
-	if kinds, ok := c.classMemberKinds[meta]; ok {
-		return kinds
-	}
-	if meta.DeclEnd == 0 {
-		return nil
-	}
-	for m, kinds := range c.classMemberKinds {
-		if m.ClassName == meta.ClassName && m.DeclFile == meta.DeclFile && m.DeclStart == meta.DeclStart && m.DeclEnd == meta.DeclEnd {
-			return kinds
-		}
-	}
-	return nil
-}

@@ -134,3 +134,42 @@ func TestAccessibilityInPatternsAndMixins(t *testing.T) {
 			"new M().v;\n",
 	}, "a.ts", "a.ts:2 TS2341", "a.ts:3 TS2445")
 }
+
+// TestMemberKindOverrides covers a member that overrides one of another kind
+// (property, accessor, method), body-less accessors, and `override` against a
+// mixin base declared below the class.
+func TestMemberKindOverrides(t *testing.T) {
+	wantCheck(t, map[string]string{"a.ts": `declare class Animal { get sound(): string; set sound(v: string); get age(): number; static get count(): number; }
+const s: number = new Animal().sound;
+new Animal().age = 1;
+Animal.count = 2;
+class Lion extends Animal { sound = 'RAWR!' }
+abstract class P { abstract get p(): string; abstract open: string; q = 1; get r(): any { return 1; } m(): any {} }
+const t: number = (null as any as P).p;
+abstract class Q extends P { get open() { return ''; } q(): any { return 1; } r() { return 1; } get m() { return 1; } p = ''; }
+abstract class A1 { get z() { return 1; } }
+abstract class A2 extends A1 { abstract z: number; }
+class G<T> { 'str' = 1; g?: T; }
+class H extends G<string> { get 'str'() { return 1; } get g() { return ''; } }
+class Mixed extends mix(GA, GB) { override get v() { return true; } override get w() { return true; } }
+declare function mix<T extends object, U extends object>(t: T, u: U): T & U;
+declare class GA { constructor(...args: any[]); get v(): boolean; }
+declare class GB { constructor(...args: any[]); get v(): boolean; }
+class Pair { get a() { return ''; } }
+class Two extends (null as any as new () => Pair & { b: number }) { a = ''; }
+`}, "a.ts",
+		"a.ts:2 TS2322", "a.ts:3 TS2540", "a.ts:4 TS2540", "a.ts:5 TS2610", "a.ts:7 TS2322",
+		"a.ts:8 TS2416", "a.ts:8 TS2425", "a.ts:8 TS2426", "a.ts:8 TS2416", "a.ts:8 TS2423",
+		"a.ts:10 TS2610", "a.ts:12 TS2611", "a.ts:12 TS2611", "a.ts:13 TS4113", "a.ts:18 TS2610")
+}
+
+// A `declare class` exists from the start: using it above its declaration is
+// no error, and its members are inherited.
+func TestAmbientClassUsedAboveDeclaration(t *testing.T) {
+	wantCheck(t, map[string]string{
+		"a.ts": "class X extends D { m2() { return this.v; } }\n" +
+			"D.name;\n" +
+			"const a: string = new X().m2();\n" +
+			"declare class D { v: number; }\n",
+	}, "a.ts", "a.ts:3 TS2322")
+}

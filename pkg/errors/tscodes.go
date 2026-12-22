@@ -78,6 +78,9 @@ const (
 	TS2802  = "TS2802"  // Type 'X' can only be iterated through when using the '--downlevelIteration' flag or with a '--target' of 'es2015' or higher
 	TS2548  = "TS2548"  // Type 'X' is not an array type or does not have a '[Symbol.iterator]()' method that returns an iterator
 	TS2549  = "TS2549"  // Type 'X' is not an array type or a string type or does not have a '[Symbol.iterator]()' method that returns an iterator
+	TS2423  = "TS2423"  // Class 'X' defines instance member function 'Y', but extended class 'Z' defines it as instance member accessor
+	TS2425  = "TS2425"  // Class 'X' defines instance member property 'Y', but extended class 'Z' defines it as instance member function
+	TS2426  = "TS2426"  // Class 'X' defines instance member accessor 'Y', but extended class 'Z' defines it as instance member function
 	TS2610  = "TS2610"  // 'X' is defined as an accessor in class 'Y', but is overridden here in 'Z' as an instance property
 	TS2611  = "TS2611"  // 'X' is defined as a property in class 'Y', but is overridden here in 'Z' as an accessor
 	TS2678  = "TS2678"  // Type 'X' is not comparable to type 'Y'
