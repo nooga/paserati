@@ -423,6 +423,9 @@ func (p *Parser) applyJSDocToFunction(rng [2]int, params *[]*Parameter, ret *Exp
 	for _, t := range tags {
 		switch t.name {
 		case "param", "arg", "argument":
+			for _, prm := range *params {
+				prm.JSDocParamTags = true
+			}
 			if t.typOff < 0 {
 				continue
 			}

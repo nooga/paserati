@@ -330,10 +330,7 @@ func (c *Checker) resolveFunctionParameters(ctx *FunctionCheckContext) (*types.S
 	}
 
 	// Create preliminary signature
-	optionalParams := make([]bool, len(ctx.Parameters))
-	for i, param := range ctx.Parameters {
-		optionalParams[i] = param.Optional || (param.DefaultValue != nil)
-	}
+	optionalParams := c.optionalParamFlags(ctx.Parameters, ctx.ContextualParameterTypes != nil)
 
 	signature := &types.Signature{
 		TypeParameters:    c.signatureTypeParameters(ctx.TypeParameters),
@@ -840,10 +837,7 @@ func (c *Checker) inferFinalReturnType(expectedReturnType types.Type, functionNa
 
 // createFinalFunctionType creates the final unified ObjectType for the function
 func (c *Checker) createFinalFunctionType(ctx *FunctionCheckContext, paramTypes []types.Type, finalReturnType types.Type, restParameterType types.Type) *types.ObjectType {
-	optionalParams := make([]bool, len(ctx.Parameters))
-	for i, param := range ctx.Parameters {
-		optionalParams[i] = param.Optional || (param.DefaultValue != nil)
-	}
+	optionalParams := c.optionalParamFlags(ctx.Parameters, ctx.ContextualParameterTypes != nil)
 
 	// Create final signature
 	sig := &types.Signature{
