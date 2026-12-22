@@ -374,7 +374,7 @@ func createAbortSignalObject(vmInstance *vm.VM, events *eventRealm, signal *Abor
 	// aborted/reason: plain own data properties, kept in sync by
 	// triggerAbort - see the doc comment on AbortSignal.jsObj for why these
 	// aren't accessor properties.
-	obj.SetOwn("aborted", boolToValue(aborted))
+	obj.SetOwn("aborted", vm.BooleanValue(aborted))
 	obj.SetOwn("reason", reason)
 
 	// throwIfAborted() - throws the signal's actual reason (per spec), not
