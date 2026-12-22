@@ -2278,8 +2278,8 @@ func (c *Checker) addStaticMembers(body *parser.ClassBody, constructorType *type
 	return constructorType
 }
 
-// deferStaticMethodBodies checks the bodies of static methods and accessors
-// once the constructor type is complete: `this` in them is the class object,
+// deferStaticMethodBodies checks the bodies of static methods and accessors,
+// and static blocks, once the constructor type is complete: `this` in them is the class object,
 // so it sees the static members and not the instance ones.
 func (c *Checker) deferStaticMethodBodies(className string, body *parser.ClassBody, constructorType, instanceType *types.ObjectType) {
 	if instanceType != nil && instanceType.GetClassName() != "" {
@@ -2291,7 +2291,7 @@ func (c *Checker) deferStaticMethodBodies(className string, body *parser.ClassBo
 			methods = append(methods, method)
 		}
 	}
-	if len(methods) == 0 {
+	if len(methods) == 0 && len(body.StaticInitializers) == 0 {
 		return
 	}
 	strict := c.blockDepth == 0 && c.functionNestingDepth == 0
@@ -2310,6 +2310,7 @@ func (c *Checker) deferStaticMethodBodies(className string, body *parser.ClassBo
 			c.checkMethodBodyWithContext(method.Value)
 			c.refineMethodReturnType(constructorType, body, method)
 		}
+		c.checkStaticBlocks(className, body)
 	}
 	if c.deferMethodBodies {
 		c.deferredMethodBodies = append(c.deferredMethodBodies, deferredMethodBodyCheck{env: c.env, run: run})

@@ -1572,7 +1572,7 @@ func (c *Checker) checkForOfStatement(node *parser.ForOfStatement) {
 		c.checkForAwaitFormat(node)
 	}
 	// for-await-of can only be used in async contexts
-	if node.IsAsync && !c.isInAsyncContext() {
+	if node.IsAsync && !c.isInAsyncContext() && !c.inStaticBlock() { // the parser reports TS18038 there
 		debugPrintf("// [Checker ForOfStmt] IsAsync check: node.IsAsync=%v, c.inAsyncFunction=%v, c.inGeneratorFunction=%v\n", node.IsAsync, c.inAsyncFunction, c.inGeneratorFunction)
 		c.addErrorWithCode(node, "TS1103", "'for await' loops are only allowed within async functions and at the top levels of modules.")
 		return

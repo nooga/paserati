@@ -318,3 +318,72 @@ export {};
 `}, "a.ts",
 		"a.ts:3 TS2322")
 }
+
+// A class static block is checked like a static method body that runs where
+// the class is defined.
+func TestClassStaticBlockBodies(t *testing.T) {
+	wantCheck(t, map[string]string{"a.ts": `class Base { static b = 1; protected static pb = 2; i = 3; static m(): string { return ""; } }
+class A extends Base {
+  static #p = 1;
+  static s: string;
+  static {
+    const q: number = "x";
+    missing;
+    this.s = 1;
+    this.#p = "a";
+    this.nope;
+    super.m().length;
+    super.nope;
+    this.pb;
+    A.s = "a";
+    let x = 1; x = "a";
+    const f = () => this.b;
+    f().length;
+  }
+  static { x; var v = 1; }
+  static { v; }
+}
+class G<T> { static g: T[]; static n = 1; static { this.n = "a"; let t: T; } }
+const E = class { static z = 1; static { this.z = "b"; later; } };
+const later = 1;
+let set: number;
+class S { static { set = 1; } }
+set;
+let friend: (a: Priv) => number;
+class Priv { #v = 1; static { friend = (a) => a.#v; } }
+friend(new Priv()).toFixed();
+function inner() { class I { static { const u: string = 1; after; } } const after = 1; return I; }
+class N { static { class M { static { const k: string = 2; } } } }
+export {};
+function outer() {
+  class I { static { fn(); vv; new J2(); const g = () => late; } static x: J2; }
+  function fn() {}
+  var vv = 1;
+  const late = 1;
+  class J2 {}
+  return I;
+}
+`}, "a.ts",
+		"a.ts:6 TS2322",
+		"a.ts:7 TS2304",
+		"a.ts:8 TS2322",
+		"a.ts:9 TS2322",
+		"a.ts:10 TS2339",
+		"a.ts:12 TS2339",
+		"a.ts:15 TS2322",
+		"a.ts:17 TS2339",
+		"a.ts:19 TS2304",
+		"a.ts:20 TS2304",
+		"a.ts:22 TS2302",
+		"a.ts:22 TS2302",
+		"a.ts:22 TS2322",
+		"a.ts:23 TS2322",
+		"a.ts:23 TS2448",
+		"a.ts:23 TS2454",
+		"a.ts:31 TS2322",
+		"a.ts:31 TS2448",
+		"a.ts:31 TS2454",
+		"a.ts:32 TS2322",
+		"a.ts:35 TS2449",
+		"a.ts:35 TS2454")
+}
