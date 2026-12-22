@@ -116,6 +116,11 @@ func (r *Relation) UnionWithSubtypeReduction(ts ...Type) Type {
 			if i == j || candidate.Equals(other) {
 				continue
 			}
+			if isFreshEmptyLiteral(other) && !isFreshEmptyLiteral(candidate) {
+				// tsc's strict subtype relation: nothing but an empty type
+				// is a subtype of a fresh `{}`.
+				continue
+			}
 			if r.IsAssignable(candidate, other) {
 				// Mutually assignable members (`Record<string, T>` and a
 				// fresh `{}`) reduce to the earlier one.
@@ -133,6 +138,11 @@ func (r *Relation) UnionWithSubtypeReduction(ts ...Type) Type {
 		return union
 	}
 	return NewUnionType(kept...)
+}
+
+func isFreshEmptyLiteral(t Type) bool {
+	obj, ok := t.(*ObjectType)
+	return ok && obj.FreshLiteral && len(obj.Properties) == 0
 }
 
 // ExtractNullishTypes returns the null and undefined part of a type, or Never

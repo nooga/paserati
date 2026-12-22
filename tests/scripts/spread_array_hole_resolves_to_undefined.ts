@@ -83,7 +83,7 @@ class Point {
     this.z = z;
   }
 }
-const p = new Point(...deleted);
+const p = new Point(...(deleted as [any, any, any]));
 checks.push(p.x === 1 && p.y === undefined && p.z === 3);
 
 // Regular (non-hole) elements are unaffected.

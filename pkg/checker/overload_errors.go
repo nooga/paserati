@@ -19,16 +19,13 @@ import (
 func (c *Checker) reportOverloadFailure(node *parser.CallExpression, argTypes []types.Type, sigs []*types.Signature) {
 	n := len(argTypes)
 	noOverloadMessage := "No overload matches this call." + c.overloadFailureDetails(node, argTypes, sigs)
-	for _, arg := range node.Arguments {
-		if _, isSpread := arg.(*parser.SpreadElement); isSpread {
-			c.addErrorWithCode(node, errors.TS2769, noOverloadMessage)
-			return
-		}
+	if c.reportSpreadArity(node.Arguments, sigs...) {
+		return
 	}
 
 	var withArity []*types.Signature
 	for _, sig := range sigs {
-		if n >= requiredParameterCount(sig) && (sig.IsVariadic || n <= len(sig.ParameterTypes)) {
+		if acceptsArgumentCount(sig, node.Arguments) {
 			withArity = append(withArity, sig)
 		}
 	}
@@ -248,16 +245,12 @@ func overloadSignatureText(sig *types.Signature) string {
 // construct signature accepts. FIXME: argument types are not checked
 // against overloaded construct signatures.
 func (c *Checker) checkOverloadedConstructArity(node *parser.NewExpression, sigs []*types.Signature) {
-	for _, arg := range node.Arguments {
-		if _, isSpread := arg.(*parser.SpreadElement); isSpread {
-			return
-		}
-	}
-	n := len(node.Arguments)
 	for _, sig := range sigs {
-		if n >= requiredParameterCount(sig) && (sig.IsVariadic || sig.RestParameterType != nil || n <= len(sig.ParameterTypes)) {
+		if acceptsArgumentCount(sig, node.Arguments) {
 			return
 		}
 	}
-	c.reportOverloadArityError(node, node.Arguments, n, sigs)
+	if !c.reportSpreadArity(node.Arguments, sigs...) {
+		c.reportOverloadArityError(node, node.Arguments, len(node.Arguments), sigs)
+	}
 }

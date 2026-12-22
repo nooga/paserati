@@ -221,6 +221,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 			c.visitWithContext(elemNode, &ContextualType{
 				ExpectedType: expectedElemType,
 				IsContextual: true,
+				Asserted:     context.Asserted,
 			})
 
 			actualElemType := elemNode.GetComputedType()
@@ -295,6 +296,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 		}
 
 		// Check each element against the expected element type
+		fits := true
 		for _, elemNode := range node.Elements {
 			// Handle spread elements specially
 			if _, isSpread := elemNode.(*parser.SpreadElement); isSpread {
@@ -328,6 +330,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 				c.visitWithContext(elemNode, &ContextualType{
 					ExpectedType: arrayType.ElementType,
 					IsContextual: true,
+					Asserted:     context.Asserted,
 				})
 
 				// Validate that the element is assignable to the expected element type
@@ -336,10 +339,27 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 					actualElemType = types.Any
 				}
 
-				if !c.assignableToFresh(elemNode, actualElemType, arrayType.ElementType) {
+				if context.Asserted {
+					fits = fits && c.rel.IsAssignable(actualElemType, arrayType.ElementType)
+				} else if !c.assignableToFresh(elemNode, actualElemType, arrayType.ElementType) {
 					c.reportNotAssignable(elemNode, elemNode, actualElemType, arrayType.ElementType, headAssign)
 				}
 			}
+		}
+
+		if !fits {
+			// An asserted literal keeps the type of its elements, for the
+			// assertion to compare.
+			var elems []types.Type
+			for _, e := range node.Elements {
+				t := e.GetComputedType()
+				if _, isSpread := e.(*parser.SpreadElement); isSpread {
+					t = c.getSpreadElementType(t)
+				}
+				elems = append(elems, c.rel.DeeplyWidenType(t))
+			}
+			node.SetComputedType(&types.ArrayType{ElementType: types.NewUnionType(elems...)})
+			return
 		}
 
 		// Use the expected array type as the result (even if there are errors)
@@ -550,6 +570,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 			c.visitWithContext(prop.Value, &ContextualType{
 				ExpectedType: expectedPropType,
 				IsContextual: true,
+				Asserted:     context.Asserted,
 			})
 		} else {
 			// No expected type for this property - regular visit
@@ -598,6 +619,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 
 	// Create the result type
 	resultType := &types.ObjectType{Properties: fields, PropertyOrder: objectLiteralKeyOrder(node)}
+	markObjectLiteral(resultType, node)
 	c.noteFlattenedSpread(node)
 	for key := range spreadOptional {
 		if resultType.OptionalProperties == nil {
@@ -1368,6 +1390,7 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 	if c.jsSource {
 		objType.JSLiteral = true
 	}
+	markObjectLiteral(objType, node)
 	node.SetComputedType(objType)
 	if checkerDebug {
 		debugPrintf("// [Checker ObjectLit] Computed type: %s\n", objType.String())
@@ -2173,6 +2196,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 			// For union types, check if the property exists on all members
 			var possibleTypes []types.Type
 			allMembersHaveProperty := true
+			literalMissing := false // an object literal member lacks it: undefined there
 
 			// null/undefined members are reported once (TS18047/18048/...) and
 			// the access is then checked against what remains.
@@ -2327,12 +2351,17 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 
 				if memberHasProperty {
 					possibleTypes = append(possibleTypes, memberResultType)
+				} else if obj, ok := memberType.(*types.ObjectType); ok && obj.ObjectLiteral {
+					literalMissing = true
 				} else {
 					allMembersHaveProperty = false
 					break
 				}
 			}
 
+			if literalMissing && len(possibleTypes) > 0 {
+				possibleTypes = append(possibleTypes, types.Undefined)
+			}
 			if allMembersHaveProperty && unionAccessConflict(unionMembers, propertyName) {
 				allMembersHaveProperty = false
 			}
@@ -3210,6 +3239,9 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 
 	c.checkConstructorVisibility(node, constructorType)
 
+	written := node.Arguments
+	node.Arguments = c.effectiveArguments(written)
+	defer func() { node.Arguments = written }()
 	if c.newThroughConstructSignatures(node, constructorType) {
 		return
 	}
@@ -3296,15 +3328,13 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 			}
 
 			// Validate spread arguments first
-			hasSpreadErrors := false
-			currentArgIndex := 0
+			hasSpreadErrors := c.reportSpreadArity(node.Arguments, constructorSig)
 			for _, arg := range node.Arguments {
 				if spreadElement, isSpread := arg.(*parser.SpreadElement); isSpread {
-					if !c.validateSpreadArgument(spreadElement, constructorSig.IsVariadic, constructorSig.ParameterTypes, currentArgIndex) {
+					if !c.validateSpreadArgument(spreadElement) {
 						hasSpreadErrors = true
 					}
 				}
-				currentArgIndex += 1
 			}
 
 			if !hasSpreadErrors {
@@ -3331,7 +3361,7 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 					}
 
 					if !skipArityCheck && actualArgCount < minExpectedArgs {
-						c.addError(node, fmt.Sprintf("Constructor expected at least %d arguments but got %d.", minExpectedArgs, actualArgCount))
+						c.addErrorWithCode(node, errors.TS2555, fmt.Sprintf("Expected at least %d arguments, but got %d.", minExpectedArgs, actualArgCount))
 					} else {
 						// Check fixed arguments
 						fixedArgsOk := c.checkFixedArgumentsWithSpread(node.Arguments, constructorSig.ParameterTypes, constructorSig.IsVariadic, constructorSig.OptionalParams)
@@ -3351,7 +3381,7 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 									argNode := node.Arguments[i]
 
 									if spreadElement, isSpread := argNode.(*parser.SpreadElement); isSpread {
-										if !c.validateSpreadArgument(spreadElement, true, []types.Type{}, 0) {
+										if !c.validateSpreadArgument(spreadElement) {
 											continue
 										}
 
@@ -3364,12 +3394,12 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 										if c.isSpreadableIterableType(argType) {
 											spreadElementType := c.getSpreadElementType(argType)
 											if !c.rel.IsAssignable(spreadElementType, variadicElementType) {
-												c.addError(spreadElement, fmt.Sprintf("spread element: cannot assign type '%s' to parameter element type '%s'", spreadElementType.String(), variadicElementType.String()))
+												c.addErrorWithCode(spreadElement, errors.TS2345, c.argumentNotAssignableMessage(spreadElementType, variadicElementType))
 											}
 											continue
 										}
 										if !c.rel.IsAssignable(argType, constructorSig.RestParameterType) {
-											c.addError(spreadElement, fmt.Sprintf("spread argument: cannot assign type '%s' to rest parameter type '%s'", argType.String(), constructorSig.RestParameterType.String()))
+											c.addErrorWithCode(spreadElement, errors.TS2345, c.argumentNotAssignableMessage(argType, constructorSig.RestParameterType))
 										}
 									} else {
 										c.visitWithContext(argNode, &ContextualType{
@@ -3383,7 +3413,7 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 										}
 
 										if !c.rel.IsAssignable(argType, variadicElementType) {
-											c.addError(argNode, fmt.Sprintf("variadic argument %d: cannot assign type '%s' to parameter element type '%s'", i+1, argType.String(), variadicElementType.String()))
+											c.addErrorWithCode(argNode, errors.TS2345, c.argumentNotAssignableMessage(argType, variadicElementType))
 										}
 									}
 								}
@@ -3545,7 +3575,7 @@ func (c *Checker) checkTypeAssertionExpression(node *parser.TypeAssertionExpress
 		return
 	}
 	c.markAssertedArrows(node.Expression)
-	c.visitWithContext(node.Expression, &ContextualType{ExpectedType: targetType, IsContextual: true})
+	c.visitWithContext(node.Expression, &ContextualType{ExpectedType: targetType, IsContextual: true, Asserted: true})
 	sourceType := node.Expression.GetComputedType()
 	if sourceType == nil {
 		sourceType = types.Any
@@ -4670,7 +4700,7 @@ func (c *Checker) templateExpressionType(node *parser.TemplateLiteral) types.Typ
 // reportConstructArity reports TS2554 when a new expression passes a number
 // of arguments a non-variadic construct signature does not take.
 func (c *Checker) reportConstructArity(node *parser.NewExpression, sig *types.Signature) {
-	if sig.IsVariadic || sig.RestParameterType != nil {
+	if c.reportSpreadArity(node.Arguments, sig) || sig.IsVariadic || sig.RestParameterType != nil {
 		return
 	}
 	actual := c.calculateEffectiveArgCount(node.Arguments)
@@ -4996,4 +5026,16 @@ func objectLiteralKeyOrder(node *parser.ObjectLiteral) []string {
 		}
 	}
 	return order
+}
+
+// markObjectLiteral notes that t is the type of an object literal, unless a
+// spread gave it members the literal does not name.
+func markObjectLiteral(t *types.ObjectType, node *parser.ObjectLiteral) {
+	for _, p := range node.Properties {
+		if _, spread := p.Key.(*parser.SpreadElement); spread {
+			return
+		}
+	}
+	t.ObjectLiteral = true
+	t.FreshLiteral = true
 }

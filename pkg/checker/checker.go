@@ -258,6 +258,10 @@ func (c *Checker) resolveParameterizedForwardReference(paramRef *types.Parameter
 type ContextualType struct {
 	ExpectedType types.Type // The type expected in this context
 	IsContextual bool       // Whether this is a contextual hint vs. required type
+
+	// Asserted marks the operand of a type assertion: the type gives it
+	// context, but only the assertion as a whole is checked against it.
+	Asserted bool
 }
 
 // Checker performs static type checking on the AST.
@@ -4494,6 +4498,9 @@ func (c *Checker) visit(node parser.Node) {
 
 		// 4. Check Alternative expression - potentially with inverted type narrowing
 		invertedEnv := c.applyInvertedTypeNarrowing(typeGuard)
+		if invertedEnv == nil {
+			invertedEnv = c.memberDiscriminantElse(node.Condition)
+		}
 
 		if invertedEnv != nil {
 			debugPrintf("// [Checker TernaryExpr] Applying inverted type narrowing in alternative expression\n")
@@ -5550,7 +5557,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		if _, isArrayLit := node.(*parser.ArrayLiteral); isArrayLit {
 			switch ro.InnerType.(type) {
 			case *types.ArrayType, *types.TupleType:
-				context = &ContextualType{ExpectedType: ro.InnerType, IsContextual: context.IsContextual}
+				context = &ContextualType{ExpectedType: ro.InnerType, IsContextual: context.IsContextual, Asserted: context.Asserted}
 			}
 		}
 	}
@@ -5561,7 +5568,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		switch node.(type) {
 		case *parser.ObjectLiteral, *parser.ArrayLiteral, *parser.ArrowFunctionLiteral, *parser.FunctionLiteral:
 			if body := inst.Substitute(); body != nil {
-				context = &ContextualType{ExpectedType: body, IsContextual: context.IsContextual}
+				context = &ContextualType{ExpectedType: body, IsContextual: context.IsContextual, Asserted: context.Asserted}
 			}
 		}
 	}
@@ -5580,7 +5587,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 			if checkerDebug {
 				debugPrintf("// [Checker VisitContext] Narrowed union context to constituent: %s\n", narrowed.String())
 			}
-			context = &ContextualType{ExpectedType: narrowed, IsContextual: context.IsContextual}
+			context = &ContextualType{ExpectedType: narrowed, IsContextual: context.IsContextual, Asserted: context.Asserted}
 		}
 	}
 
@@ -5591,7 +5598,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 	switch node.(type) {
 	case *parser.ObjectLiteral, *parser.ArrowFunctionLiteral, *parser.FunctionLiteral:
 		if apparent := c.apparentContextualType(context.ExpectedType); apparent != context.ExpectedType {
-			context = &ContextualType{ExpectedType: apparent, IsContextual: context.IsContextual}
+			context = &ContextualType{ExpectedType: apparent, IsContextual: context.IsContextual, Asserted: context.Asserted}
 		}
 	case *parser.ArrayLiteral:
 		// A tuple constraint makes the literal a tuple (zod's
@@ -5603,7 +5610,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 				apparent = ro.InnerType
 			}
 			if _, isTuple := apparent.(*types.TupleType); isTuple {
-				context = &ContextualType{ExpectedType: apparent, IsContextual: context.IsContextual}
+				context = &ContextualType{ExpectedType: apparent, IsContextual: context.IsContextual, Asserted: context.Asserted}
 			}
 		}
 	}

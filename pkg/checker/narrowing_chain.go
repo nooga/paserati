@@ -1,6 +1,7 @@
 package checker
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/nooga/paserati/pkg/parser"
@@ -62,7 +63,7 @@ func (c *Checker) discriminantKeeps(member types.Type, guard *TypeGuard, holds b
 	propType, optional, exists := c.discriminantProperty(member, guard.DiscriminantProp)
 	if isNullish(member) {
 		if !guard.Optional {
-			return !holds
+			return true // `o!.p` and `o.p` say nothing about o being nullish
 		}
 		propType, exists = types.Undefined, true
 	}
@@ -265,35 +266,60 @@ func (c *Checker) applyChainGuard(guard *TypeGuard, holds bool, apply func(*Type
 	return env
 }
 
-// truthyDiscriminantEnv narrows the object of a property access found truthy
-// to the union members where the property is a truthy literal.
-func (c *Checker) truthyDiscriminantEnv(access parser.Expression) *Environment {
-	object, prop, _, ok := discriminantAccess(access)
+// isDiscriminant reports whether guard's property tells the members of its
+// reference's union apart (tsc's isDiscriminantProperty): it differs between
+// them, and in some member it is made of unit types only.
+func (c *Checker) isDiscriminant(guard *TypeGuard) bool {
+	union, ok := c.memberRefType(guard.VariableName).(*types.UnionType)
 	if !ok {
-		return nil
+		return false
 	}
-	key := expressionToNarrowingKey(object)
-	if key == "" || strings.Contains(key, ".") {
-		return nil
-	}
-	t, isConst, found := c.env.Resolve(key)
-	union, isUnion := t.(*types.UnionType)
-	if !found || !isUnion {
-		return nil
-	}
-	var kept []types.Type
+	var first types.Type
+	unit, differs := false, false
 	for _, m := range union.Types {
-		if obj, ok := c.resolveObjectTypeForNarrowing(m); ok {
-			if lit, ok := obj.Props()[prop].(*types.LiteralType); ok && lit.Value.IsTruthy() {
-				kept = append(kept, m)
-			}
+		if isNullish(m) {
+			continue
 		}
+		t, optional, has := c.discriminantProperty(m, guard.DiscriminantProp)
+		if !has {
+			return false
+		}
+		if optional {
+			t = types.NewUnionType(t, types.Undefined)
+		}
+		if first == nil {
+			first = t
+		} else if !c.typesEqual(first, t) {
+			differs = true
+		}
+		unit = unit || !slices.ContainsFunc(unionMembers(t), func(p types.Type) bool {
+			return !isUnitType(p) && p != types.Boolean
+		})
 	}
-	if len(kept) == 0 || len(kept) == len(union.Types) {
+	return unit && differs
+}
+
+// discriminantTruthEnv narrows the object of a property access found truthy,
+// or falsy, to the union members where the property can be; nil when that
+// tells nothing.
+func (c *Checker) discriminantTruthEnv(truthy bool, access parser.Expression) *Environment {
+	guard := c.falsyDiscriminantGuard(access)
+	if guard == nil {
+		return nil
+	}
+	key := guard.VariableName
+	union := c.memberRefType(key).(*types.UnionType)
+	narrowed := c.filterByDiscriminant(union, guard, !truthy)
+	if narrowed == nil || narrowed == types.Never || c.typesEqual(narrowed, union) {
 		return nil
 	}
 	env := NewEnclosedEnvironment(c.env)
-	if !env.Define(key, types.NewUnionType(kept...), isConst) {
+	if strings.Contains(key, ".") {
+		env.narrowings[key] = narrowed
+		return env
+	}
+	_, isConst, found := c.env.Resolve(key)
+	if !found || !env.Define(key, narrowed, isConst) {
 		return nil
 	}
 	return env

@@ -2360,6 +2360,13 @@ func (c *Compiler) compileCallExpression(node *parser.CallExpression, hint Regis
 	if node.Function == nil {
 		return BadRegister, NewCompileError(node, "compiler internal error: CallExpression.Function is nil")
 	}
+	// Types are erased around a callee: `o.f!()` and `(o.f as F)()` are method
+	// calls, with o as `this`.
+	if callee := parser.UnwrapTypeAssertions(node.Function); callee != node.Function {
+		erased := *node
+		erased.Function = callee
+		node = &erased
+	}
 
 	// Check if this is a Paserati.reflect<T>() intrinsic call
 	if node.ResolvedReflectType != nil {
@@ -4434,6 +4441,12 @@ func (c *Compiler) compileOptionalCallExpression(node *parser.OptionalCallExpres
 			c.regAlloc.Free(reg)
 		}
 	}()
+
+	if callee := parser.UnwrapTypeAssertions(node.Function); callee != node.Function {
+		erased := *node
+		erased.Function = callee
+		node = &erased
+	}
 
 	oldTailPos := c.inTailPosition
 	c.inTailPosition = false

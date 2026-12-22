@@ -80,6 +80,8 @@ func expressionToNarrowingKey(expr parser.Expression) string {
 		return "this"
 	case *parser.SuperExpression:
 		return "super"
+	case *parser.NonNullExpression:
+		return expressionToNarrowingKey(e.Expression) // the same reference in tsc
 	case *parser.MemberExpression:
 		// Recursively build the key for nested member expressions
 		objectKey := expressionToNarrowingKey(e.Object)
@@ -1929,7 +1931,7 @@ func (c *Checker) applyTypeNarrowingFromCondition(condition parser.Expression) *
 
 	// `!x.done` keeps the union members of x whose `done` may be falsy.
 	if prefix, ok := condition.(*parser.PrefixExpression); ok && prefix.Operator == "!" {
-		if env := c.applyMemberFalsinessNarrowing(prefix.Right); env != nil {
+		if env := c.discriminantTruthEnv(false, prefix.Right); env != nil {
 			return env
 		}
 	}
@@ -2064,7 +2066,7 @@ func (c *Checker) applyInvertedTruthinessNarrowing(condition parser.Expression) 
 	// if (res.done) { return } => res is a union member whose done may be
 	// falsy after.
 	if isMemberOrOptionalChaining(condition) {
-		return c.applyMemberFalsinessNarrowing(condition)
+		return c.discriminantTruthEnv(false, condition)
 	}
 	// Handle bare x pattern: if (x) { return } => x is falsy after (null/undefined)
 	// This is less common and less useful, skip for now
@@ -2075,7 +2077,7 @@ func (c *Checker) applyInvertedTruthinessNarrowing(condition parser.Expression) 
 // `if (!x.done)` by the discriminant's falsiness or truthiness.
 func (c *Checker) memberDiscriminantElse(condition parser.Expression) *Environment {
 	if isMemberOrOptionalChaining(condition) {
-		return c.applyMemberFalsinessNarrowing(condition)
+		return c.discriminantTruthEnv(false, condition)
 	}
 	if prefix, ok := condition.(*parser.PrefixExpression); ok && prefix.Operator == "!" {
 		switch operand := prefix.Right.(type) {
@@ -2145,7 +2147,7 @@ func (c *Checker) applyTruthinessNarrowing(varName string) *Environment {
 // applyMemberTruthinessNarrowing handles truthiness checks on member expressions like "if (this.next)"
 // This eliminates null and undefined from the member expression's type
 func (c *Checker) applyMemberTruthinessNarrowing(memberExpr *parser.MemberExpression) *Environment {
-	if env := c.truthyDiscriminantEnv(memberExpr); env != nil {
+	if env := c.discriminantTruthEnv(true, memberExpr); env != nil {
 		return env
 	}
 
@@ -2206,45 +2208,6 @@ func (c *Checker) applyMemberTruthinessNarrowing(memberExpr *parser.MemberExpres
 	if checkerDebug {
 		debugPrintf("// [TypeNarrowing] Member truthiness check narrowed '%s' from '%s' to '%s'\n",
 			memberKey, memberType.String(), narrowedType.String())
-	}
-	return newEnv
-}
-
-// applyMemberFalsinessNarrowing narrows the union-typed base of `x.prop` to
-// the members whose prop is not a truthy literal, for `if (!x.done)`. It
-// returns nil when that removes no member.
-func (c *Checker) applyMemberFalsinessNarrowing(access parser.Expression) *Environment {
-	object, prop, _, ok := discriminantAccess(access)
-	if !ok {
-		return nil
-	}
-	baseKey := expressionToNarrowingKey(object)
-	if baseKey == "" {
-		return nil
-	}
-	originalType, isConst, found := c.env.Resolve(baseKey)
-	if !found {
-		return nil
-	}
-	unionType, ok := originalType.(*types.UnionType)
-	if !ok {
-		return nil
-	}
-	var kept []types.Type
-	for _, memberType := range unionType.Types {
-		if objType, ok := c.resolveObjectTypeForNarrowing(memberType); ok {
-			if lit, ok := objType.Props()[prop].(*types.LiteralType); ok && lit.Value.IsTruthy() {
-				continue
-			}
-		}
-		kept = append(kept, memberType)
-	}
-	if len(kept) == 0 || len(kept) == len(unionType.Types) {
-		return nil
-	}
-	newEnv := NewEnclosedEnvironment(c.env)
-	if !newEnv.Define(baseKey, types.NewUnionType(kept...), isConst) {
-		return nil
 	}
 	return newEnv
 }
@@ -3011,7 +2974,7 @@ func (c *Checker) narrowNonNullish(expr parser.Expression) *Environment {
 		if receiverEnv != nil {
 			c.env = receiverEnv
 		}
-		if env := c.truthyDiscriminantEnv(e); env != nil {
+		if env := c.discriminantTruthEnv(true, e); env != nil {
 			receiverEnv, c.env = env, env
 		}
 		c.visit(e)
@@ -3371,30 +3334,7 @@ func (c *Checker) nullishDiscriminantGuard(member parser.Expression, value types
 	if guard == nil {
 		return nil
 	}
-	baseType := c.memberRefType(guard.VariableName)
-	u, ok := baseType.(*types.UnionType)
-	if !ok {
-		return nil
-	}
-	unit := false
-	for _, m := range u.Types {
-		// A member may be an intersection (X & { a: undefined }).
-		if guard.Optional && isNullish(m) {
-			continue
-		}
-		pt, _, has := c.discriminantProperty(m, guard.DiscriminantProp)
-		if !has {
-			return nil
-		}
-		switch pt.(type) {
-		case *types.LiteralType:
-			unit = true
-		}
-		if pt == types.Undefined || pt == types.Null {
-			unit = true
-		}
-	}
-	if !unit {
+	if !c.isDiscriminant(guard) {
 		return nil
 	}
 	return guard
@@ -3434,24 +3374,8 @@ var falsyDiscriminant = types.NewObjectType()
 // the others.
 func (c *Checker) falsyDiscriminantGuard(access parser.Expression) *TypeGuard {
 	guard := c.discriminantGuard(access, falsyDiscriminant, false)
-	if guard == nil {
+	if guard == nil || !c.isDiscriminant(guard) {
 		return nil
-	}
-	union, ok := c.memberRefType(guard.VariableName).(*types.UnionType)
-	if !ok {
-		return nil
-	}
-	for _, m := range union.Types {
-		if guard.Optional && isNullish(m) {
-			continue
-		}
-		obj, ok := c.resolveObjectTypeForNarrowing(m)
-		if !ok {
-			return nil
-		}
-		if p, has := obj.Props()[guard.DiscriminantProp]; !has || !isUnitType(p) || obj.IsPropertyOptional(guard.DiscriminantProp) {
-			return nil
-		}
 	}
 	return guard
 }

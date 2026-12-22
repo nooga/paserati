@@ -112,6 +112,7 @@ func (r *Relation) DeeplyWidenType(t Type) Type {
 			ClassMeta:           objType.ClassMeta,   // Preserve class metadata
 			IndexSignatures:     objType.IndexSigs(), // Preserve index signatures
 			JSLiteral:           objType.JSLiteral,
+			ObjectLiteral:       objType.ObjectLiteral,
 		}
 	}
 
