@@ -96,6 +96,9 @@ func (c *Checker) mergeAugmentation(exports map[string]types.Type, ns *types.Nam
 			exports[name] = src
 			continue
 		}
+		if inst := exportedClassInstance(target); inst != nil {
+			target = inst
+		}
 		c.mergeInterfaceInto(target, src)
 	}
 	for _, name := range ns.ValueShape.PropertyNames() {
@@ -103,6 +106,25 @@ func (c *Checker) mergeAugmentation(exports map[string]types.Type, ns *types.Nam
 			exports[name] = ns.ValueShape.Props()[name]
 		}
 	}
+}
+
+// exportedClassInstance is the instance type of an exported class, whose
+// export entry holds its constructor type; an interface of the class's name
+// merges into the instances. nil when t is no class constructor.
+func exportedClassInstance(t types.Type) types.Type {
+	switch ctor := t.(type) {
+	case *types.GenericType:
+		if ctor.InstanceType != nil {
+			return ctor.InstanceType
+		}
+	case *types.ObjectType:
+		if sigs := ctor.ConstructSigs(); ctor.ClassMeta != nil && len(sigs) > 0 {
+			if inst, ok := sigs[0].ReturnType.(*types.ObjectType); ok && inst.IsClassInstance() {
+				return inst
+			}
+		}
+	}
+	return nil
 }
 
 // mergeInterfaceInto copies the members of the interface src into the
@@ -156,6 +178,9 @@ func copyInterfaceMembers(dst, src *types.ObjectType) {
 			dst.OptionalProps()[name] = true
 		}
 		setReadonlyProperty(dst, name, src.ReadOnlyProps()[name])
+		if dst.ClassMeta != nil {
+			dst.ClassMeta.AddMember(name, types.AccessPublic, false, src.ReadOnlyProps()[name])
+		}
 	}
 	if sigs := src.CallSigs(); len(sigs) > 0 {
 		dst.Materialize()

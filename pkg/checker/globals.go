@@ -1,6 +1,7 @@
 package checker
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/nooga/paserati/pkg/parser"
@@ -224,6 +225,19 @@ func (g *GlobalDeclarations) inheritLate(base, derived *types.ObjectType, seen m
 	}
 }
 
+// libInterfaceValue is the lib global whose type lib.d.ts declares as the
+// interface iface (`declare var Symbol: SymbolConstructor`), or "".
+func libInterfaceValue(iface string) string {
+	if iface == "Math" || iface == "JSON" {
+		return iface
+	}
+	value, ok := strings.CutSuffix(iface, "Constructor")
+	if ok && libGlobalInterfaces[value].iface == iface {
+		return value
+	}
+	return ""
+}
+
 // builtinInterface is the instance type of the built-in class name, which an
 // interface of that name declared in the global scope (a script's top level
 // or a `declare global` block) merges into, as it would with the lib's
@@ -231,7 +245,15 @@ func (g *GlobalDeclarations) inheritLate(base, derived *types.ObjectType, seen m
 // changes no other program. nil when name is no built-in class there.
 func (c *Checker) builtinInterface(name string) *types.ObjectType {
 	g := c.globalScope
-	if g == nil || !g.builtinNames[name] || (c.env != g && !c.env.augmentsGlobal) {
+	if g == nil || (c.env != g && !c.env.augmentsGlobal) {
+		return nil
+	}
+	if value := libInterfaceValue(name); value != "" && g.builtinNames[value] {
+		// `interface SymbolConstructor` is the type of the value Symbol.
+		obj, _ := g.symbols[value].Type.(*types.ObjectType)
+		return obj
+	}
+	if !g.builtinNames[name] {
 		return nil
 	}
 	sym, ok := g.symbols[name]
