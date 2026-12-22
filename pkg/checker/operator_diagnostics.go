@@ -253,7 +253,7 @@ func (c *Checker) comparisonBaseType(t types.Type) types.Type {
 	if stripped := types.RemoveNullUndefined(t); stripped != nil && stripped != types.Never {
 		t = stripped
 	}
-	return c.widenLiteralUnion(c.rel.GetWidenedType(t))
+	return c.baseTypeOfLiterals(t)
 }
 
 // reportSymbolBinaryOperand is checkForDisallowedESSymbolOperand: a symbol

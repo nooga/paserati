@@ -1524,6 +1524,9 @@ func (r *Relation) paramRelated(sp, tp Type, strict bool) bool {
 // only when the relation holds; callers fall through to other rules otherwise.
 func enumAssignable(source, target Type) bool {
 	if em, ok := source.(*EnumMemberType); ok {
+		if lit, ok := target.(*LiteralType); ok {
+			return enumMemberHasValue(em, lit)
+		}
 		switch em.Value.(type) {
 		case string:
 			if target == String {
@@ -1552,6 +1555,20 @@ func enumAssignable(source, target Type) bool {
 				}
 			}
 		}
+	}
+	return false
+}
+
+// enumMemberHasValue reports whether lit is the literal type of em's value,
+// to which the member is assignable (`let x: "a" = E.a`).
+func enumMemberHasValue(em *EnumMemberType, lit *LiteralType) bool {
+	switch v := em.Value.(type) {
+	case string:
+		return lit.Value.IsString() && lit.Value.ToString() == v
+	case int:
+		return lit.Value.IsNumber() && vm.AsNumber(lit.Value) == float64(v)
+	case float64:
+		return lit.Value.IsNumber() && vm.AsNumber(lit.Value) == v
 	}
 	return false
 }
@@ -1677,6 +1694,12 @@ func findIndexSignature(obj *ObjectType, keyType Type) *IndexSignature {
 // the source has none, an implicit one made from its properties (only for
 // object literal and type literal types, never interfaces or classes).
 func (r *Relation) indexSignaturesRelated(sourceObj, targetObj *ObjectType, sourceProps map[string]Type) bool {
+	return r.indexSignaturesRelatedBy(sourceObj, targetObj, sourceProps, r.isAssignable)
+}
+
+// indexSignaturesRelatedBy is indexSignaturesRelated with the relation to
+// compare the value types by.
+func (r *Relation) indexSignaturesRelatedBy(sourceObj, targetObj *ObjectType, sourceProps map[string]Type, related func(source, target Type) bool) bool {
 	for _, tIdx := range targetObj.IndexSigs() {
 		if tIdx == nil || tIdx.IsMapped || tIdx.Synthetic || tIdx.ValueType == nil {
 			continue
@@ -1685,7 +1708,7 @@ func (r *Relation) indexSignaturesRelated(sourceObj, targetObj *ObjectType, sour
 			continue
 		}
 		if sIdx := findIndexSignature(sourceObj, tIdx.KeyType); sIdx != nil {
-			if sIdx.ValueType == nil || !r.isAssignable(sIdx.ValueType, tIdx.ValueType) {
+			if sIdx.ValueType == nil || !related(sIdx.ValueType, tIdx.ValueType) {
 				return false
 			}
 			continue
@@ -1722,7 +1745,7 @@ func (r *Relation) indexSignaturesRelated(sourceObj, targetObj *ObjectType, sour
 					}
 				}
 			}
-			if !r.isAssignable(pt, tIdx.ValueType) {
+			if !related(pt, tIdx.ValueType) {
 				return false
 			}
 		}

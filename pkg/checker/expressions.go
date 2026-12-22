@@ -3655,8 +3655,9 @@ func (c *Checker) checkTypeofExpression(node *parser.TypeofExpression) {
 		// Special handling: 'arguments' is available in function scope but may not be in env yet
 		_, _, found := c.env.Resolve(ident.Value)
 		if !found && ident.Value != "arguments" {
-			// Identifier doesn't exist (and it's not 'arguments') - typeof will return "undefined" string literal type
-			node.SetComputedType(&types.LiteralType{Value: vm.String("undefined")})
+			// Identifier doesn't exist (and it's not 'arguments'): the result is
+			// "undefined" here, but tsc types it like any typeof.
+			node.SetComputedType(types.TypeofResultType)
 			node.Operand.SetComputedType(types.Any) // Set operand type to Any to avoid errors
 			return
 		}
@@ -3665,53 +3666,40 @@ func (c *Checker) checkTypeofExpression(node *parser.TypeofExpression) {
 	// Visit the operand first to ensure it has a computed type
 	c.visit(node.Operand)
 
-	// Get the operand type
-	operandType := node.Operand.GetComputedType()
-	if operandType == nil {
-		// Set a default if operand type is unknown (shouldn't normally happen)
+	if node.Operand.GetComputedType() == nil {
 		node.Operand.SetComputedType(types.Any)
-		operandType = types.Any
 	}
 
-	// Try to get a more precise literal type for the typeof result
-	// if the operand type is known
-	if operandType != types.Unknown && operandType != types.Any {
-		// Get a more precise result using the helper from types package
-		resultType := c.rel.GetTypeofResult(operandType)
-		if resultType != nil {
-			node.SetComputedType(resultType)
-			return
-		}
-	}
-
-	// Default to the general union of all possible typeof results
+	// Whatever the operand is known to be, the result is the union of all
+	// possible typeof results, as in tsc.
 	node.SetComputedType(types.TypeofResultType)
 }
 
 // checkTypeAssertionExpression handles type assertion expressions (value as Type)
 func (c *Checker) checkTypeAssertionExpression(node *parser.TypeAssertionExpression) {
-	// Visit the expression being asserted
-	c.visit(node.Expression)
-	sourceType := node.Expression.GetComputedType()
-	if sourceType == nil {
-		sourceType = types.Any
-	}
-
 	if node.Token.Literal == "as" {
 		c.checkDuplicateTypeAssertionProperties(node.TargetType)
 	}
 
 	if isConstAssertionTarget(node.TargetType) {
+		c.visit(node.Expression)
 		node.SetComputedType(constAssertionType(node.Expression))
 		return
 	}
 
-	// Resolve the target type
+	// The target type is the contextual type of the expression.
 	targetType := c.resolveTypeAnnotation(node.TargetType)
 	if targetType == nil {
 		// resolveTypeAnnotation has already reported why the target is unusable.
+		c.visit(node.Expression)
 		node.SetComputedType(types.Any)
 		return
+	}
+	c.markAssertedArrows(node.Expression)
+	c.visitWithContext(node.Expression, &ContextualType{ExpectedType: targetType, IsContextual: true})
+	sourceType := node.Expression.GetComputedType()
+	if sourceType == nil {
+		sourceType = types.Any
 	}
 
 	// Validate the type assertion according to TypeScript rules
@@ -3726,6 +3714,34 @@ func (c *Checker) checkTypeAssertionExpression(node *parser.TypeAssertionExpress
 
 	// The result type is always the target type
 	node.SetComputedType(targetType)
+}
+
+func (c *Checker) markUncheckedArrow(af *parser.ArrowFunctionLiteral) {
+	if c.uncheckedArrows == nil {
+		c.uncheckedArrows = map[*parser.ArrowFunctionLiteral]bool{}
+	}
+	c.uncheckedArrows[af] = true
+}
+
+// markAssertedArrows marks the arrows of an asserted expression that its
+// target type contextually types: an assertion compares whole types and
+// never reports on an arrow's body.
+func (c *Checker) markAssertedArrows(e parser.Expression) {
+	switch n := e.(type) {
+	case *parser.ArrowFunctionLiteral:
+		c.markUncheckedArrow(n)
+	case *parser.ArrayLiteral:
+		for _, el := range n.Elements {
+			c.markAssertedArrows(el)
+		}
+	case *parser.ObjectLiteral:
+		for _, prop := range n.Properties {
+			c.markAssertedArrows(prop.Value)
+		}
+	case *parser.TernaryExpression:
+		c.markAssertedArrows(n.Consequence)
+		c.markAssertedArrows(n.Alternative)
+	}
 }
 
 func (c *Checker) checkDuplicateTypeAssertionProperties(targetType parser.Expression) {
@@ -3886,6 +3902,10 @@ func (c *Checker) baseTypeOfLiterals(t types.Type) types.Type {
 			members[i] = c.baseTypeOfLiterals(m)
 		}
 		return types.NewUnionType(members...)
+	}
+	// GetWidenedType would widen a type parameter to its constraint.
+	if _, ok := t.(*types.TypeParameterType); ok {
+		return t
 	}
 	return c.rel.GetWidenedType(t)
 }

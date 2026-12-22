@@ -1,12 +1,15 @@
 package driver
 
 import (
+	"sort"
 	"strings"
 	"testing"
 )
 
+// wantDiagnostics compares the sorted diagnostics got with want, in any order.
 func wantDiagnostics(t *testing.T, got []string, want ...string) {
 	t.Helper()
+	sort.Strings(want)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("diagnostics = %v, want %v", got, want)
 	}

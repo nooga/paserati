@@ -1775,154 +1775,16 @@ func genericKeysConstrained(t types.Type) types.Type {
 	return t
 }
 
-// typesHaveOverlap checks if two types have any possible overlap
+// typesHaveOverlap is tsc's isTypeEqualityComparableTo in either direction:
+// null and undefined compare with anything, other types must be comparable.
 func (c *Checker) typesHaveOverlap(type1, type2 types.Type) bool {
-	// Same types always overlap
-	if type1.Equals(type2) {
+	if isNullish(type1) || isNullish(type2) {
 		return true
 	}
-
-	// Any and Unknown overlap with everything
-	if type1 == types.Any || type2 == types.Any || type1 == types.Unknown || type2 == types.Unknown {
-		return true
-	}
-
-	// Special case for typeof checks: always allow checking against string literals "string", "number", etc.
-	// This is a common pattern in TypeScript: typeof x === "string"
-	if lit1, isLit1 := type1.(*types.LiteralType); isLit1 && lit1.Value.IsString() {
-		strValue := lit1.Value.ToString()
-		if strValue == "string" || strValue == "number" || strValue == "boolean" ||
-			strValue == "undefined" || strValue == "function" || strValue == "object" {
-			return true // Allow typeof pattern
-		}
-	}
-
-	if lit2, isLit2 := type2.(*types.LiteralType); isLit2 && lit2.Value.IsString() {
-		strValue := lit2.Value.ToString()
-		if strValue == "string" || strValue == "number" || strValue == "boolean" ||
-			strValue == "undefined" || strValue == "function" || strValue == "object" {
-			return true // Allow typeof pattern
-		}
-	}
-
-	// Handle union types - check if any member of one union overlaps with the other type
-	if union1, ok := type1.(*types.UnionType); ok {
-		for _, memberType := range union1.Types {
-			if c.typesHaveOverlap(memberType, type2) {
-				return true
-			}
-		}
-		return false
-	}
-
-	if union2, ok := type2.(*types.UnionType); ok {
-		for _, memberType := range union2.Types {
-			if c.typesHaveOverlap(type1, memberType) {
-				return true
-			}
-		}
-		return false
-	}
-
-	// Handle enum member types - they overlap with their underlying values
-	if enumMember1, ok := type1.(*types.EnumMemberType); ok {
-		// Check if enum member's value overlaps with type2
-		if enumMember1.Value != nil {
-			switch val := enumMember1.Value.(type) {
-			case int:
-				// Numeric enum member overlaps with number literals and number type
-				if lit2, isLit2 := type2.(*types.LiteralType); isLit2 && lit2.Value.IsNumber() {
-					if lit2.Value.IsIntegerNumber() {
-						return int(lit2.Value.AsInteger()) == val
-					} else {
-						return int(lit2.Value.AsFloat()) == val
-					}
-				}
-				return type2 == types.Number
-			case string:
-				// String enum member overlaps with string literals and string type
-				if lit2, isLit2 := type2.(*types.LiteralType); isLit2 && lit2.Value.IsString() {
-					return lit2.Value.ToString() == val
-				}
-				return type2 == types.String
-			}
-		}
-	}
-
-	if enumMember2, ok := type2.(*types.EnumMemberType); ok {
-		// Check if enum member's value overlaps with type1
-		if enumMember2.Value != nil {
-			switch val := enumMember2.Value.(type) {
-			case int:
-				// Numeric enum member overlaps with number literals and number type
-				if lit1, isLit1 := type1.(*types.LiteralType); isLit1 && lit1.Value.IsNumber() {
-					if lit1.Value.IsIntegerNumber() {
-						return int(lit1.Value.AsInteger()) == val
-					} else {
-						return int(lit1.Value.AsFloat()) == val
-					}
-				}
-				return type1 == types.Number
-			case string:
-				// String enum member overlaps with string literals and string type
-				if lit1, isLit1 := type1.(*types.LiteralType); isLit1 && lit1.Value.IsString() {
-					return lit1.Value.ToString() == val
-				}
-				return type1 == types.String
-			}
-		}
-	}
-
-	// Handle literal types
-	isLiteral1 := types.IsLiteral(type1)
-	isLiteral2 := types.IsLiteral(type2)
-
-	if isLiteral1 && isLiteral2 {
-		// Both are literal types - they overlap only if they have the same value
-		return type1.Equals(type2)
-	}
-
-	if isLiteral1 {
-		// Check if literal type1 is assignable to type2
-		return c.rel.IsAssignable(type1, type2)
-	}
-
-	if isLiteral2 {
-		// Check if literal type2 is assignable to type1
-		return c.rel.IsAssignable(type2, type1)
-	}
-
-	// Handle basic types - for strict equality, different primitive types don't overlap
-	// Exception: allow comparisons with null/undefined as these are common runtime checks
-	if type1 == types.Null || type1 == types.Undefined || type2 == types.Null || type2 == types.Undefined {
-		return true // Allow comparisons with null/undefined
-	}
-
-	// Special case: Allow string comparison with object for typeof checks (common pattern)
-	_, isObject1 := type1.(*types.ObjectType)
-	_, isObject2 := type2.(*types.ObjectType)
-	if (isObject1 && type2 == types.String) || (isObject2 && type1 == types.String) {
-		return true // Allow object to be compared with string (for typeof checks)
-	}
-
-	// Special case: Allow number comparison with object for typeof checks (common pattern)
-	if (isObject1 && type2 == types.Number) || (isObject2 && type1 == types.Number) {
-		return true // Allow object to be compared with number (for typeof checks)
-	}
-
-	// Special case: Allow boolean comparison with object for typeof checks (common pattern)
-	if (isObject1 && type2 == types.Boolean) || (isObject2 && type1 == types.Boolean) {
-		return true // Allow object to be compared with boolean (for typeof checks)
-	}
-
-	widenedType1 := c.rel.GetWidenedType(type1)
-	widenedType2 := c.rel.GetWidenedType(type2)
-	if widenedType1 == widenedType2 {
-		return true
-	}
-	// tsc's isTypeEqualityComparableTo, in either direction.
 	return c.rel.IsComparable(type1, type2) || c.rel.IsComparable(type2, type1)
 }
+
+func isNullish(t types.Type) bool { return t == types.Null || t == types.Undefined }
 
 // isLiteralAssignableToType checks if a literal type is assignable to another type
 func (c *Checker) isLiteralAssignableToType(literal *types.LiteralType, targetType types.Type) bool {
