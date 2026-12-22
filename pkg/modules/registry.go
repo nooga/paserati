@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"maps"
 	"sync"
 	"time"
 )
@@ -160,6 +161,18 @@ func (r *registry) Remove(specifier string) {
 			r.stats.FailedModules--
 		}
 	}
+}
+
+// RemoveFailed removes the modules that failed to load
+func (r *registry) RemoveFailed() {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+
+	failed := func(_ string, rec *ModuleRecord) bool { return rec != nil && rec.Error != nil }
+	maps.DeleteFunc(r.modules, failed)
+	maps.DeleteFunc(r.byPath, failed)
+	r.stats.TotalModules = len(r.modules)
+	r.stats.FailedModules = 0
 }
 
 // Clear clears all cached modules

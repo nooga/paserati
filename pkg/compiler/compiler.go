@@ -4981,7 +4981,7 @@ func (c *Compiler) compileImportDeclaration(node *parser.ImportDeclaration, hint
 		return BadRegister, NewCompileError(node, "import statement missing source module")
 	}
 
-	sourceModulePath := node.Source.Value
+	sourceModulePath := c.requestedModulePath(node.Source, node.Attributes)
 	debugPrintf("// [Compiler] Processing import from: %s\n", sourceModulePath)
 
 	// Check if this is a JSON module import
@@ -4998,7 +4998,7 @@ func (c *Compiler) compileImportDeclaration(node *parser.ImportDeclaration, hint
 		// The asynchronous parts of the deferred module's graph (modules
 		// with top-level await) are still evaluated now, since evaluating
 		// them later could not be synchronous.
-		for _, spec := range c.asyncModulesOfDeferredImport(sourceModulePath) {
+		for _, spec := range c.asyncModulesOfDeferredImport(moduleRef{node.Source.Value, node.Attributes}) {
 			c.emitEvalModule(spec, node.Token)
 		}
 		for _, spec := range node.Specifiers {
@@ -5186,7 +5186,7 @@ func (c *Compiler) compileExportNamedDeclaration(node *parser.ExportNamedDeclara
 
 		if node.Source != nil {
 			// Re-export: export { x } from "module"
-			sourceModule := node.Source.Value
+			sourceModule := c.requestedModulePath(node.Source, node.Attributes)
 			debugPrintf("// [Compiler] Re-export from: %s\n", sourceModule)
 			c.emitEvalModule(sourceModule, node.Token)
 
@@ -5384,14 +5384,14 @@ func (c *Compiler) compileExportAllDeclaration(node *parser.ExportAllDeclaration
 		return BadRegister, nil
 	}
 
-	fromPath := "."
-	if c.moduleBindings != nil && c.moduleBindings.ModulePath != "" {
-		fromPath = c.moduleBindings.ModulePath
-	}
-	sourceModuleRecord, err := c.moduleLoader.LoadModule(sourceModule, fromPath)
+	sourceModuleRecord, err := c.moduleLoader.LoadImport(moduleRef{sourceModule, node.Attributes}.from(c.importReferrer()))
 	if err != nil {
-		return BadRegister, resolutionError(NewCompileError(node, fmt.Sprintf("Failed to load source module '%s' for re-export: %v", sourceModule, err)))
+		failure := NewCompileError(node, fmt.Sprintf("Failed to load source module '%s' for re-export: %v", sourceModule, err))
+		failure.Cause = err
+		return BadRegister, resolutionError(failure)
 	}
+	specifier := sourceModule
+	sourceModule = resolvedModulePath(specifier, sourceModuleRecord, nil)
 
 	// "export * as ns from 'module'" binds a single namespace export; unlike bare
 	// "export *" it does NOT flatten the source module's names into this one.
@@ -5430,7 +5430,7 @@ func (c *Compiler) compileExportAllDeclaration(node *parser.ExportAllDeclaration
 	// collectExportAllNames marks each module visited as it is entered, which is
 	// enough on its own to stop a module (including this one) from being expanded
 	// more than once.
-	exportNames, collectErr := c.collectExportAllNames(sourceModuleRecord, sourceModule, make(map[string]bool), node)
+	exportNames, collectErr := c.collectExportAllNames(sourceModuleRecord, specifier, make(map[string]bool), node)
 	if collectErr != nil {
 		// #433: real ESM link-time semantics fail the *whole* importing module
 		// synchronously when a re-exported ("export * from") module (direct or
@@ -5534,7 +5534,9 @@ func (c *Compiler) collectExportAllNames(rec vm.ModuleRecord, specifier string, 
 	// `import`/`export * as ns from`, and must propagate here exactly as
 	// those do.
 	if loadErr := rec.GetError(); loadErr != nil {
-		return nil, resolutionError(NewCompileError(node, fmt.Sprintf("Failed to load module '%s' for re-export: %v", specifier, loadErr)))
+		failure := NewCompileError(node, fmt.Sprintf("Failed to load module '%s' for re-export: %v", specifier, loadErr))
+		failure.Cause = loadErr
+		return nil, resolutionError(failure)
 	}
 
 	if exportValues := rec.GetExportValues(); len(exportValues) > 0 {
@@ -5562,12 +5564,12 @@ func (c *Compiler) collectExportAllNames(rec vm.ModuleRecord, specifier string, 
 			return nil, nil
 		}
 		names := append([]string(nil), kept.exportNames...)
-		for _, spec := range kept.stars {
-			nestedRec, err := c.moduleLoader.LoadModule(spec, resolvedPath)
+		for _, star := range kept.stars {
+			nestedRec, err := c.moduleLoader.LoadImport(star.from(resolvedPath))
 			if err != nil {
 				continue
 			}
-			nestedNames, nestedErr := c.collectExportAllNames(nestedRec, spec, visited, node)
+			nestedNames, nestedErr := c.collectExportAllNames(nestedRec, star.spec, visited, node)
 			if nestedErr != nil {
 				return nil, nestedErr
 			}
@@ -5593,7 +5595,7 @@ func (c *Compiler) collectExportAllNames(rec vm.ModuleRecord, specifier string, 
 			continue
 		}
 		// Nested bare "export * from '...'" - recurse into the nested source.
-		nestedRec, err := c.moduleLoader.LoadModule(all.Source.Value, resolvedPath)
+		nestedRec, err := c.moduleLoader.LoadImport(moduleRef{all.Source.Value, all.Attributes}.from(resolvedPath))
 		if err != nil {
 			continue
 		}
@@ -5785,18 +5787,36 @@ func (c *Compiler) canonicalModulePath(specifier string) string {
 	if c.moduleLoader == nil {
 		return specifier
 	}
-	fromPath := "."
-	if c.moduleBindings != nil {
-		fromPath = c.linkFromPath()
+	rec, err := c.moduleLoader.LoadModule(specifier, c.importReferrer())
+	return resolvedModulePath(specifier, rec, err)
+}
+
+// requestedModulePath is canonicalModulePath for the module an import or
+// export declaration names. The result stands for that module from then on:
+// the same specifier with other attributes can be another module.
+func (c *Compiler) requestedModulePath(source *parser.StringLiteral, attributes map[string]string) string {
+	if c.moduleLoader == nil {
+		return source.Value
 	}
-	rec, err := c.moduleLoader.LoadModule(specifier, fromPath)
-	if err != nil || rec == nil {
+	rec, err := c.moduleLoader.LoadImport(moduleRef{source.Value, attributes}.from(c.importReferrer()))
+	return resolvedModulePath(source.Value, rec, err)
+}
+
+// importReferrer is the path the specifiers in this module resolve against.
+func (c *Compiler) importReferrer() string {
+	if c.moduleBindings == nil {
+		return "."
+	}
+	return c.linkFromPath()
+}
+
+// resolvedModulePath is the resolved path of the module loaded for specifier,
+// or the specifier if there is none.
+func resolvedModulePath(specifier string, rec vm.ModuleRecord, err error) string {
+	if err != nil || rec == nil || rec.GetResolvedPath() == "" {
 		return specifier
 	}
-	if resolved := rec.GetResolvedPath(); resolved != "" {
-		return resolved
-	}
-	return specifier
+	return rec.GetResolvedPath()
 }
 
 // requestModule records that the module being compiled requests path in the

@@ -66,7 +66,7 @@ func (ml *moduleLoader) EnableParseAhead() {
 func (ml *moduleLoader) ParseAhead(specifier, fromPath string) {
 	if ml.ahead != nil {
 		ml.ahead.pending.Add(1)
-		go ml.ahead.start(specifier, fromPath)
+		go ml.ahead.start(ImportRequest{Specifier: specifier, Referrer: fromPath})
 	}
 }
 
@@ -110,13 +110,13 @@ func declaresGlobal(program *parser.Program) bool {
 	return false
 }
 
-// start resolves specifier and parses the file it names, unless that file
+// start resolves req and parses the file it names, unless that file
 // is already parsed or being parsed. A module that would not load the
 // ordinary way (a native module, an unresolvable specifier) is left to the
 // loader.
-func (pa *parseAhead) start(specifier, fromPath string) {
+func (pa *parseAhead) start(req ImportRequest) {
 	defer pa.pending.Done()
-	resolved, err := pa.ml.resolveModule(specifier, fromPath)
+	resolved, err := pa.ml.resolveRequest(req)
 	if err != nil || resolved.ResolvedPath == "" || resolved.Source == nil {
 		return
 	}
@@ -153,7 +153,7 @@ func (pa *parseAhead) startImports(src *source.SourceFile, program *parser.Progr
 	if src != nil {
 		for _, ref := range TripleSlashReferences(src.Content) {
 			pa.pending.Add(1)
-			go pa.start(ref, path)
+			go pa.start(ImportRequest{Specifier: ref, Referrer: path})
 		}
 	}
 	if program == nil {
@@ -164,7 +164,7 @@ func (pa *parseAhead) startImports(src *source.SourceFile, program *parser.Progr
 			continue
 		}
 		pa.pending.Add(1)
-		go pa.start(spec.ModulePath, path)
+		go pa.start(ImportRequest{Specifier: spec.ModulePath, Referrer: path, Attributes: spec.Attributes})
 	}
 }
 
