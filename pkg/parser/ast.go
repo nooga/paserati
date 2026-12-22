@@ -337,6 +337,9 @@ type Parameter struct {
 	TypeAnnotation Expression   // Parsed type node (e.g., *Identifier)
 	ComputedType   types.Type   // Stores the resolved type from TypeAnnotation
 	Optional       bool         // Whether this parameter is optional (param?)
+	// JSDocParamTags marks the parameters of a JavaScript function whose doc
+	// comment has @param tags, typed or not.
+	JSDocParamTags bool
 	// OptionalPattern marks the parameter a destructuring parameter written
 	// optional (`({ a }?: T) {}`) was rewritten to: TS2463 in an
 	// implementation.
