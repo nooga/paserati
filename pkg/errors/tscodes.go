@@ -32,6 +32,9 @@ const (
 	TS1114  = "TS1114"  // Duplicate label 'X'
 	TS1115  = "TS1115"  // A 'continue' statement can only jump to a label of an enclosing iteration statement
 	TS1116  = "TS1116"  // A 'break' statement can only jump to a label of an enclosing statement
+	TS1118  = "TS1118"  // An object literal cannot have multiple get/set accessors with the same name
+	TS1119  = "TS1119"  // An object literal cannot have property and accessor with the same name
+	TS2466  = "TS2466"  // 'super' cannot be referenced in a computed property name
 	TS1117  = "TS1117"  // An object literal cannot have multiple properties with the same name
 	TS1127  = "TS1127"  // Invalid character
 	TS1184  = "TS1184"  // Modifiers cannot appear here
