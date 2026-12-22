@@ -3,6 +3,7 @@ package types
 import (
 	"github.com/nooga/paserati/pkg/vm"
 	"strconv"
+	"strings"
 )
 
 // --- Type Assignability ---
@@ -1441,6 +1442,9 @@ func (r *Relation) objectAssignable(sourceObj, targetObj *ObjectType, checkWeak 
 	for _, propName := range orderedPropertyNames(targetObj, targetProps) {
 		targetPropType := targetProps[propName]
 		targetOptional := targetObj.IsPropertyOptional(propName)
+		if isStaticPrivateName(targetObj, propName) {
+			continue
+		}
 		// Private and protected members are nominal: the source must derive
 		// from the class that declares them.
 		if !nonPublicMembersRelated(sourceObj, targetObj, propName) {
@@ -1840,6 +1844,13 @@ func nonPublicMembersRelated(source, target *ObjectType, name string) bool {
 	default:
 		return false // protected in source, public in target
 	}
+}
+
+// isStaticPrivateName reports whether name is a static `#x` of the class obj
+// constructs. Relations ignore those (tsc's isStaticPrivateIdentifierProperty):
+// nothing outside the class can read them through its type.
+func isStaticPrivateName(obj *ObjectType, name string) bool {
+	return strings.HasPrefix(name, "#") && obj.IsClassConstructor()
 }
 
 // classDerivesFrom reports whether obj is an instance of the named class or of

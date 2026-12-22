@@ -1871,22 +1871,26 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 		}
 	}
 
+	if strings.HasPrefix(propertyName, "#") {
+		c.checkPrivateMethodWrite(node)
+		target := widenedObjectType
+		if generic, ok := target.(*types.GenericType); ok {
+			target = generic.Body // a generic class's constructor
+		}
+		if obj, ok := target.(*types.ObjectType); ok {
+			if t, handled := c.checkPrivateNameAccess(node, obj); handled {
+				node.SetComputedType(t)
+				return
+			}
+		}
+	}
+
 	var resultType types.Type = types.Never // Default to Never if property not found/invalid access
 
 	// 4. Handle different base types
 	if widenedObjectType == types.Any {
 		resultType = types.Any // Property access on 'any' results in 'any'
-		if prop, ok := node.Property.(*parser.Identifier); ok && prop.Token != nil && c.program != nil {
-			// A private name no enclosing class declares: outside any class
-			// body tsc refuses it outright, inside one it is missing from any.
-			if inClass, unresolved := c.program.UnresolvedPrivateNames[prop.Token]; unresolved {
-				if inClass {
-					c.addErrorWithCode(prop, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type 'any'.", propertyName))
-				} else {
-					c.addErrorWithCode(prop, errors.TS18016, "Private identifiers are not allowed outside class bodies.")
-				}
-			}
-		}
+		c.checkPrivateNameOnAny(node)
 	} else if widenedObjectType == types.String {
 		if propertyName == "length" {
 			resultType = types.Number // string.length is number
@@ -2475,6 +2479,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 				resultType = types.Any
 			} else if widenedObjectType == types.Unknown {
 				c.reportUnknownObject(node.Object)
+				c.checkPrivateNameOnAny(node)
 				resultType = types.Any
 			} else {
 				resultType = c.primitivePropertyType(widenedObjectType, propertyName, node)

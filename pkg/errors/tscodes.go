@@ -70,6 +70,8 @@ const (
 	TS2313  = "TS2313"  // Type parameter 'T' has a circular constraint
 	TS2323  = "TS2323"  // Cannot redeclare exported variable 'x'
 	TS2467  = "TS2467"  // A computed property name cannot reference a type parameter from its containing type
+	TS2803  = "TS2803"  // Cannot assign to private method '#x'. Private methods are not writable.
+	TS2806  = "TS2806"  // Private accessor was defined without a getter.
 	TS2855  = "TS2855"  // Class field 'x' defined by the parent class is not accessible in the child class via super
 	TS2495  = "TS2495"  // Type 'X' is not an array type or a string type
 	TS2684  = "TS2684"  // The 'this' context of type 'X' is not assignable to method's 'this' of type 'Y'

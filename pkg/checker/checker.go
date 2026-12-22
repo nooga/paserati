@@ -401,6 +401,10 @@ type Checker struct {
 	// Current class context for access modifier validation
 	currentClassContext *types.AccessContext
 
+	// privateWriteTargets caches privateWrites for privateWriteProgram.
+	privateWriteTargets map[*parser.MemberExpression]bool
+	privateWriteProgram *parser.Program
+
 	// --- NEW: Current class instance type being built ---
 	// Used to set proper 'this' context in class methods
 	currentClassInstanceType *types.ObjectType
@@ -1359,13 +1363,14 @@ func (c *Checker) checkInheritanceChain(classType *types.ObjectType, targetClass
 
 // validateMemberAccess checks if a member access is allowed given the current context
 func (c *Checker) validateMemberAccess(objectType types.Type, memberName string, accessLocation parser.Node) {
+	if strings.HasPrefix(memberName, "#") {
+		return // checkPrivateNameAccess judges private names
+	}
 	// Only check access for class instance types
 	if objType, ok := objectType.(*types.ObjectType); ok && (objType.IsClassInstance() || objType.IsClassConstructor()) {
 		// Check if member is accessible from current context
 		if !objType.IsAccessibleFrom(memberName, c.currentClassContext) {
 			c.createAccessError(objType, memberName, accessLocation)
-		} else if strings.HasPrefix(memberName, "#") {
-			c.checkPrivateNameShadowed(objType, memberName, accessLocation)
 		}
 	}
 }
@@ -1388,27 +1393,6 @@ func (c *Checker) validateMemberWrite(objectType types.Type, memberName string, 
 		return
 	}
 	c.addErrorWithCode(node, errors.TS2341, fmt.Sprintf("Property '%s' is private and only accessible within class '%s'.", memberName, className))
-}
-
-// checkPrivateNameShadowed reports TS18014 when a #name of an outer class is
-// read inside a nested class that declares the same #name: the name then
-// means the inner class's member, which the outer type does not have.
-func (c *Checker) checkPrivateNameShadowed(objType *types.ObjectType, memberName string, node parser.Node) {
-	ctx := c.currentClassContext
-	target := declaringClassName(objType, memberName)
-	if ctx == nil || target == "" || ctx.CurrentClassName == target {
-		return
-	}
-	inner := append([]string{ctx.CurrentClassName}, reversed(ctx.OuterClassNames)...)
-	for _, name := range inner {
-		if name == target {
-			return
-		}
-		if c.classDeclaresMember(name, memberName) {
-			c.addErrorWithCode(node, errors.TS18014, fmt.Sprintf("The property '%s' cannot be accessed on type '%s' within this class because it is shadowed by another private identifier with the same spelling.", memberName, objType.String()))
-			return
-		}
-	}
 }
 
 // declaringClassName is the class in objType's hierarchy that declares
@@ -1466,25 +1450,12 @@ func (c *Checker) createAccessError(objType *types.ObjectType, memberName string
 	var errorMsg string
 	var code string
 	if memberInfo != nil {
-		if strings.HasPrefix(memberName, "#") {
-			// TS18013: access to a JS private-identifier (#field) member from
-			// outside the declaring class. Distinct from the `private`/
-			// `protected` keyword modifiers (TS2341/TS2445), which keep their
-			// existing generic wording below.
-			code = errors.TS18013
-			// tsc names the class symbol here, not its declared type.
-			if decl := memberDeclaringClass(objType, memberName, 0); decl != nil && decl.ClassMeta != nil {
-				className = decl.ClassMeta.ClassName
-			}
-			errorMsg = fmt.Sprintf("Property '%s' is not accessible outside class '%s' because it has a private identifier.", memberName, className)
+		if memberInfo.AccessLevel == types.AccessProtected {
+			code = errors.TS2445
+			errorMsg = fmt.Sprintf("Property '%s' is protected and only accessible within class '%s' and its subclasses.", memberName, className)
 		} else {
-			if memberInfo.AccessLevel == types.AccessProtected {
-				code = errors.TS2445
-				errorMsg = fmt.Sprintf("Property '%s' is protected and only accessible within class '%s' and its subclasses.", memberName, className)
-			} else {
-				code = errors.TS2341
-				errorMsg = fmt.Sprintf("Property '%s' is private and only accessible within class '%s'.", memberName, className)
-			}
+			code = errors.TS2341
+			errorMsg = fmt.Sprintf("Property '%s' is private and only accessible within class '%s'.", memberName, className)
 		}
 	} else {
 		errorMsg = fmt.Sprintf("Property '%s' does not exist on type '%s'", memberName, className)

@@ -665,10 +665,6 @@ func (c *Checker) checkClassDeclaration(node *parser.ClassDeclaration) {
 	constructorType.AsClassConstructor(node.Name.Value)
 	constructorType.ClassMeta.ConstructorAccess = c.declaredConstructorAccess(node.Body, instanceType)
 	c.recordClassDeclRange(constructorType.ClassMeta, node.Body)
-	if instanceType != nil && instanceType.ClassMeta != nil && node.Body != nil && node.Body.Token != nil {
-		instanceType.ClassMeta.DeclPosFile = c.currentFilePath()
-		instanceType.ClassMeta.DeclPos = node.Body.Token.StartPos + 1
-	}
 
 	// 6. Add static members to the constructor type (can now resolve class name in type annotations)
 	constructorType = c.addStaticMembers(node.Body, constructorType, instanceType)
@@ -927,10 +923,6 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 	constructorType.AsClassConstructor(node.Name.Value)
 	constructorType.ClassMeta.ConstructorAccess = c.declaredConstructorAccess(node.Body, instanceType)
 	c.recordClassDeclRange(constructorType.ClassMeta, node.Body)
-	if instanceType != nil && instanceType.ClassMeta != nil && node.Body != nil && node.Body.Token != nil {
-		instanceType.ClassMeta.DeclPosFile = c.currentFilePath()
-		instanceType.ClassMeta.DeclPos = node.Body.Token.StartPos + 1
-	}
 	constructorType = c.addStaticMembers(node.Body, constructorType, instanceType)
 	c.deferRelationCheck(func() { c.checkClassIndexConstraints(node.Body, instanceType, constructorType) })
 	c.checkClassInitializationOrder(node.Name.Value, node.Body, instanceType)
@@ -1067,6 +1059,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 	prevInstanceType := c.currentClassInstanceType
 	c.currentClassInstanceType = instanceType
 	defer func() { c.currentClassInstanceType = prevInstanceType }()
+	c.recordInstanceDeclSite(instanceType.ClassMeta, body)
 
 	// Handle inheritance relationships
 	if superClass != nil {

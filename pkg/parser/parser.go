@@ -83,6 +83,8 @@ type Parser struct {
 	// class declares (tscDiagnostics mode), mapped to whether they sit in
 	// a class body; see Program.UnresolvedPrivateNames.
 	unresolvedPrivateNames map[*lexer.Token]bool
+	// privateNameDecls: see Program.PrivateNameDecls.
+	privateNameDecls map[*lexer.Token]*ClassBody
 	// target is tsc's --target as a year (5 for ES5); 0 means current. Only
 	// consulted in tscDiagnostics mode.
 	target int
@@ -1054,6 +1056,7 @@ func (p *Parser) ParseProgram() (*Program, []errors.PaseratiError) {
 		p.prependJSDocDeclarations(program)
 	}
 	program.UnresolvedPrivateNames = p.unresolvedPrivateNames
+	program.PrivateNameDecls = p.privateNameDecls
 	program.JSDocDiagnostics = p.jsdocDiags
 	program.UsesImportMeta = p.usesImportMeta
 
