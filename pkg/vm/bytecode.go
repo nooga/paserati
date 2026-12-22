@@ -832,9 +832,8 @@ type ScopeDescriptor struct {
 	// callers' variable environments.
 	EvalEnvNames []string
 
-	// HasArgumentsBinding indicates if the caller's scope has an 'arguments' binding.
-	// This is true for functions (implicit arguments object) or when there's an 'arguments' parameter.
-	// Used for EvalDeclarationInstantiation to reject 'var arguments' that would conflict.
+	// HasArgumentsBinding indicates that the caller is in a function (or an
+	// arrow in one) and so has an implicit arguments object.
 	HasArgumentsBinding bool
 
 	// InDefaultParameterScope indicates if direct eval is called from a default parameter expression.

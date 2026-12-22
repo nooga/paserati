@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 
 	"github.com/nooga/paserati/pkg/errors"
@@ -2150,15 +2151,34 @@ func (c *Compiler) compilePrefixExpression(node *parser.PrefixExpression, hint R
 
 // mayHaveArguments reports whether `arguments` here can be a function's
 // implicit binding, rather than an ordinary (global) name: there is an
-// enclosing function that is not an arrow, or the code is a direct eval, whose
-// caller may be one, or a class field initializer, where it is an early error.
+// enclosing function that is not an arrow, or the code is a direct eval whose
+// caller has the binding, or a class field initializer, where it is an early
+// error.
 func (c *Compiler) mayHaveArguments() bool {
-	if c.isClassFieldInitializer || c.callerScopeDesc != nil {
-		return true
+	for enc := c; enc != nil; enc = enc.enclosing {
+		if enc.isClassFieldInitializer || (enc.isFunctionBody && !enc.isArrowFunction) {
+			return true
+		}
+		if d := enc.callerScopeDesc; d != nil {
+			return d.HasArgumentsBinding || d.InClassFieldInitializer
+		}
+	}
+	return false
+}
+
+// usesCallerArguments reports whether `arguments` here means the implicit
+// arguments object of the function that called direct eval: the code is in no
+// function of its own but arrows, and nothing declares the name on the way.
+func (c *Compiler) usesCallerArguments() bool {
+	if _, _, found := c.currentSymbolTable.Resolve("arguments"); found {
+		return false
 	}
 	for enc := c; enc != nil; enc = enc.enclosing {
 		if enc.isFunctionBody && !enc.isArrowFunction {
-			return true
+			return false
+		}
+		if d := enc.callerScopeDesc; d != nil {
+			return d.HasArgumentsBinding && !slices.Contains(d.LocalNames, "arguments") && !slices.Contains(d.UpvalueNames, "arguments")
 		}
 	}
 	return false

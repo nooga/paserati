@@ -719,3 +719,54 @@ func usesUnmappedArguments(fn *FunctionObject) bool {
 	}
 	return fn.Chunk.IsStrict || !fn.Chunk.HasSimpleParameterList
 }
+
+// frameArguments returns the arguments object `arguments` means in frame's
+// code, creating it on first use. An arrow function has its enclosing
+// function's, and direct eval code its caller's (Interpret puts it in the
+// frame).
+func (vm *VM) frameArguments(frame *CallFrame) Value {
+	fn := frame.closure.Fn
+	unmapped := usesUnmappedArguments(fn)
+	if frame.argumentsObject.Type() != TypeUndefined {
+		return frame.argumentsObject
+	}
+	if fn.IsArrowFunction {
+		if frame.closure.CapturedArguments.Type() != TypeUndefined {
+			return frame.closure.CapturedArguments
+		}
+		return vm.newArguments([]Value{}, Undefined, unmapped)
+	}
+
+	calleeValue := frame.calleeValue
+	if calleeValue.Type() == TypeUndefined {
+		calleeValue = Value{typ: TypeClosure, obj: unsafe.Pointer(frame.closure)}
+	}
+	argsObj := vm.newArguments(frame.args, calleeValue, unmapped)
+
+	// ECMA-262 10.4.4.7: in sloppy functions with a simple parameter list,
+	// arguments[i] and the i-th parameter are the same variable. Each goes
+	// through an upvalue on the parameter's register: live while this frame
+	// runs, closed (and still shared with any closure over the parameter)
+	// once it returns - see ArgumentsObject.mappedGet.
+	if !unmapped && fn.Chunk != nil && fn.Chunk.HasSimpleParameterList {
+		n := min(fn.Arity, frame.argCount)
+		if n > 0 && n <= len(frame.registers) {
+			obj := argsObj.AsArguments()
+			obj.mapped = make([]*Upvalue, n)
+			for i := range obj.mapped {
+				obj.mapped[i] = vm.captureUpvalue(&frame.registers[i])
+			}
+			obj.numMapped = n
+		}
+	}
+
+	// Arguments objects have Array.prototype[Symbol.iterator] as their own.
+	if vm.SymbolIterator.Type() == TypeSymbol && vm.ArrayPrototype.Type() == TypeObject {
+		if iterator, ok := vm.ArrayPrototype.AsPlainObject().GetOwnByKey(NewSymbolKey(vm.SymbolIterator)); ok {
+			argsObj.AsArguments().SetSymbolPropNonEnumerable(vm.SymbolIterator.AsSymbolObject(), iterator)
+		}
+	}
+
+	frame.argumentsObject = argsObj
+	return argsObj
+}
