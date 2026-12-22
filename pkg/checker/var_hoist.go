@@ -37,6 +37,26 @@ func (c *Checker) hoistFunctionBodyVars(body parser.Node) {
 	c.hoistVarNames(c.env.GetFunctionScope(), block.Statements)
 }
 
+// typeLoopVar gives the `var` a for-in/for-of head declares the type of what
+// the loop assigns it, replacing the any it was hoisted with. A name other
+// declarations share keeps the type it has.
+// FIXME: tsc types such a name by its first declaration.
+func (c *Checker) typeLoopVar(name string, t types.Type) {
+	scope := c.declarationEnv(true)
+	if scope.Define(name, t, false) || c.varOnlyDecls[name] == nil {
+		return
+	}
+	// The scopes the loop is checked in may shadow the hoisted binding.
+	for env := c.env; env != nil; env = env.outer {
+		if sym, ok := env.symbols[name]; ok && sym.Type == types.Any {
+			env.Update(name, t)
+		}
+		if env == scope {
+			return
+		}
+	}
+}
+
 // collectVarOnlyDecls returns, for each name a single `var` declarator
 // declares and nothing else in program does (no let, const, parameter,
 // function or class), that declarator.

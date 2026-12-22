@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/nooga/paserati/pkg/errors"
 	"github.com/nooga/paserati/pkg/parser"
@@ -29,6 +30,55 @@ func (c *Checker) reportImplicitAnyIndex(node *parser.IndexExpression, base *typ
 		return
 	}
 	c.addErrorWithCode(node, "TS7053", fmt.Sprintf("Element implicitly has an 'any' type because expression of type '%s' can't be used to index type '%s'.\n  Property '%s' does not exist on type '%s'.", indexType.String(), objectText, name, objectText))
+}
+
+// reportUnindexableKey is the same report for a key that is a string or
+// number, or a number literal naming no member: with no index signature that
+// applies, the element is implicitly any (TS7053).
+// FIXME: symbol keys are not reported; unique symbols have no type of their
+// own here, so a key that does name a member cannot be told apart.
+func (c *Checker) reportUnindexableKey(node *parser.IndexExpression, base *types.ObjectType, objectText string, indexType types.Type) {
+	if !c.noImplicitAny || base.Pending {
+		return
+	}
+	for name := range base.GetEffectiveProperties() {
+		if strings.HasPrefix(name, "__COMPUTED_PROPERTY__") {
+			// `{ [k]: v }` with k a string has a string index signature in
+			// tsc, a property with a synthetic name here.
+			return
+		}
+	}
+	if key, ok := wellKnownSymbolKey(node.Index); ok {
+		if _, exists := base.EffectiveProperty(key); exists {
+			return // a program's own `Symbol`, whose Symbol.foo is a string
+		}
+	}
+	detail := ""
+	if lit, ok := indexType.(*types.LiteralType); ok && lit.Value.IsNumber() {
+		name := jsNumberKey(vm.AsNumber(lit.Value))
+		if _, exists := c.resolveObjectMemberForDestructuring(base, name); exists {
+			return
+		}
+		detail = fmt.Sprintf("Property '%s' does not exist on type '%s'.", name, objectText)
+		if _, isLiteral := node.Left.(*parser.ObjectLiteral); isLiteral {
+			c.addErrorWithCode(node, errors.TS2339, detail)
+			return
+		}
+	} else if indexType == types.String || indexType == types.Number {
+		if _, isLiteral := node.Left.(*parser.ObjectLiteral); isLiteral {
+			return // any of the literal's own properties
+		}
+		detail = fmt.Sprintf("No index signature with a parameter of type '%s' was found on type '%s'.", indexType.String(), objectText)
+	} else {
+		return
+	}
+	for _, sig := range base.IndexSigs() {
+		if sig.KeyType == types.Number {
+			c.addErrorWithCode(node.Index, "TS7015", "Element implicitly has an 'any' type because index expression is not of type 'number'.")
+			return
+		}
+	}
+	c.addErrorWithCode(node, "TS7053", fmt.Sprintf("Element implicitly has an 'any' type because expression of type '%s' can't be used to index type '%s'.\n  %s", indexType.String(), objectText, detail))
 }
 
 // jsNumberKey is the property name a number denotes, its JavaScript ToString

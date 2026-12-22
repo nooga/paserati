@@ -1572,7 +1572,7 @@ func (c *Checker) resolveObjectTypeSignature(node *parser.ObjectTypeExpression) 
 
 	// If it's a pure callable object with no properties and exactly one signature,
 	// we can make it a pure function type for better type display
-	if len(properties) == 0 && len(callSignatures) == 1 {
+	if len(properties) == 0 && len(callSignatures) == 1 && len(constructSignatures) == 0 && len(indexSignatures) == 0 {
 		// Create a fresh object to ensure we get a "pure function"
 		// (the IsPureFunction helper method will return true)
 		return types.NewFunctionType(callSignatures[0])
