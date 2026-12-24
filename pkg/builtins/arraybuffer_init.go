@@ -169,6 +169,9 @@ func (a *ArrayBufferInitializer) InitRuntime(ctx *RuntimeContext) error {
 			if buffer.IsDetached() {
 				return vm.Undefined, vmInstance.NewTypeError("Cannot transfer a detached ArrayBuffer")
 			}
+			if buffer.IsExternal() {
+				return vm.Undefined, vmInstance.NewTypeError("Cannot transfer an ArrayBuffer whose memory belongs to the host")
+			}
 			if preserveResizability && buffer.IsResizable() && newLen > buffer.MaxByteLength() {
 				return vm.Undefined, vmInstance.NewRangeError("ArrayBuffer.prototype.transfer: new length exceeds maxByteLength")
 			}
