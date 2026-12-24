@@ -14,6 +14,7 @@ var (
 	errArrayBufferNotResizable      = errors.New("ArrayBuffer is not resizable")
 	errArrayBufferDetached          = errors.New("Cannot perform operation on a detached ArrayBuffer")
 	errArrayBufferInvalidLength     = errors.New("Invalid array buffer length")
+	errArrayBufferNotTransferable   = errors.New("Cannot transfer an ArrayBuffer whose memory belongs to the host")
 	errSharedArrayBufferNotGrowable = errors.New("SharedArrayBuffer is not growable")
 	errSharedArrayBufferShrink      = errors.New("SharedArrayBuffer.prototype.grow: new length must not be smaller than the current length")
 )
@@ -42,6 +43,7 @@ type ArrayBufferObject struct {
 	data          []byte
 	detached      bool
 	maxByteLength int          // -1 if the buffer is not resizable, else the max byteLength given at construction
+	external      bool         // data belongs to the host (NewExternalArrayBuffer); it can't be transferred
 	Properties    *PlainObject // Own properties side table, see OwnPropertiesTable (paserati#528)
 	prototype     Value        // Per-instance [[Prototype]] override for subclassing; Undefined = intrinsic
 }
@@ -63,6 +65,12 @@ func (ab *ArrayBufferObject) IsDetached() bool {
 func (ab *ArrayBufferObject) Detach() {
 	ab.detached = true
 	ab.data = nil
+}
+
+// IsExternal reports whether the buffer's bytes belong to the host
+// (NewExternalArrayBuffer), so it can be detached but not transferred.
+func (ab *ArrayBufferObject) IsExternal() bool {
+	return ab.external
 }
 
 // IsResizable reports whether this ArrayBuffer was constructed with a
@@ -114,6 +122,11 @@ func (ab *ArrayBufferObject) Resize(newLen int) error {
 func (ab *ArrayBufferObject) Transfer(newLen int, preserveResizability bool) (*ArrayBufferObject, error) {
 	if ab.detached {
 		return nil, errArrayBufferDetached
+	}
+	// Moving the host's bytes into a new buffer would let JS keep them after the
+	// host has detached this one, as a WebAssembly.Memory does on grow.
+	if ab.external {
+		return nil, errArrayBufferNotTransferable
 	}
 	if newLen < 0 {
 		newLen = len(ab.data)
@@ -710,6 +723,17 @@ func NewResizableArrayBuffer(size, maxByteLength int) Value {
 		data:          make([]byte, size, maxByteLength),
 		maxByteLength: maxByteLength,
 	}
+	return Value{typ: TypeArrayBuffer, obj: unsafe.Pointer(buffer)}
+}
+
+// NewExternalArrayBuffer returns a fixed-length ArrayBuffer whose bytes are
+// data itself rather than a copy, so writes on either side are seen by the
+// other: a host can expose memory it owns, such as a WebAssembly instance's
+// linear memory. The host keeps ownership: transfer() throws, and when data
+// stops being valid (a grow that may reallocate it) the host calls Detach,
+// after which JS sees a detached buffer.
+func NewExternalArrayBuffer(data []byte) Value {
+	buffer := &ArrayBufferObject{data: data, maxByteLength: -1, external: true}
 	return Value{typ: TypeArrayBuffer, obj: unsafe.Pointer(buffer)}
 }
 
