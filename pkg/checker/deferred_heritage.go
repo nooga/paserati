@@ -49,8 +49,8 @@ func (c *Checker) baseNotDeclaredYet(expr parser.Expression) bool {
 			// A namespace declared already may still gain the member further
 			// down (a global NodeJS namespace merged into by a later block).
 			_, isNS := rootType.(*types.NamespaceType)
-			return isNS && c.resolveQualifiedTypeQuietly(qualifiedName(expr)) == nil &&
-				c.env.ResolveMergedNamespace(root.Value) == nil
+			base := c.resolveQualifiedTypeQuietly(qualifiedName(expr))
+			return isNS && base == nil && c.env.ResolveMergedNamespace(root.Value) == nil || notReached(base)
 		}
 		_, _, found := c.env.Resolve(root.Value)
 		return !found
@@ -71,8 +71,7 @@ func (c *Checker) baseNotDeclaredYet(expr parser.Expression) bool {
 		if c.awaitsCycleImport(name, t) {
 			return true
 		}
-		obj, isObj := t.(*types.ObjectType)
-		return isObj && obj.Pending
+		return notReached(t)
 	}
 	_, _, found := c.env.Resolve(name)
 	return !found
@@ -315,24 +314,21 @@ func (c *Checker) basesAwaitCycle(expr parser.Expression) bool {
 	return ok && b.Early
 }
 
-// heritageBaseObject is the interface (or generic interface's body) the
-// unqualified base expr names, or nil.
+// heritageBaseObject is the interface (or generic interface's body) the base
+// expr names, or nil.
 func (c *Checker) heritageBaseObject(expr parser.Expression) *types.ObjectType {
-	var name string
+	var t types.Type
 	switch e := expr.(type) {
 	case *parser.Identifier:
-		name = e.Value
+		t, _ = c.env.ResolveType(e.Value)
+	case *parser.MemberExpression:
+		t = c.resolveQualifiedTypeQuietly(e)
 	case *parser.GenericTypeRef:
 		if e.Qualifier != nil {
-			return nil
+			t = c.resolveQualifiedTypeQuietly(qualifiedName(e))
+		} else {
+			t, _ = c.env.ResolveType(e.Name.Value)
 		}
-		name = e.Name.Value
-	default:
-		return nil
-	}
-	t, found := c.env.ResolveType(name)
-	if !found {
-		return nil
 	}
 	switch tt := t.(type) {
 	case *types.GenericType:

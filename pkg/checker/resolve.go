@@ -5410,6 +5410,10 @@ func (c *Checker) resolveEnumMemberTypeExpression(node *parser.MemberExpression)
 			}
 		}
 	case *parser.MemberExpression:
+		if ns := c.nestedNamespace(obj); ns != nil {
+			containerType = ns
+			break
+		}
 		containerType = c.resolveEnumMemberTypeExpression(obj)
 		if containerType == nil {
 			return nil
@@ -5427,14 +5431,14 @@ func (c *Checker) resolveEnumMemberTypeExpression(node *parser.MemberExpression)
 
 	switch ct := containerType.(type) {
 	case *types.NamespaceType:
-		if member := ct.LookupTypeMember(memberName); member != nil {
+		if member := c.namespaceMember(ct, memberName); member != nil {
 			return member
 		}
 		if obj, ok := node.Object.(*parser.Identifier); ok && c.isLibGlobalValue(obj.Value) {
 			// A lib namespace (Intl, ...) whose member Paserati does not model.
 			return types.Any
 		}
-		c.addErrorWithCode(node.Property, errors.TS2694, fmt.Sprintf("Namespace '%s' has no exported member '%s'.", node.Object.String(), memberName))
+		c.addErrorWithCode(node.Property, errors.TS2694, fmt.Sprintf("Namespace '%s' has no exported member '%s'.", strings.NewReplacer("(", "", ")", "").Replace(node.Object.String()), memberName))
 		return nil
 	case *types.EnumType:
 		memberType, exists := ct.Members[memberName]
@@ -5511,7 +5515,7 @@ func (c *Checker) walkTypeofPath(node parser.Node, path []string, varType types.
 		case *types.NamespaceType:
 			if prop, ok := t.ValueShape.Props()[seg]; ok {
 				varType = prop
-			} else if member := t.LookupTypeMember(seg); member != nil {
+			} else if member := c.namespaceMember(t, seg); member != nil {
 				varType = member
 			} else {
 				c.addErrorWithCode(node, errors.TS2694, fmt.Sprintf("Namespace '%s' has no exported member '%s'.", path[i-1], seg))

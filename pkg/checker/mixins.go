@@ -96,6 +96,28 @@ func (c *Checker) intersectionConstructor(it *types.IntersectionType) *types.Obj
 	return result
 }
 
+// wireBasesInProgress gives the classes whose base was itself being checked
+// (it was what asked for them: `namespace P { class Base { q(): Q.Sub } }`,
+// `namespace Q { class Sub extends P.Base {} }`) that base. A generic one's
+// instantiations made meanwhile are given its members again.
+func (c *Checker) wireBasesInProgress() {
+	saved := c.env
+	checks := c.basesInProgress
+	c.basesInProgress = nil
+	for _, check := range checks {
+		c.env = check.env
+		c.handleClassInheritance(check.instance, check.base)
+		for g := range c.instCache.complete {
+			if g.Body == types.Type(check.instance) {
+				c.refillInstances(g)
+			}
+		}
+	}
+	c.env = saved
+	// What is still in progress never ends: a class extending itself.
+	c.basesInProgress = nil
+}
+
 // wireDeferredClassBases gives a class whose base names a top-level binding
 // declared after it (`const Mixed = Tagged(Base); class C extends Mixed`) its
 // base, once Pass 2 has declared the binding: its initializer is inferred on

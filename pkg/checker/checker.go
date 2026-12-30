@@ -471,6 +471,9 @@ type Checker struct {
 	// and those an earlier qualified type name already checked on demand.
 	pendingNamespaces map[string][]pendingNamespace
 	earlyNamespaces   map[*parser.NamespaceDeclaration]bool
+	namespaceBodies   map[*types.NamespaceType][]*Environment // the scopes of each namespace's bodies checked here
+	speculating       int                                     // how many speculate calls are running
+	settledErrors     []errors.PaseratiError                  // errors of declarations checked on demand inside them
 
 	reportedErrors map[string]bool // dedupe of identical coded diagnostics
 
@@ -812,6 +815,12 @@ type Checker struct {
 	// This ensures type predicate functions and other hoisted functions are available
 	deferMethodBodies    bool
 	deferredMethodBodies []deferredMethodBodyCheck
+	// lateAliases binds the import aliases (`import x = N.y`) of variables
+	// whose types the bodies checked in Pass 2.5 give.
+	lateAliases []func()
+	// basesInProgress are the classes to give their base once Pass 1 is done
+	// (wireBasesInProgress).
+	basesInProgress []deferredHeritageCheck
 	// awaitingBase marks classes whose base names a let/const that only a
 	// later pass gives a type; postponedMethodBodies holds their bodies.
 	awaitingBase          map[*types.ObjectType]bool
@@ -1042,7 +1051,7 @@ func (c *Checker) Relation() *types.Relation {
 // declared in globalEnv, under the checker's default options.
 func newRelation(globalEnv *Environment) *types.Relation {
 	return &types.Relation{
-		StrictNullChecks: true, // matches the checker's strictNullChecks default
+		StrictNullChecks:          true, // matches the checker's strictNullChecks default
 		PrimitivePrototypeMembers: globalEnv.prototypeMembers,
 		PrototypeMethods:          globalEnv.GetPrimitivePrototypeMethodType,
 	}
@@ -1909,7 +1918,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				c.markClassPlaceholder(placeholderType)
 			}
 		} else if classStmt, ok := stmt.(*parser.ClassDeclaration); ok {
-			if info :=c.declareBlockScoped(c.env, classStmt.Name.Value, classStmt.Name.Token, bsClass); info != nil && classStmt.Declare {
+			if info := c.declareBlockScoped(c.env, classStmt.Name.Value, classStmt.Name.Token, bsClass); info != nil && classStmt.Declare {
 				info.ambient = true
 			}
 			// Pre-register class names so they can be used as types before
@@ -2125,6 +2134,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		c.bindSelfImport(imp)
 	}
 	c.pendingSelfImports = nil
+	c.wireBasesInProgress()
 	c.resolveDeferredHeritages()
 	debugPrintf("// --- Checker - Pass 1: Complete ---\n")
 
@@ -2317,6 +2327,10 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		c.deferredMethodBodies = nil
 		debugPrintf("// --- Checker - Pass 2.5: Complete ---\n")
 	}
+	for _, bind := range c.lateAliases {
+		bind()
+	}
+	c.lateAliases = nil
 
 	// --- Pass 3: Function Body Analysis & Type Refinement ---
 	debugPrintf("\n// --- Checker - Pass 3: Function Body Analysis ---\n")

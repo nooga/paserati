@@ -48,16 +48,12 @@ func (c *Checker) checkPendingNamespace(node *parser.NamespaceDeclaration, expor
 // that Pass 1 has not reached yet, so a qualified type name in an earlier
 // declaration (`interface S { p: S.P }` before `namespace S`) sees its members.
 func (c *Checker) resolvePendingNamespace(name string) {
-	decls := c.pendingNamespaces[name]
-	if len(decls) == 0 {
-		return
-	}
-	delete(c.pendingNamespaces, name)
-	outerEnv := c.env
-	c.env = c.pendingAliasEnv
-	defer func() { c.env = outerEnv }()
-	for _, p := range decls {
-		c.checkPendingNamespace(p.decl, p.exported)
+	// One declaration at a time: a name met while checking it may be in one
+	// of the others.
+	for len(c.pendingNamespaces[name]) > 0 {
+		next := c.pendingNamespaces[name][0]
+		c.pendingNamespaces[name] = c.pendingNamespaces[name][1:]
+		c.inScope(c.pendingAliasEnv, func() { c.checkPendingNamespace(next.decl, next.exported) })
 	}
 }
 
@@ -107,11 +103,23 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 			nsType = ns
 		}
 	}
+	if nsType == nil && !node.AmbientModule {
+		nsType = c.env.mergedNamespaces[name]
+	}
+	if nsType == nil && exportedDecl && c.env.namespace != nil {
+		// Declared by another body of the parent since this one began.
+		if ns, ok := c.env.namespace.TypeMembers[name].(*types.NamespaceType); ok {
+			nsType = ns
+			c.env.DefineTypeAlias(name, ns)
+			c.env.Define(name, ns.ValueShape, false)
+			c.env.MarkBindingKind(name, BindingNamespace)
+		}
+	}
 	if nsType == nil {
 		nsType = types.NewNamespaceType(name)
 		nsType.Declare = node.Declare
 		// Bind in type env (for namespace-qualified type names like N.X).
-		if !c.env.DefineTypeAlias(name, nsType) {
+		if notReached(c.env.typeAliases[name]) || !c.env.DefineTypeAlias(name, nsType) {
 			// A class (or other type) of the name has the type: the
 			// namespace merged with it is found through mergedNamespaces.
 			c.env.recordMergedNamespace(name, nsType)
@@ -135,6 +143,15 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 		// ordinary ObjectType property lookup.
 		c.env.Define(name, nsType.ValueShape, false)
 		c.env.MarkBindingKind(name, BindingNamespace)
+	}
+
+	// The parent has the namespace from here on, not once its body is
+	// checked: the body, and the parent's other bodies, may name its members.
+	if parent := c.env.namespace; parent != nil && exportedDecl && !node.AmbientModule {
+		if _, taken := parent.TypeMembers[name]; !taken && c.env.typeAliases[name] == types.Type(nsType) {
+			parent.TypeMembers[name] = nsType
+		}
+		parent.ValueShape.SetProperty(name, nsType.ValueShape)
 	}
 
 	if parser.IsInstantiatedNamespace(node.Body) {
@@ -164,6 +181,10 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 		bodyEnv = newGlobalAugmentationEnvironment(c.globalScope, outerEnv)
 	} else if !node.AmbientModule {
 		bodyEnv.namespace = nsType
+		if c.namespaceBodies == nil {
+			c.namespaceBodies = map[*types.NamespaceType][]*Environment{}
+		}
+		c.namespaceBodies[nsType] = append(c.namespaceBodies[nsType], bodyEnv)
 	}
 	c.env = bodyEnv
 
@@ -401,7 +422,7 @@ func (c *Checker) preprocessNamespaceTypes(body *parser.BlockStatement, nsType *
 			c.nsDeclExported = exported
 			c.checkNamespaceDeclaration(n)
 			if (exported || n.IsExported) && n.Name != nil {
-				if childType, found := c.env.ResolveType(n.Name.Value); found {
+				if childType, found := c.env.ResolveTypeLocal(n.Name.Value); found {
 					nsType.TypeMembers[n.Name.Value] = childType
 					if childNs, ok := childType.(*types.NamespaceType); ok {
 						nsType.ValueShape.SetProperty(n.Name.Value, childNs.ValueShape)
@@ -442,10 +463,31 @@ func (c *Checker) preprocessNamespaceTypes(body *parser.BlockStatement, nsType *
 		case *parser.ClassDeclaration:
 			if s.Name != nil {
 				run = c.declareClassOnDemand(s.Name.Value, run)
+				if s.Name.Token != nil && !c.inAmbientNamespace && !s.Declare {
+					if c.env.classPositions == nil {
+						c.env.classPositions = map[string]int{}
+					}
+					c.env.classPositions[s.Name.Value] = s.Name.Token.StartPos
+				}
 			}
-		case *parser.InterfaceDeclaration, *parser.TypeAliasStatement, *parser.NamespaceDeclaration:
+		case *parser.InterfaceDeclaration:
+			if s.Name != nil {
+				run = c.declareInterfaceLater(s, exported, run)
+			}
+		case *parser.TypeAliasStatement:
+			if s.Name != nil {
+				run = c.declareOnDemand(s.Name.Value, run)
+			}
+		case *parser.NamespaceDeclaration:
+			exported = exported || s.IsExported
+			if s.Name != nil {
+				run = c.declareNamespaceOnDemand(s.Name.Value, run)
+			}
 		default:
 			continue
+		}
+		if name := declaredTypeName(inner); exported && name != "" {
+			c.env.noteExport(name)
 		}
 		steps = append(steps, run)
 	}

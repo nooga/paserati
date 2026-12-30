@@ -49,11 +49,28 @@ type Environment struct {
 
 	// pending and pendingClasses hold the declarations of this scope that are
 	// not checked yet (see declareOnDemand).
-	pending        map[string][]func()
-	pendingClasses map[string]func()
+	pending map[string][]func()
+	// pendingChildren are the namespaces among them (see
+	// declareNamespaceOnDemand).
+	pendingChildren map[string][]func()
+	pendingClasses  map[string]func()
 	// laterValues names the functions and variables of a namespace body (see
 	// declareLater).
 	laterValues map[string]bool
+	// laterExports are the names the export lists of a namespace body
+	// (`export { a as b }`) give what it declares.
+	laterExports map[string]bool
+	// exportedNames are the types, classes and namespaces the namespace body
+	// exports (see namespaceMember).
+	exportedNames map[string]bool
+	// laterInterfaces are the generic interfaces of a namespace body the
+	// checker has not reached yet. A name of one is a reference to it, resolved
+	// once it is declared, like that of a generic declared later at the top
+	// level.
+	laterInterfaces map[string]bool
+	// classPositions is where the namespace body declares its classes, but for
+	// ambient ones, which may be used anywhere.
+	classPositions map[string]int
 
 	// inferPending, set on a module's top-level scope while the module is
 	// paused for an import cycle (see Check's declaredHook), infers a
@@ -530,6 +547,9 @@ func (e *Environment) ResolveType(name string) (types.Type, bool) {
 		return typ, true
 	}
 
+	if e.laterInterfaces[name] {
+		return e.referenceTo(name), true
+	}
 	if e.settlePending(name) {
 		return e.ResolveType(name)
 	}
@@ -865,6 +885,7 @@ func (e *Environment) recordMergedNamespace(name string, ns *types.NamespaceType
 // name resolves to, or nil: the nearest scope declaring name decides.
 func (e *Environment) ResolveMergedNamespace(name string) *types.NamespaceType {
 	for env := e; env != nil; env = env.outer {
+		env.settlePendingChildren(name)
 		if ns := env.mergedNamespaces[name]; ns != nil {
 			return ns
 		}

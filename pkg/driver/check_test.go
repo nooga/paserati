@@ -348,7 +348,7 @@ func TestCheckFilesJSX(t *testing.T) {
 		"node_modules/react/package.json": `{"types":"index.d.ts"}`,
 		"node_modules/react/index.d.ts": "export = React;\n" +
 			"declare namespace React {\n" +
-			"  type ReactNode = string | number | boolean | null | undefined | JSX.Element;\n" +
+			"  type ReactNode = string | number | boolean | null | undefined | JSX.Element | ReactNode[];\n" +
 			"  interface Attributes { key?: string | number }\n" +
 			"  interface Component<P = {}, S = {}, SS = any> {}\n" +
 			"  class Component<P, S> { constructor(props: P); readonly props: Readonly<P>; render(): ReactNode; }\n" +
