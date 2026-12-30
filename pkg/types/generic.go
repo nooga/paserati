@@ -308,7 +308,11 @@ func substituteTypeMemo(t Type, substitutions map[*TypeParameter]Type, memo map[
 		for i, e := range t.ElementTypes {
 			elems[i] = substituteTypeMemo(e, substitutions, memo)
 		}
-		return &TupleType{ElementTypes: elems, OptionalElements: t.OptionalElements, RestElementType: substituteTypeMemo(t.RestElementType, substitutions, memo)}
+		return &TupleType{
+			ElementTypes: elems, OptionalElements: t.OptionalElements,
+			RestElementType: substituteTypeMemo(t.RestElementType, substitutions, memo),
+			Trailing:        MapTypes(t.Trailing, func(e Type) Type { return substituteTypeMemo(e, substitutions, memo) }),
+		}
 	case *MappedType:
 		cp := *t
 		cp.ConstraintType = substituteTypeMemo(t.ConstraintType, substitutions, memo)
@@ -773,6 +777,11 @@ func (w *mentionWalker) mentions(t Type) bool {
 		return w.objectMembers(tt)
 	case *TupleType:
 		for _, e := range tt.ElementTypes {
+			if w.mentions(e) {
+				return true
+			}
+		}
+		for _, e := range tt.Trailing {
 			if w.mentions(e) {
 				return true
 			}

@@ -1868,6 +1868,13 @@ type TupleTypeExpression struct {
 	OptionalFlags  []bool       // Which elements are optional (same length as ElementTypes)
 	RestElement    Expression   // Optional rest element type (...T[])
 	RestToken      *lexer.Token // The '...' of the rest element
+	Trailing       []Expression // Elements after the rest: [...A, B, C]
+	// Unmodelled marks a variadic tuple the tuple type cannot express: a
+	// second spread or an optional element after the rest.
+	Unmodelled bool
+	// InPattern marks a tuple in the extends clause of a conditional type;
+	// the checker sets it.
+	InPattern bool
 }
 
 func (tte *TupleTypeExpression) expressionNode()      {}
@@ -1900,6 +1907,10 @@ func (tte *TupleTypeExpression) String() string {
 		}
 		out.WriteString("...")
 		out.WriteString(tte.RestElement.String())
+	}
+	for _, t := range tte.Trailing {
+		out.WriteString(", ")
+		out.WriteString(t.String())
 	}
 
 	out.WriteString("]")

@@ -60,6 +60,10 @@ type TupleType struct {
 	ElementTypes     []Type // Types of each tuple element (like ParameterTypes in FunctionType)
 	OptionalElements []bool // Which elements are optional [string, number?] (like OptionalParams in FunctionType)
 	RestElementType  Type   // Type for rest elements [string, ...number[]] (like RestParameterType in FunctionType)
+	// Trailing are required elements after the rest: [...any[], infer L].
+	// Only the pattern of a conditional type has them; elsewhere such a
+	// tuple is still approximated by any[].
+	Trailing []Type
 }
 
 func (tt *TupleType) String() string {
@@ -91,6 +95,10 @@ func (tt *TupleType) String() string {
 		}
 		elements.WriteString("...")
 		elements.WriteString(tt.RestElementType.String())
+	}
+	for _, t := range tt.Trailing {
+		elements.WriteString(", ")
+		elements.WriteString(t.String())
 	}
 
 	elements.WriteString("]")
@@ -144,6 +152,14 @@ func (tt *TupleType) equalsIn(other Type, s *equalsState) bool {
 	}
 	if tt.RestElementType != nil && !equalsIn(tt.RestElementType, otherTt.RestElementType, s) {
 		return false // Rest element types differ
+	}
+	if len(tt.Trailing) != len(otherTt.Trailing) {
+		return false
+	}
+	for i, t := range tt.Trailing {
+		if !equalsIn(t, otherTt.Trailing[i], s) {
+			return false
+		}
 	}
 
 	return true // All checks passed

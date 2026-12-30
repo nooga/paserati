@@ -560,6 +560,18 @@ func (l *Lexer) SplitRightShiftToken(rsToken Token) Token {
 	return firstGT
 }
 
+// SplitLeftShiftToken converts a << token into < and pushes the second < back.
+// This is used where the second < opens the type parameters of a type
+// argument: ReturnType<<T>(x: T) => T>
+func (l *Lexer) SplitLeftShiftToken(ls Token) Token {
+	first, second := ls, ls
+	first.Type, first.Literal, first.EndPos = LT, "<", ls.StartPos+1
+	second.Type, second.Literal = LT, "<"
+	second.Column, second.StartPos = ls.Column+1, ls.StartPos+1
+	l.pushedToken = &second
+	return first
+}
+
 // SplitUnsignedRightShiftToken converts a >>> token into > and pushes >> back
 func (l *Lexer) SplitUnsignedRightShiftToken(ursToken Token) Token {
 	// Create the first > token

@@ -137,7 +137,7 @@ func typeQueriesName(e parser.Expression, names []string) bool {
 	case *parser.ArrayTypeExpression:
 		return anyOf(n.ElementType)
 	case *parser.TupleTypeExpression:
-		return anyOf(n.RestElement) || anyOf(n.ElementTypes...)
+		return anyOf(n.RestElement) || anyOf(n.ElementTypes...) || anyOf(n.Trailing...)
 	case *parser.ReadonlyTypeExpression:
 		return anyOf(n.Type)
 	case *parser.KeyofTypeExpression:

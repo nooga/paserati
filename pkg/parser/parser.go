@@ -2235,8 +2235,12 @@ func (p *Parser) parseFunctionTypeExpression() Expression {
 	}
 	params, restParam := sig.params, sig.rest
 
-	// Check if this is a function type (followed by '=>') or a parenthesized type
-	if p.peekTokenIs(lexer.ARROW) {
+	// Check if this is a function type (followed by '=>') or a parenthesized
+	// type. `(() => T)` holds no parameter, so an '=>' after it belongs to
+	// what the type annotates: `(): (() => T) => body`.
+	parenthesized := len(params) == 1 && restParam == nil && sig.this == nil && sig.bareName == nil &&
+		sig.paramNames[0] == "" && !sig.optional[0]
+	if p.peekTokenIs(lexer.ARROW) && !parenthesized {
 		// This is a function type: (params) => returnType
 		funcType := &FunctionTypeExpression{Token: startToken}
 		funcType.Parameters = params
@@ -2304,9 +2308,6 @@ func (p *Parser) parseRestParameterType() Expression {
 		p.nextToken()
 	} else if p.isTypeParamNameToken(p.curToken) && p.peekTokenIs(lexer.COLON) {
 		// Skip the parameter name - we don't need it in type expressions
-		p.nextToken()
-	} else if p.curTokenIs(lexer.IDENT) && (p.peekTokenIs(lexer.RPAREN) || p.peekTokenIs(lexer.COMMA)) {
-		// `...args` without annotation
 		p.nextToken()
 	}
 
@@ -2509,7 +2510,12 @@ func (p *Parser) parseTupleTypeExpression() Expression {
 				p.addError(p.curToken, "expected type after '...' in tuple rest element")
 				return nil
 			}
-			tupleTypeExp.RestElement = restType
+			if variadic {
+				tupleTypeExp.Trailing = append(tupleTypeExp.Trailing, restType)
+				tupleTypeExp.Unmodelled = true
+			} else {
+				tupleTypeExp.RestElement = restType
+			}
 			if debugParser {
 				debugPrint("parseTupleTypeExpression: Parsed rest element: %s", restType.String())
 			}
@@ -2519,8 +2525,9 @@ func (p *Parser) parseTupleTypeExpression() Expression {
 			if p.peekTokenIs(lexer.COMMA) {
 				p.nextToken() // Consume ','
 				if !p.peekTokenIs(lexer.RBRACKET) {
-					// Variadic tuples are not modelled by the tuple type; they
-					// are approximated by any[] below.
+					// The tuple type models such a tuple only as the pattern
+					// of a conditional type; the checker approximates it by
+					// any[] elsewhere.
 					variadic = true
 					p.nextToken() // Move to the next element
 					continue
@@ -2555,15 +2562,19 @@ func (p *Parser) parseTupleTypeExpression() Expression {
 			return nil
 		}
 
-		tupleTypeExp.ElementTypes = append(tupleTypeExp.ElementTypes, elemType)
-
 		// Check for optional marker '?'
 		isOptional := labelIsOptional
 		if p.peekTokenIs(lexer.QUESTION) {
 			isOptional = true
 			p.nextToken() // Consume '?'
 		}
-		tupleTypeExp.OptionalFlags = append(tupleTypeExp.OptionalFlags, isOptional)
+		if variadic {
+			tupleTypeExp.Trailing = append(tupleTypeExp.Trailing, elemType)
+			tupleTypeExp.Unmodelled = tupleTypeExp.Unmodelled || isOptional
+		} else {
+			tupleTypeExp.ElementTypes = append(tupleTypeExp.ElementTypes, elemType)
+			tupleTypeExp.OptionalFlags = append(tupleTypeExp.OptionalFlags, isOptional)
+		}
 
 		if debugParser {
 			debugPrint("parseTupleTypeExpression: Parsed element %d: %s (optional: %v)",
@@ -2592,16 +2603,6 @@ func (p *Parser) parseTupleTypeExpression() Expression {
 	if debugParser {
 		debugPrint("parseTupleTypeExpression: Completed, elements: %d, rest: %v",
 			len(tupleTypeExp.ElementTypes), tupleTypeExp.RestElement != nil)
-	}
-
-	if variadic {
-		return &ArrayTypeExpression{
-			Token: tupleTypeExp.Token,
-			ElementType: &Identifier{
-				Token: &lexer.Token{Type: lexer.IDENT, Literal: "any"},
-				Value: "any",
-			},
-		}
 	}
 
 	return tupleTypeExp
@@ -5689,6 +5690,10 @@ func (p *Parser) peekPrecedence() int {
 	if p.peekToken.Type == lexer.LT && p.typeArgumentsCallFollows() {
 		return CALL
 	}
+	if p.peekIsTypeArgumentShift() && p.typeArgumentsCallFollows() {
+		p.splitPeekLess()
+		return CALL
+	}
 	if p, ok := precedences[p.peekToken.Type]; ok {
 		return p
 	}
@@ -5718,6 +5723,7 @@ func (p *Parser) typeArgumentsCallFollows() bool {
 	savedCur, savedPeek := p.curToken, p.peekToken
 	savedErrorCount := len(p.errors)
 	lexerState := p.l.SaveState()
+	p.splitPeekLess()
 	p.nextToken() // '<'
 	var typeArgs []Expression
 	var err error
@@ -8954,6 +8960,7 @@ func (p *Parser) parseTypeIdentifier() Expression {
 	// Check if this could be a generic type reference.
 	// Per TypeScript ASI: '<' must be on the same line as the identifier.
 	// 'B\n<T>' is two separate items; 'B<T>' is a generic type.
+	p.splitPeekLess()
 	if p.peekTokenIs(lexer.LT) && p.peekToken.Line == p.curToken.Line {
 		return p.tryParseGenericTypeRef(ident)
 	}
@@ -8965,6 +8972,7 @@ func (p *Parser) parseTypeIdentifier() Expression {
 // name in a type, as parseTypeIdentifier does an identifier.
 func (p *Parser) parseKeywordTypeIdentifier() Expression {
 	ident := &Identifier{Token: p.curToken, Value: p.curToken.Literal}
+	p.splitPeekLess()
 	if p.peekTokenIs(lexer.LT) && p.peekToken.Line == p.curToken.Line {
 		return p.tryParseGenericTypeRef(ident)
 	}
@@ -13224,6 +13232,7 @@ func (p *Parser) parseTypeofTypeExpression() Expression {
 
 	// Type arguments (an instantiation expression in a type query): `typeof f<T>`.
 	// They are erased.
+	p.splitPeekLess()
 	if p.peekTokenIs(lexer.LT) && p.peekToken.Line == p.curToken.Line {
 		p.tryParseTypeArguments()
 	}
@@ -14712,6 +14721,7 @@ func (p *Parser) parseEnumMemberTypeExpression(left Expression) Expression {
 		debugPrint("parseEnumMemberTypeExpression: created %s.%s", left.String(), memberName.Value)
 	}
 	// Qualified generic reference: N.C<T>
+	p.splitPeekLess()
 	if p.peekTokenIs(lexer.LT) && p.peekToken.Line == p.curToken.Line {
 		if g, ok := p.tryParseGenericTypeRef(memberName).(*GenericTypeRef); ok {
 			g.Qualifier = left

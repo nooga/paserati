@@ -812,6 +812,19 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		return true
 	}
 
+	if sourceIsTuple && targetIsTuple && len(targetTuple.Trailing) > 0 {
+		src, rest, pairs, ok := targetTuple.WithoutTrailing(sourceTuple)
+		if !ok {
+			return false
+		}
+		for _, p := range pairs {
+			if !r.isAssignable(p[0], p[1]) {
+				return false
+			}
+		}
+		return r.isAssignable(src, rest)
+	}
+
 	if sourceIsTuple && targetIsTuple {
 		sourceLen := len(sourceTuple.ElementTypes)
 		targetLen := len(targetTuple.ElementTypes)

@@ -131,9 +131,6 @@ func (p *Parser) parseTypeSignatureParams() (res typeSigParams, ok bool) {
 				res.rest = rest
 				res.paramNames = append(res.paramNames[:len(res.params):len(res.params)], restName)
 			}
-			if p.curTokenIs(lexer.RPAREN) {
-				return res, true
-			}
 			if p.peekTokenIs(lexer.COMMA) && p.tscDiagnostics {
 				// tsc parses on; its checker reports the misplaced rest.
 				if p.canRecover() {
@@ -323,4 +320,30 @@ func (p *Parser) bindingPatternText() string {
 		p.nextToken()
 	}
 	return b.String()
+}
+
+// splitPeekLess turns a '<<' in peek position into two '<' tokens, where the
+// first opens type arguments and the second the type parameters of a generic
+// function type: ReturnType<<T>(x: T) => T>. (tsc's reScanLessThanToken.)
+func (p *Parser) splitPeekLess() {
+	if p.peekTokenIs(lexer.LEFT_SHIFT) {
+		p.peekToken = p.tokenPool.Take(p.l.SplitLeftShiftToken(*p.peekToken))
+	}
+}
+
+// peekIsTypeArgumentShift reports whether the '<<' in peek position may open
+// type arguments, `f<<T>(x: T) => T>(…)`, rather than shift: what follows it
+// has to read as the start of a type parameter list.
+func (p *Parser) peekIsTypeArgumentShift() bool {
+	if !p.peekTokenIs(lexer.LEFT_SHIFT) {
+		return false
+	}
+	if p.lookAhead(1).Type != lexer.IDENT {
+		return false
+	}
+	switch p.lookAhead(2).Type {
+	case lexer.GT, lexer.COMMA, lexer.EXTENDS, lexer.ASSIGN:
+		return true
+	}
+	return false
 }
