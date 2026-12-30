@@ -1518,9 +1518,13 @@ func (c *Checker) checkTemplateLiteral(node *parser.TemplateLiteral) {
 		}
 	}
 
-	// A template without substitutions is a string literal (`abc` has type "abc",
+	// A template without substitutions, or with constant ones, is a string literal (`abc` has type "abc",
 	// widening to string in a mutable location); otherwise the type is string.
-	if text, ok := noSubstitutionTemplateText(node); ok {
+	text, ok := noSubstitutionTemplateText(node)
+	if !ok {
+		text, ok = c.constantTemplate(node)
+	}
+	if ok {
 		node.SetComputedType(&types.LiteralType{Value: vm.String(text)})
 		return
 	}
@@ -3592,7 +3596,7 @@ func (c *Checker) checkTypeAssertionExpression(node *parser.TypeAssertionExpress
 
 	if isConstAssertionTarget(node.TargetType) {
 		c.visit(node.Expression)
-		node.SetComputedType(constAssertionType(node.Expression))
+		node.SetComputedType(c.constAssertionType(node.Expression))
 		return
 	}
 

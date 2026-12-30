@@ -591,7 +591,13 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	if targetIsUnion {
 		if sourceIsUnion {
 			// Union to union: every type in source must be assignable to at least one in target
+			known := literalMembers(targetUnion)
 			for _, sType := range sourceUnion.Types {
+				if lit, ok := sType.(*LiteralType); ok && known != nil {
+					if key, ok := keyOfLiteral(lit); ok && known[key] {
+						continue
+					}
+				}
 				assignable := false
 				for _, tType := range targetUnion.Types {
 					if r.isAssignable(sType, tType) {

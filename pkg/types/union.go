@@ -389,6 +389,24 @@ func keyOfLiteral(lt *LiteralType) (literalKey, bool) {
 	return k, true
 }
 
+// literalMembers is the set of literal types in a union, for relating another
+// large union to it without comparing every pair of members; nil for a small
+// one.
+func literalMembers(u *UnionType) map[literalKey]bool {
+	if len(u.Types) <= 32 {
+		return nil
+	}
+	set := make(map[literalKey]bool, len(u.Types))
+	for _, m := range u.Types {
+		if lit, ok := m.(*LiteralType); ok {
+			if key, ok := keyOfLiteral(lit); ok {
+				set[key] = true
+			}
+		}
+	}
+	return set
+}
+
 // RemoveNullUndefined removes null and undefined from a type.
 // If the type is a union, it filters out null and undefined members.
 // If the type is exactly null or undefined, returns never.

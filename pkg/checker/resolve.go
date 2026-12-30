@@ -5371,39 +5371,6 @@ func (c *Checker) substituteTypesPreservingInferVisited(typ types.Type, substitu
 	}
 }
 
-// computeTemplateLiteralType attempts to compute a template literal type to a concrete string literal
-// Returns nil if the template contains non-literal types that can't be computed
-func (c *Checker) computeTemplateLiteralType(tlt *types.TemplateLiteralType) types.Type {
-	var result strings.Builder
-
-	for _, part := range tlt.Parts {
-		if part.IsLiteral {
-			// String literal part - add directly
-			result.WriteString(part.Literal)
-		} else {
-			// Type interpolation part - try to extract string literal
-			if literalType, ok := part.Type.(*types.LiteralType); ok {
-				if literalType.Value.Type() == vm.TypeString {
-					// It's a string literal - add its value
-					result.WriteString(literalType.Value.AsString())
-				} else {
-					// Non-string literal - can't compute
-					return nil
-				}
-			} else {
-				// Non-literal type - can't compute to concrete string
-				return nil
-			}
-		}
-	}
-
-	// All parts were computable - return as string literal type
-	computedValue := result.String()
-	return &types.LiteralType{
-		Value: vm.String(computedValue),
-	}
-}
-
 // resolveEnumMemberTypeExpression resolves qualified type access in type context:
 // 'Color.Red', 'N.MyType', or arbitrarily deep 'A.B.C.D'.
 // node.Object may be an *Identifier (simple name) or another *MemberExpression (chained).

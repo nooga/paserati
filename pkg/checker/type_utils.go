@@ -24,7 +24,7 @@ func isFreshLiteralExpression(node parser.Node) bool {
 	case *parser.StringLiteral, *parser.NumberLiteral, *parser.BooleanLiteral, *parser.BigIntLiteral:
 		return true
 	case *parser.TemplateLiteral:
-		_, ok := noSubstitutionTemplateText(n)
+		_, ok := n.GetComputedType().(*types.LiteralType)
 		return ok
 	case *parser.PrefixExpression:
 		if n.Operator == "-" || n.Operator == "+" {
