@@ -49,7 +49,15 @@ func (c *Checker) addErrorWithCode(node parser.Node, code string, message string
 // same diagnostic still lands.
 func (c *Checker) speculate(fn func()) bool {
 	n := len(c.errors)
+	c.speculating++
 	fn()
+	c.speculating--
+	defer func() {
+		if c.speculating == 0 && len(c.settledErrors) > 0 {
+			c.errors = append(c.errors, c.settledErrors...)
+			c.settledErrors = nil
+		}
+	}()
 	if len(c.errors) == n {
 		return true
 	}

@@ -2496,7 +2496,7 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 		debugPrintf("// [Checker Class] Superclass is simple identifier: %s\n", ident.Value)
 		constructorType, _, exists = c.env.Resolve(ident.Value)
 		if !exists && c.settlePendingClass(ident.Value) {
-			if !c.inAmbientNamespace && !c.inDeclarationFile() {
+			if !c.inAmbientNamespace && !c.inDeclarationFile() && c.env.declaresClassAfter(ident) {
 				c.addErrorWithCode(ident, tsClassUsedBefore, fmt.Sprintf("Class '%s' used before its declaration.", ident.Value))
 			}
 			constructorType, _, exists = c.env.Resolve(ident.Value)
@@ -2551,6 +2551,11 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 		if genRef.Qualifier != nil {
 			// `extends React.Component<P>`: the constructor is the qualified
 			// value.
+			if c.settleQualifiedBase(genRef.Qualifier, genRef.Name) {
+				c.basesInProgress = append(c.basesInProgress, deferredHeritageCheck{env: c.env, instance: instanceType, base: superClassExpr})
+				return
+			}
+			errorsBefore = len(c.errors)
 			member := &parser.MemberExpression{Token: genRef.Token, Object: genRef.Qualifier, Property: genRef.Name}
 			savedAllowForwardReferences := c.allowForwardReferences
 			c.allowForwardReferences = true
@@ -2619,17 +2624,27 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 		// allow forward references (treating not-yet-defined identifiers as `any`, same as
 		// method bodies already do - see checkMethodBodyWithContext) so the base identifier
 		// doesn't spuriously fail with "cannot find name" during Pass 1.
+		if member, ok := superClassExpr.(*parser.MemberExpression); ok {
+			if name, ok := member.Property.(*parser.Identifier); ok {
+				if c.settleQualifiedBase(member.Object, name) {
+					c.basesInProgress = append(c.basesInProgress, deferredHeritageCheck{env: c.env, instance: instanceType, base: superClassExpr})
+					return
+				}
+				errorsBefore = len(c.errors)
+			}
+		}
 		savedAllowForwardReferences := c.allowForwardReferences
 		c.allowForwardReferences = true
 		debugPrintf("// [Checker Class] Processing 'else' branch for superclass expression: %T\n", superClassExpr)
+		reported := len(c.errors)
 		c.visit(superClassExpr)
 		c.allowForwardReferences = savedAllowForwardReferences
 		constructorType = superClassExpr.GetComputedType()
-		if constructorType == nil {
-			// If visiting didn't produce a type, it's likely an error already reported
+		if constructorType == nil || constructorType == types.Never && len(c.errors) > reported {
+			// What could not be found was reported by the visit.
 			constructorType = types.Any
 		}
-		if awaitsDeclaration(superClassExpr) && constructorType == types.Any && c.deferMethodBodies {
+		if awaitsDeclaration(superClassExpr) && constructorType == types.Any && c.deferMethodBodies && len(c.errors) == reported {
 			// A mixin application of a function, or a member of a variable,
 			// that Pass 2 declares: wired once it is
 			// (wireDeferredClassBases).

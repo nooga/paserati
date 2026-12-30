@@ -40,6 +40,17 @@ func (c *Checker) checkImportEqualsDeclaration(node *parser.ImportEqualsDeclarat
 	case *parser.MemberExpression:
 		typeSide = c.resolveQualifiedTypeQuietly(e)
 		valueSide = c.resolveQualifiedValueQuietly(e)
+		if prop, ok := e.Property.(*parser.Identifier); ok && valueSide == nil && c.declaresLaterValue(e.Object, prop.Value) {
+			// The body of the namespace, checked after its types, gives the
+			// variable its type.
+			valueSide = types.Any
+			env := c.env
+			c.lateAliases = append(c.lateAliases, func() {
+				if t := c.resolveQualifiedValueQuietly(e); t != nil && !node.IsTypeOnly {
+					env.Update(name, t)
+				}
+			})
+		}
 	}
 	if typeSide == nil && valueSide == nil {
 		// tsc resolves the left of a qualified entity with namespace meaning:
@@ -156,7 +167,7 @@ func (c *Checker) resolveQualifiedTypeQuietly(e *parser.MemberExpression) types.
 		return container
 	}
 	if ns, ok := container.(*types.NamespaceType); ok {
-		if m := ns.LookupTypeMember(prop.Value); m != nil {
+		if m := c.namespaceMember(ns, prop.Value); m != nil {
 			return m
 		}
 	}
@@ -191,7 +202,7 @@ func (c *Checker) resolveQualifiedValueQuietly(e *parser.MemberExpression) types
 			return t
 		}
 	}
-	if t := c.rel.GetPropertyType(container, prop.Value, false); t != nil && t != types.Any {
+	if t := c.rel.GetPropertyType(container, prop.Value, false); t != nil && t != types.Any && t != types.Never {
 		return t
 	}
 	return nil
