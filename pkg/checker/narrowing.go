@@ -99,8 +99,8 @@ func expressionToNarrowingKey(expr parser.Expression) string {
 		if objectKey == "" {
 			return ""
 		}
-		if stringIndex, ok := e.Index.(*parser.StringLiteral); ok {
-			return objectKey + "." + stringIndex.Value
+		if name, ok := staticStringLiteralValue(e.Index); ok {
+			return objectKey + "." + name
 		}
 		return ""
 	case *parser.AssignmentExpression:
@@ -123,8 +123,8 @@ func expressionToNarrowingKey(expr parser.Expression) string {
 		if objectKey == "" {
 			return ""
 		}
-		if stringIndex, ok := e.Index.(*parser.StringLiteral); ok {
-			return continuedKey(objectKey+"."+stringIndex.Value, e.Continuation)
+		if name, ok := staticStringLiteralValue(e.Index); ok {
+			return continuedKey(objectKey+"."+name, e.Continuation)
 		}
 		return ""
 	case *parser.ChainBase:
@@ -153,8 +153,8 @@ func continuedKey(head string, cont parser.Expression) string {
 		}
 	case *parser.IndexExpression:
 		if base := continuedKey(head, e.Left); base != "" {
-			if index, ok := e.Index.(*parser.StringLiteral); ok {
-				return base + "." + index.Value
+			if name, ok := staticStringLiteralValue(e.Index); ok {
+				return base + "." + name
 			}
 		}
 	}
@@ -427,14 +427,14 @@ func (c *Checker) detectReferenceGuard(condition parser.Expression) *TypeGuard {
 			// e.g., expr.kind === "num" narrows expr to the union member where kind is "num"
 			if value := c.literalToType(infix.Right); value != nil {
 				if guard := c.discriminantGuard(infix.Left, value, isNegative); guard != nil {
-					return guard
+					return c.withMemberValue(guard)
 				}
 			}
 
 			// Pattern 3.6: literal === member.property (discriminated union, reversed)
 			if value := c.literalToType(infix.Left); value != nil {
 				if guard := c.discriminantGuard(infix.Right, value, isNegative); guard != nil {
-					return guard
+					return c.withMemberValue(guard)
 				}
 			}
 		}
@@ -1329,7 +1329,12 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 		// For typeof checks, we can create a complement marker
 		// This is a simplified approach: just mark it as "not the narrowed type"
 		if guard.NarrowedType != nil {
-			newEnv.narrowings[guard.VariableName+"__complement"] = guard.NarrowedType
+			excluded := guard.NarrowedType
+			if earlier := typeOfRefIn(c.env, guard.VariableName+"__complement"); earlier != nil && !isNarrowingMarker(earlier) && !isNarrowingMarker(excluded) {
+				// `o.p !== undefined` and then `o.p !== 1` rule out both.
+				excluded = types.NewUnionType(earlier, excluded)
+			}
+			newEnv.narrowings[guard.VariableName+"__complement"] = excluded
 			debugPrintf("// [InvertedTypeNarrowing] Stored complement marker for %s\n", guard.VariableName)
 			// A narrowing of the reference copied from the enclosing scope
 			// (a branch arm that assigns it seeds its declared type) would
@@ -2314,6 +2319,9 @@ func (c *Checker) resolveObjectTypeForNarrowing(t types.Type) (*types.ObjectType
 	switch typ := t.(type) {
 	case *types.ObjectType:
 		return typ, true
+	case *types.MappedType:
+		obj, ok := c.expandIfMappedType(typ).(*types.ObjectType)
+		return obj, ok
 	case *types.InstantiatedType:
 		if obj, ok := typ.Substitute().(*types.ObjectType); ok {
 			return obj, true
@@ -2366,6 +2374,9 @@ func (c *Checker) filterUnionByProperty(t types.Type, propertyName string, wantP
 // FIXME: inside an import cycle (tRPC's transformer.ts and rpc/envelopes.ts)
 // the alias is not defined yet when this runs, so nothing is filtered.
 func (c *Checker) inGuardAlternatives(guard *TypeGuard, t types.Type) types.Type {
+	if tp, isTP := t.(*types.TypeParameterType); isTP && guard.DiscriminantProp != "" {
+		return constraintAlternatives(tp)
+	}
 	if _, isIn := guard.NarrowedType.(*types.PropertyExistenceMarker); !isIn || t == nil {
 		return t
 	}

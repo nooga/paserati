@@ -1702,117 +1702,16 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 		return
 	}
 	// Check if there's a narrowed type for this member expression
-	memberKey := expressionToNarrowingKey(node)
-	if memberKey != "" {
-		if narrowedType, exists := c.env.narrowings[memberKey]; exists {
-			if checkerDebug {
-				debugPrintf("// [MemberExpr] Using narrowed type for %s: %s\n", memberKey, narrowedType.String())
+	if memberKey := expressionToNarrowingKey(node); memberKey != "" {
+		for env := c.env; env != nil; env = env.outer {
+			if narrowedType, exists := env.narrowings[memberKey]; exists {
+				node.SetComputedType(narrowedType)
+				return
 			}
-			node.SetComputedType(narrowedType)
-			return
-		}
-		// Check for complement narrowing (from else branch)
-		if complementType, exists := c.env.narrowings[memberKey+"__complement"]; exists {
-			// Get the original type by visiting the expression
-			c.visit(node.Object)
-			objectType := node.Object.GetComputedType()
-			if objectType != nil {
-				propertyName := c.extractPropertyName(node.Property)
-				if objType, ok := c.rel.GetWidenedType(objectType).(*types.ObjectType); ok {
-					propType, found := objType.Props()[propertyName]
-					directProperty := found
-					if !found {
-						for _, sig := range objType.IndexSigs() {
-							if sig.KeyType == types.String || sig.KeyType == types.Any {
-								propType = sig.ValueType
-								found = true
-								break
-							}
-						}
-					}
-					if found {
-						// For optional properties, add undefined to the type
-						effectivePropType := propType
-						if directProperty && objType.IsPropertyOptional(propertyName) {
-							effectivePropType = types.NewUnionType(propType, types.Undefined)
-						}
-						if unionType, ok := effectivePropType.(*types.UnionType); ok {
-							// Compute complement: union minus the narrowed type(s)
-							var remainingType types.Type = effectivePropType
-							if complementUnion, ok := complementType.(*types.UnionType); ok {
-								// Remove each member of the complement union
-								for _, ct := range complementUnion.Types {
-									if ut, ok := remainingType.(*types.UnionType); ok {
-										remainingType = ut.RemoveType(ct)
-									}
-								}
-							} else {
-								remainingType = unionType.RemoveType(complementType)
-							}
-							if checkerDebug {
-								debugPrintf("// [MemberExpr] Using complement narrowing for %s: %s (removing %s)\n", memberKey, remainingType.String(), complementType.String())
-							}
-							node.SetComputedType(remainingType)
-							return
-						}
-					}
-				}
-			}
-		}
-		// Also check outer environments
-		for env := c.env.outer; env != nil; env = env.outer {
-			if env.narrowings != nil {
-				if narrowedType, exists := env.narrowings[memberKey]; exists {
-					if checkerDebug {
-						debugPrintf("// [MemberExpr] Using narrowed type from outer env for %s: %s\n", memberKey, narrowedType.String())
-					}
+			if excluded, exists := env.narrowings[memberKey+"__complement"]; exists {
+				if narrowedType := c.memberTypeWithout(node, excluded); narrowedType != nil {
 					node.SetComputedType(narrowedType)
 					return
-				}
-				// Check complement in outer envs too
-				if complementType, exists := env.narrowings[memberKey+"__complement"]; exists {
-					c.visit(node.Object)
-					objectType := node.Object.GetComputedType()
-					if objectType != nil {
-						propertyName := c.extractPropertyName(node.Property)
-						if objType, ok := c.rel.GetWidenedType(objectType).(*types.ObjectType); ok {
-							propType, found := objType.Props()[propertyName]
-							directProperty := found
-							if !found {
-								for _, sig := range objType.IndexSigs() {
-									if sig.KeyType == types.String || sig.KeyType == types.Any {
-										propType = sig.ValueType
-										found = true
-										break
-									}
-								}
-							}
-							if found {
-								// For optional properties, add undefined to the type
-								effectivePropType := propType
-								if directProperty && objType.IsPropertyOptional(propertyName) {
-									effectivePropType = types.NewUnionType(propType, types.Undefined)
-								}
-								if unionType, ok := effectivePropType.(*types.UnionType); ok {
-									var remainingType types.Type = effectivePropType
-									if complementUnion, ok := complementType.(*types.UnionType); ok {
-										for _, ct := range complementUnion.Types {
-											if ut, ok := remainingType.(*types.UnionType); ok {
-												remainingType = ut.RemoveType(ct)
-											}
-										}
-									} else {
-										remainingType = unionType.RemoveType(complementType)
-									}
-									if checkerDebug {
-										debugPrintf("// [MemberExpr] Using complement narrowing from outer env for %s: %s\n", memberKey, remainingType.String())
-									}
-									node.SetComputedType(remainingType)
-									return
-								}
-							}
-						}
-					}
 				}
 			}
 		}
@@ -1871,6 +1770,10 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 			continue
 		}
 		break
+	}
+	if union, ok := widenedObjectType.(*types.UnionType); ok && slices.ContainsFunc(union.Types, isMappedType) {
+		// Partial<A | B> is Partial<A> | Partial<B>: read each as an object.
+		widenedObjectType = c.expandIfMappedType(union)
 	}
 	// An enum member reads the members of its value's primitive.
 	if em, ok := widenedObjectType.(*types.EnumMemberType); ok {
