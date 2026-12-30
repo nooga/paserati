@@ -969,11 +969,11 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 				}) {
 					args = make([]types.Type, len(node.TypeArguments))
 				}
-				return &types.GenericTypeAliasForwardReference{
+				return c.settleNoInfer(&types.GenericTypeAliasForwardReference{
 					AliasName:     node.Name.Value,
 					Scope:         c.env.ResolveType,
 					TypeArguments: args,
-				}
+				})
 			}
 
 			// Check if it's a ForwardReferenceType (self-reference during class definition)
@@ -2177,7 +2177,7 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 		if !changed {
 			return typ
 		}
-		return &types.GenericTypeAliasForwardReference{AliasName: typ.AliasName, TypeArguments: args, Scope: typ.Scope}
+		return c.settleNoInfer(&types.GenericTypeAliasForwardReference{AliasName: typ.AliasName, TypeArguments: args, Scope: typ.Scope})
 	case *types.ReadonlyType:
 		inner := c.substituteTypesWithVisited(typ.InnerType, substitution, visited)
 		if inner == typ.InnerType {

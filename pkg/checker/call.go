@@ -2991,6 +2991,9 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 				return resolved
 			}
 			return &types.ConditionalType{CheckType: check, ExtendsType: ext, TrueType: trueT, FalseType: falseT}
+			if settled := c.settleNoInfer(ref); settled != types.Type(ref) {
+				return settled
+			}
 		case *types.GenericTypeAliasForwardReference:
 			args := make([]types.Type, len(typ.TypeArguments))
 			for i, a := range typ.TypeArguments {
