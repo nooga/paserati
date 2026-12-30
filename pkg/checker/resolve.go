@@ -2798,6 +2798,9 @@ func (c *Checker) resolveInferTypeExpression(node *parser.InferTypeExpression) t
 // computeKeyofType computes the keyof type for a given type
 func (c *Checker) computeKeyofType(operandType types.Type) types.Type {
 	switch typ := operandType.(type) {
+	case *types.InferType:
+		// keyof P of an enclosing conditional's `infer P` waits for P.
+		return &types.KeyofType{OperandType: typ}
 	case *types.EnumType:
 		// keyof typeof E: the member names.
 		var keys []types.Type
@@ -4344,6 +4347,18 @@ func (c *Checker) tryInferTypes(checkType, extendsType types.Type, inferences ma
 	if checkType == nil || extendsType == nil {
 		return false
 	}
+	// A generic named before its declaration (a union member of an alias
+	// declared further up) is matched as what it stands for.
+	if ref, ok := extendsType.(*types.GenericTypeAliasForwardReference); ok {
+		if inst := c.instantiateAliasReference(ref); inst != nil {
+			extendsType = inst
+		}
+	}
+	if ref, ok := checkType.(*types.GenericTypeAliasForwardReference); ok {
+		if inst := c.instantiateAliasReference(ref); inst != nil {
+			checkType = inst
+		}
+	}
 	pair := inferPair{checkType, extendsType}
 	if c.inferVisiting[pair] || c.inferDepth >= maxInferDepth {
 		return true
@@ -4532,14 +4547,23 @@ func (c *Checker) tryInferUnionPattern(checkType types.Type, pattern *types.Unio
 		return false, false
 	}
 	var naked *types.InferType
-	var others []types.Type
+	var others, plain []types.Type
 	for _, m := range pattern.Types {
 		if it, ok := m.(*types.InferType); ok && naked == nil {
 			naked = it
 			continue
 		}
+		var held []string
+		if collectInferTypeNames(m, &held, map[types.Type]bool{}); len(held) == 0 {
+			plain = append(plain, m)
+			continue
+		}
 		others = append(others, m)
 	}
+	// The members with placeholders first: matching Subscribable<string>
+	// with the second of Subscribable<infer T> | Subscribable<never> would
+	// leave T without an inference.
+	others = append(others, plain...)
 	sources := []types.Type{checkType}
 	if u, ok := checkType.(*types.UnionType); ok {
 		sources = u.Types
@@ -5346,7 +5370,7 @@ func (c *Checker) substituteTypesPreservingInferVisited(typ types.Type, substitu
 					IsVariadic:        sig.IsVariadic,
 					StrictVariance:    sig.StrictVariance,
 					IsMethodDecl:      sig.IsMethodDecl,
-					RestParameterType: sig.RestParameterType,
+					RestParameterType: c.substituteTypesPreservingInferVisited(sig.RestParameterType, substitution, visited),
 				}
 			}
 
@@ -5355,15 +5379,9 @@ func (c *Checker) substituteTypesPreservingInferVisited(typ types.Type, substitu
 			}
 			return newObj
 		}
-		// An object type without `infer` in it (the RuntimeConfigOptions<
-		// TContext, TMeta> of `TOptions extends RuntimeConfigOptions<...>`)
-		// is substituted as usual.
-		var inferNames []string
-		collectInferTypeNames(t, &inferNames, map[types.Type]bool{})
-		if len(inferNames) == 0 {
-			return c.substituteTypesWithVisited(typ, substitution, visited)
-		}
-		return typ
+		// Its `infer` placeholders stay, as in any substitution without
+		// inferences; what else it mentions is replaced.
+		return c.substituteTypesWithVisited(typ, substitution, visited)
 
 	default:
 		// For other types, fall back to regular substitution
