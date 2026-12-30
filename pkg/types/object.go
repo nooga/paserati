@@ -95,7 +95,7 @@ type Signature struct {
 	// is declared with `this` in it (see ThisMembers).
 	MentionsThis bool
 
-	// erased caches eraseSignatureTypeParams(erasedOf); it is valid only
+	// erased caches eraseSignature(erasedOf); it is valid only
 	// while erasedOf is this signature.
 	erased, erasedOf *Signature
 }
@@ -381,6 +381,13 @@ type ObjectType struct {
 	// what makes `const { a } = options || {}` work.
 	ObjectLiteral bool
 
+	// EmptyTypeLiteral marks the type written `{}`, which an intersection
+	// with another object type drops (tsc's emptyTypeLiteralType).
+	EmptyTypeLiteral bool
+	// WriteOnlyProperties are the members an object literal gives a setter and
+	// no getter: they read as undefined when spread.
+	WriteOnlyProperties map[string]bool
+
 	// FreshLiteral marks an object literal's type until it is widened (the
 	// type of a variable initialized with the literal is not fresh).
 	FreshLiteral bool
@@ -610,7 +617,7 @@ func (ot *ObjectType) equalsIn(other Type, s *equalsState) bool {
 		return true
 	}
 
-	if ot.ClosedInstance && otherOt.ClosedInstance && ot.Instantiates == otherOt.Instantiates &&
+	if ot.Instantiates != nil && ot.Instantiates == otherOt.Instantiates &&
 		len(ot.GenericArgs) == len(otherOt.GenericArgs) {
 		// Their members are one generic's with these arguments: comparing
 		// them member by member follows `next(): Grow<Wrap<T>>` forever.

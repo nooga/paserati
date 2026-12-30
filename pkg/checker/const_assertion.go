@@ -102,3 +102,131 @@ func (c *Checker) constAssertionType(expr parser.Expression) types.Type {
 	}
 	return computed
 }
+
+// isConstTypeVariable reports whether t is, or is made of, a type parameter
+// with the `const` modifier: an expression it types contextually is as if
+// written `as const` (tsc's isConstTypeVariable).
+// FIXME: mapped types and variadic tuples over one are not looked into.
+func isConstTypeVariable(t types.Type, depth int) bool {
+	if depth >= 5 {
+		return false
+	}
+	members := func(ts []types.Type) bool {
+		for _, m := range ts {
+			if isConstTypeVariable(m, depth) {
+				return true
+			}
+		}
+		return false
+	}
+	switch tt := t.(type) {
+	case *types.TypeParameterType:
+		return tt.Parameter != nil && tt.Parameter.Const
+	case *types.UnionType:
+		return members(tt.Types)
+	case *types.IntersectionType:
+		return members(tt.Types)
+	case *types.IndexedAccessType:
+		return isConstTypeVariable(tt.ObjectType, depth+1)
+	}
+	return false
+}
+
+// inConstContext is the type of the argument arg, already checked as t, for
+// the parameter type param to be inferred from: the parts param gives a const
+// type variable are typed as by `as const`. An array literal is a readonly
+// tuple unless the type variable is constrained to a mutable array.
+func (c *Checker) inConstContext(arg parser.Expression, t, param types.Type) types.Type {
+	out := c.constContextType(arg, t, param, 0)
+	if out != t {
+		arg.SetComputedType(out)
+	}
+	return out
+}
+
+func (c *Checker) constContextType(arg parser.Expression, t, param types.Type, depth int) types.Type {
+	if param == nil || depth > 4 {
+		return t
+	}
+	if isConstTypeVariable(param, 0) {
+		if _, isObject := arg.(*parser.ObjectLiteral); !isObject {
+			if _, isArray := arg.(*parser.ArrayLiteral); !isArray && !isLiteralNode(arg) {
+				return t
+			}
+		}
+		out := c.constAssertionType(arg)
+		if ro, ok := out.(*types.ReadonlyType); ok && hasMutableArrayLikeMember(c.baseConstraint(param, 0)) {
+			return ro.InnerType
+		}
+		return out
+	}
+	switch e := arg.(type) {
+	case *parser.ObjectLiteral:
+		target, ok := param.(*types.ObjectType)
+		obj, isObj := t.(*types.ObjectType)
+		if !ok || !isObj {
+			return t
+		}
+		changed := map[string]types.Type{}
+		for _, prop := range e.Properties {
+			key, ok := prop.Key.(*parser.Identifier)
+			if !ok || prop.Value == nil {
+				continue
+			}
+			have, want := obj.Props()[key.Value], target.Props()[key.Value]
+			if have == nil || want == nil {
+				continue
+			}
+			if nt := c.constContextType(prop.Value, have, want, depth+1); nt != have {
+				changed[key.Value] = nt
+			}
+		}
+		if len(changed) == 0 {
+			return t
+		}
+		out := cloneObjectTypeWithTypes(obj, func(p types.Type) types.Type { return p })
+		for name, nt := range changed {
+			out.Props()[name] = nt
+		}
+		return out
+	case *parser.ArrayLiteral:
+		if ro, ok := param.(*types.ReadonlyType); ok {
+			param = ro.InnerType
+		}
+		target, ok := param.(*types.ArrayType)
+		if !ok || len(e.Elements) == 0 {
+			return t
+		}
+		if _, isArray := t.(*types.ArrayType); !isArray {
+			return t
+		}
+		elems := make([]types.Type, 0, len(e.Elements))
+		changed := false
+		for _, el := range e.Elements {
+			if _, isSpread := el.(*parser.SpreadElement); isSpread || el == nil || el.GetComputedType() == nil {
+				return t
+			}
+			have := el.GetComputedType()
+			nt := c.constContextType(el, have, target.ElementType, depth+1)
+			changed = changed || nt != have
+			elems = append(elems, nt)
+		}
+		if !changed {
+			return t
+		}
+		return &types.ArrayType{ElementType: types.NewUnionType(elems...)}
+	}
+	return t
+}
+
+// isLiteralNode reports whether e is a literal `as const` can apply to.
+func isLiteralNode(e parser.Expression) bool {
+	switch n := e.(type) {
+	case *parser.StringLiteral, *parser.NumberLiteral, *parser.BooleanLiteral, *parser.TemplateLiteral:
+		return true
+	case *parser.PrefixExpression:
+		_, isNumber := n.Right.(*parser.NumberLiteral)
+		return isNumber && n.Operator == "-"
+	}
+	return false
+}

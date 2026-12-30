@@ -2516,6 +2516,7 @@ func (p *Parser) parseTupleTypeExpression() Expression {
 			} else {
 				tupleTypeExp.RestElement = restType
 			}
+			tupleTypeExp.Elements = append(tupleTypeExp.Elements, TupleElementNode{Type: restType, Spread: true})
 			if debugParser {
 				debugPrint("parseTupleTypeExpression: Parsed rest element: %s", restType.String())
 			}
@@ -2525,9 +2526,8 @@ func (p *Parser) parseTupleTypeExpression() Expression {
 			if p.peekTokenIs(lexer.COMMA) {
 				p.nextToken() // Consume ','
 				if !p.peekTokenIs(lexer.RBRACKET) {
-					// The tuple type models such a tuple only as the pattern
-					// of a conditional type; the checker approximates it by
-					// any[] elsewhere.
+					// As the pattern of a conditional type these are Trailing;
+					// elsewhere the checker reads Elements.
 					variadic = true
 					p.nextToken() // Move to the next element
 					continue
@@ -2575,6 +2575,7 @@ func (p *Parser) parseTupleTypeExpression() Expression {
 			tupleTypeExp.ElementTypes = append(tupleTypeExp.ElementTypes, elemType)
 			tupleTypeExp.OptionalFlags = append(tupleTypeExp.OptionalFlags, isOptional)
 		}
+		tupleTypeExp.Elements = append(tupleTypeExp.Elements, TupleElementNode{Type: elemType, Optional: isOptional})
 
 		if debugParser {
 			debugPrint("parseTupleTypeExpression: Parsed element %d: %s (optional: %v)",
@@ -6279,7 +6280,7 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 			debugPrint("parseGroupedExpression: Successfully parsed arrow params: %v, found '=>' next.", params)
 			p.nextToken() // Consume ')', Now curToken is '=>'
 			debugPrint("parseGroupedExpression: Consumed ')', cur is now '=>'")
-			p.errors = p.errors[:startErrors]                                                               // Clear errors from backtrack attempt
+			p.errors = p.errors[:startErrors] // Clear errors from backtrack attempt
 			p.noArrowReturnType = noArrowReturnType
 			return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, nil, false) // No return type annotation
 
@@ -12497,12 +12498,15 @@ func (p *Parser) parseTypeParameters() ([]*TypeParameter, error) {
 
 // parseTypeParameter parses a single type parameter: T or T extends string or T = DefaultType or T extends string = DefaultType
 func (p *Parser) parseTypeParameter() *TypeParameter {
-	// Type parameter modifiers: `const` (TS 5.0) and the variance annotations
-	// `in` / `out`. They affect inference and variance checking only; the type
-	// model parses and ignores them. A modifier is only a modifier when the next
+	isConst, isIn, isOut := false, false, false
+	// Type parameter modifiers: `const` (TS 5.0), kept for inference, and the
+	// variance annotations `in` / `out`, kept for relating instances. A modifier is only a modifier when the next
 	// token is the parameter's name.
 	for (p.curTokenIs(lexer.CONST) || p.curTokenIs(lexer.IN) || (p.curTokenIs(lexer.IDENT) && p.curToken.Literal == "out")) &&
 		(p.peekTokenIs(lexer.IDENT) || p.peekTokenIs(lexer.IN) || p.peekTokenIs(lexer.CONST) || isContextualKeywordType(p.peekToken.Type)) {
+		isConst = isConst || p.curTokenIs(lexer.CONST)
+		isIn = isIn || p.curTokenIs(lexer.IN)
+		isOut = isOut || p.curTokenIs(lexer.IDENT)
 		p.nextToken()
 	}
 
@@ -12512,8 +12516,11 @@ func (p *Parser) parseTypeParameter() *TypeParameter {
 	}
 
 	param := &TypeParameter{
-		Token: p.curToken,
-		Name:  &Identifier{Token: p.curToken, Value: p.curToken.Literal},
+		Token:   p.curToken,
+		Name:    &Identifier{Token: p.curToken, Value: p.curToken.Literal},
+		IsConst: isConst,
+		IsIn:    isIn,
+		IsOut:   isOut,
 	}
 
 	// Check for constraint: T extends SomeType

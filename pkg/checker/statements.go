@@ -152,7 +152,10 @@ func (c *Checker) checkGenericTypeAliasStatement(node *parser.TypeAliasStatement
 	typeParams := make([]*types.TypeParameter, len(node.TypeParameters))
 	for i, param := range node.TypeParameters {
 		typeParams[i] = &types.TypeParameter{
-			Name: param.Name.Value,
+			Name:  param.Name.Value,
+			Const: param.IsConst,
+			In:    param.IsIn,
+			Out:   param.IsOut,
 		}
 	}
 
@@ -704,7 +707,7 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 			bodyType = nil
 			typeParams = make([]*types.TypeParameter, len(node.TypeParameters))
 			for i, param := range node.TypeParameters {
-				typeParams[i] = &types.TypeParameter{Name: param.Name.Value, Constraint: types.Any, Index: i}
+				typeParams[i] = &types.TypeParameter{Name: param.Name.Value, Const: param.IsConst, In: param.IsIn, Out: param.IsOut, Constraint: types.Any, Index: i}
 				param.SetComputedType(&types.TypeParameterType{Parameter: typeParams[i]})
 			}
 		}
@@ -712,6 +715,9 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 		for i, param := range node.TypeParameters {
 			typeParams[i] = &types.TypeParameter{
 				Name:       param.Name.Value,
+				Const:      param.IsConst,
+				In:         param.IsIn,
+				Out:        param.IsOut,
 				Constraint: types.Any,
 				Index:      i,
 			}

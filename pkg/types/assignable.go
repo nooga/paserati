@@ -2,6 +2,7 @@ package types
 
 import (
 	"github.com/nooga/paserati/pkg/vm"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -10,14 +11,14 @@ import (
 
 // IsAssignable checks if a value of type `source` can be assigned to a variable
 // of type `target`. This is moved from checker to types package for clean separation.
-// simplifyMappedType converts a MappedType with a simple constraint (string/number)
+// simplifyMappedType converts a MappedType with a simple constraint (string/number/symbol)
 // to an ObjectType with an index signature, so assignability checks work correctly.
 func simplifyMappedType(t Type) Type {
 	mt, ok := t.(*MappedType)
 	if !ok {
 		return t
 	}
-	if mt.ConstraintType == String || mt.ConstraintType == Number {
+	if mt.ConstraintType == String || mt.ConstraintType == Number || mt.ConstraintType == Symbol {
 		obj := NewObjectType()
 		valueType := mt.ValueType
 		if valueType == nil {
@@ -34,6 +35,15 @@ func simplifyMappedType(t Type) Type {
 }
 
 func (r *Relation) IsAssignable(source, target Type) bool {
+	if r.depth > 0 && r.nested < maxNestedQueries {
+		outer := r.query
+		r.query = query{}
+		r.nested++
+		defer func() {
+			r.query = outer
+			r.nested--
+		}()
+	}
 	return r.isAssignable(source, target)
 }
 
@@ -107,6 +117,13 @@ const maxRelatedNesting = 3
 // assignPair keys Relation.maybe.
 type assignPair struct{ source, target Type }
 
+// failedPair keys Relation.failed; deferred tells whether indexed accesses were
+// being related without their constraints.
+type failedPair struct {
+	assignPair
+	deferred bool
+}
+
 // enterInstantiation records that isAssignable expands a reference to g. It
 // reports false, recording nothing, once maxRelatedNesting references to g
 // are being expanded; otherwise done undoes the record.
@@ -127,7 +144,15 @@ func (r *Relation) isAssignable(source, target Type) bool {
 	}
 
 	// Every Type is a pointer, so the pair itself is the key.
-	pairKey := assignPair{source, target}
+	pairKey := assignPair{r.instances.identity(source), r.instances.identity(target)}
+	if pairKey.source == pairKey.target && source != target {
+		return true // instances of one generic with the same arguments
+	}
+	failure := failedPair{assignPair: pairKey, deferred: r.ConstraintsDeferred != nil && r.ConstraintsDeferred()}
+	if r.weakExempt == nil && r.failed[failure] {
+		return false
+	}
+	weakExempt := r.weakExempt
 	if _, ok := r.maybe[pairKey]; ok {
 		return true
 	}
@@ -139,20 +164,12 @@ func (r *Relation) isAssignable(source, target Type) bool {
 	r.maybeStack = append(r.maybeStack, pairKey)
 	r.depth++
 	related := false
-	outerCutOff := r.cutOff
-	r.cutOff = false
 	defer func() {
 		r.depth--
-		if r.cutOff {
-			// Related only because a nesting cut-off assumed the rest: met
-			// again less deeply, the pair is related again.
-			delete(r.maybe, pairKey)
-		}
-		r.cutOff = r.cutOff || outerCutOff
 		if r.depth == 0 {
-			r.cutOff = false
 			clear(r.maybe)
 			r.maybeStack = r.maybeStack[:0]
+			clear(r.failed)
 		} else if !related {
 			// What was assumed or concluded under this pair no longer holds.
 			for _, k := range r.maybeStack[start:] {
@@ -176,6 +193,12 @@ func (r *Relation) isAssignable(source, target Type) bool {
 			}
 		}
 	}
+	if !related && weakExempt == nil {
+		if r.failed == nil {
+			r.failed = map[failedPair]bool{}
+		}
+		r.failed[failure] = true
+	}
 	return related
 }
 
@@ -192,6 +215,11 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		if _, ok := target.(*MappedType); ok {
 			target = r.ExpandMapped(target)
 		}
+	}
+	_, mappedSource := source.(*MappedType)
+	_, mappedTarget := target.(*MappedType)
+	if mappedSource || mappedTarget {
+		r.noteUnmeasurable(source, target)
 	}
 	source = simplifyMappedType(source)
 	target = simplifyMappedType(target)
@@ -264,8 +292,12 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	// must fit each (tsc's typeRelatedToIndexInfo of the template type).
 	if sm, ok := source.(*MappedType); ok && sm.ValueType != nil {
 		if to, ok := target.(*ObjectType); ok && len(to.Props()) == 0 && len(to.CallSigs()) == 0 && len(to.ConstructSigs()) == 0 && len(to.IndexSigs()) > 0 {
+			template := sm.ValueType
+			if r.MappedTemplate != nil {
+				template = r.MappedTemplate(sm)
+			}
 			for _, sig := range to.IndexSigs() {
-				if sig.KeyType != String || !r.IsAssignable(sm.ValueType, sig.ValueType) {
+				if sig.KeyType != String || !r.IsAssignable(template, sig.ValueType) {
 					return false
 				}
 			}
@@ -368,14 +400,14 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		return true
 	}
 	// Two deferred conditional types with identical extends types and
-	// mutually related check types relate branch by branch (tsc's
+	// related check types relate branch by branch (tsc's
 	// structuredTypeRelatedTo), so one built by substitution relates to the
 	// same one written out, whatever form their branches took.
 	if sc, ok := source.(*ConditionalType); ok {
 		if tc, ok := target.(*ConditionalType); ok && sc.ExtendsType != nil && tc.ExtendsType != nil &&
 			sc.ExtendsType.Equals(tc.ExtendsType) &&
-			(sc.CheckType.Equals(tc.CheckType) || r.isAssignable(sc.CheckType, tc.CheckType) && r.isAssignable(tc.CheckType, sc.CheckType)) &&
-			r.isAssignable(sc.TrueType, tc.TrueType) && r.isAssignable(sc.FalseType, tc.FalseType) {
+			(sc.CheckType.Equals(tc.CheckType) || r.isAssignable(sc.CheckType, tc.CheckType) || r.isAssignable(tc.CheckType, sc.CheckType)) &&
+			r.isAssignable(trueBranch(sc), trueBranch(tc)) && r.isAssignable(sc.FalseType, tc.FalseType) {
 			return true
 		}
 	}
@@ -530,7 +562,6 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 			defer done()
 			return r.isAssignable(sourceInst.Substitute(), target)
 		}
-		r.cutOff = true
 		return true
 	}
 	if targetInst, ok := target.(*InstantiatedType); ok {
@@ -538,7 +569,6 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 			defer done()
 			return r.isAssignable(source, targetInst.Substitute())
 		}
-		r.cutOff = true
 		return true
 	}
 
@@ -805,6 +835,7 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	}
 
 	// Array type handling
+	source, target = plainArray(source), plainArray(target)
 	sourceArray, sourceIsArray := source.(*ArrayType)
 	targetArray, targetIsArray := target.(*ArrayType)
 
@@ -1003,15 +1034,37 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 func (r *Relation) signaturesRelated(sourceSigs, targetSigs []*Signature) bool {
 	// tsc's signaturesRelatedTo keeps type parameters only when one
 	// signature is compared with one; overload sets relate erased.
+	// Instantiations of one declaration, typically a method two instances of
+	// an interface share, relate signature by signature, erased: their type
+	// parameters are the same.
+	if sameDeclaration(sourceSigs, targetSigs) {
+		// A method whose instantiations keep leading to more of itself is
+		// assumed related (tsc's isDeeplyNestedType).
+		decl := sourceSigs[0].TypeParameters[0]
+		if r.relatingMethods[decl] >= maxRelatedNesting {
+			return true
+		}
+		if r.relatingMethods == nil {
+			r.relatingMethods = make(map[*TypeParameter]int)
+		}
+		r.relatingMethods[decl]++
+		defer func() { r.relatingMethods[decl]-- }()
+		for i, sig := range sourceSigs {
+			if !r.isSignatureAssignable(r.eraseSignature(sig), r.eraseSignature(targetSigs[i])) {
+				return false
+			}
+		}
+		return true
+	}
 	erase := len(sourceSigs) > 1 || len(targetSigs) > 1
 	for _, targetSig := range targetSigs {
 		matched := false
 		if erase {
-			targetSig = eraseSignatureTypeParams(targetSig)
+			targetSig = r.eraseSignature(targetSig)
 		}
 		for _, sourceSig := range sourceSigs {
 			if erase {
-				sourceSig = eraseSignatureTypeParams(sourceSig)
+				sourceSig = r.eraseSignature(sourceSig)
 			}
 			if r.isSignatureAssignable(sourceSig, targetSig) {
 				matched = true
@@ -1146,10 +1199,10 @@ func (r *Relation) sigTypeAtPosition(sig *Signature, i int) Type {
 	return sigRestElement(sig)
 }
 
-// eraseSignatureTypeParams replaces a signature's own type parameters with
+// EraseSignatureTypeParams replaces a signature's own type parameters with
 // any (a permissive stand-in for TypeScript's instantiateSignatureInContextOf).
 func EraseSignatureTypeParams(sig *Signature) *Signature {
-	return eraseSignatureTypeParams(sig)
+	return (&Relation{}).eraseSignature(sig)
 }
 
 // instantiateSignatureInContextOf instantiates a generic source signature
@@ -1282,7 +1335,23 @@ func canonicalSignature(sig *Signature) (*Signature, map[*TypeParameter]Type) {
 	return out, subs
 }
 
-func eraseSignatureTypeParams(sig *Signature) *Signature {
+// sameDeclaration reports whether the generic signatures a and b are, one by
+// one, instantiations of the same declarations.
+func sameDeclaration(a, b []*Signature) bool {
+	if len(a) == 0 || len(a) != len(b) {
+		return false
+	}
+	for i, sig := range a {
+		if sig == nil || b[i] == nil || len(sig.TypeParameters) == 0 || !slices.Equal(sig.TypeParameters, b[i].TypeParameters) {
+			return false
+		}
+	}
+	return true
+}
+
+// eraseSignature is sig with any for its type parameters (tsc's
+// getErasedSignature).
+func (r *Relation) eraseSignature(sig *Signature) *Signature {
 	if sig == nil || len(sig.TypeParameters) == 0 {
 		return sig
 	}
@@ -1296,6 +1365,12 @@ func eraseSignatureTypeParams(sig *Signature) *Signature {
 		subs[tp] = Any
 	}
 	out := substituteSignature(sig, subs)
+	if r.Settle != nil {
+		for i, t := range out.ParameterTypes {
+			out.ParameterTypes[i] = r.Settle(t)
+		}
+		out.ReturnType = r.Settle(out.ReturnType)
+	}
 	out.ParameterNames = sig.ParameterNames
 	sig.erased, sig.erasedOf = out, sig
 	return out
@@ -1306,12 +1381,24 @@ func eraseSignatureTypeParams(sig *Signature) *Signature {
 // compared pairwise (bivariantly), and the return type is covariant unless
 // the target returns void/any.
 func (r *Relation) isSignatureAssignableImpl(source, target *Signature, tolerateVoidSourceReturn bool) bool {
-	return r.signatureRelated(source, target, tolerateVoidSourceReturn, false)
+	return r.signatureRelated(source, target, tolerateVoidSourceReturn, notCallback)
 }
 
-// signatureRelated is the signature relation; callbackParams relaxes strict
-// variance for signatures compared as callback parameters.
-func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourceReturn bool, callbackParams bool) bool {
+// callbackMode tells how signatureRelated relates two signatures that are the
+// types of a callback parameter (tsc's SignatureCheckMode).
+type callbackMode int
+
+const (
+	notCallback callbackMode = iota
+	strictCallback
+	// bivariantCallback is a callback a method takes: its return types relate
+	// in either direction too, or `interface Foo<T> { add(cb: () => T): void }`
+	// would not be covariant in T.
+	bivariantCallback
+)
+
+// signatureRelated is the signature relation.
+func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourceReturn bool, callback callbackMode) bool {
 	if source == nil || target == nil {
 		return source == target
 	}
@@ -1324,7 +1411,7 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 		// Both generic over recursive generic instances: substituting
 		// either way can expand without end, so the signatures are related
 		// as written (type parameters of one name relate).
-	case !callbackParams && (len(target.TypeParameters) == 0 || !sigMentionsGenericInstance(source)):
+	case callback == notCallback && (len(target.TypeParameters) == 0 || !sigMentionsGenericInstance(source)):
 		var subs map[*TypeParameter]Type
 		target, subs = canonicalSignature(target)
 		if len(subs) > 0 && len(source.TypeParameters) == 0 {
@@ -1336,9 +1423,18 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 		}
 		source = r.instantiateSignatureInContextOf(source, target)
 	default:
-		source = eraseSignatureTypeParams(source)
+		source = r.eraseSignature(source)
 	}
-	strict := r.StrictFunctionTypes && target.StrictVariance && !callbackParams
+	strict := r.StrictFunctionTypes && target.StrictVariance
+
+	related := func(sp, tp Type) bool {
+		if callback != notCallback {
+			// A callback's parameters are output positions of the method or
+			// function it is passed to.
+			return r.isAssignable(tp, sp)
+		}
+		return r.paramRelated(sp, tp, strict)
+	}
 
 	targetHasRest := target.RestParameterType != nil
 	if !targetHasRest && sigMinArgs(source) > len(target.ParameterTypes) {
@@ -1355,13 +1451,13 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 		if sp == nil || tp == nil {
 			continue
 		}
-		if !r.paramRelated(sp, tp, strict) {
+		if !related(sp, tp) {
 			return false
 		}
 	}
 	if source.RestParameterType != nil && targetHasRest {
 		sp, tp := sigRestElement(source), sigRestElement(target)
-		if sp != nil && tp != nil && !r.paramRelated(sp, tp, strict) {
+		if sp != nil && tp != nil && !related(sp, tp) {
 			return false
 		}
 	}
@@ -1377,6 +1473,9 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 		return true
 	}
 
+	if callback == bivariantCallback && r.isAssignable(target.ReturnType, source.ReturnType) {
+		return true
+	}
 	return r.isAssignable(source.ReturnType, target.ReturnType)
 }
 
@@ -1442,7 +1541,7 @@ func ObjectsShareProperty(a, b *ObjectType) bool {
 // the weak-type (no common properties) rule, which TypeScript skips when the
 // target is a constituent of an intersection.
 func (r *Relation) objectAssignable(sourceObj, targetObj *ObjectType, checkWeak bool) bool {
-	if sameGenericWithLooserArgs(sourceObj, targetObj, 0) {
+	if r.sameGenericWithLooserArgs(sourceObj, targetObj, 0) {
 		return true
 	}
 	// Copies of one non-generic class's instance type (made by substitution
@@ -1460,9 +1559,13 @@ func (r *Relation) objectAssignable(sourceObj, targetObj *ObjectType, checkWeak 
 	// once instantiations of one generic are being related several levels
 	// deep on both sides, assume the rest relates.
 	sg, tg := sourceObj.Instantiates, targetObj.Instantiates
+	if sg != nil && sg == tg && !r.variances.markerInstances[sourceObj] && !r.variances.markerInstances[targetObj] {
+		if related, decided := r.relatedByVariance(sg, sourceObj.GenericArgs, targetObj.GenericArgs); decided {
+			return related
+		}
+	}
 	if sg != nil && tg != nil {
 		if r.relatingInstances[sg] >= maxRelatedNesting && r.relatingInstances[tg] >= maxRelatedNesting {
-			r.cutOff = true
 			return true
 		}
 		if r.relatingInstances == nil {
@@ -1549,15 +1652,28 @@ func (r *Relation) objectAssignable(sourceObj, targetObj *ObjectType, checkWeak 
 // either direction suffices. Parameters that are themselves callbacks are
 // related with their own parameters compared bivariantly.
 func (r *Relation) paramRelated(sp, tp Type, strict bool) bool {
-	if !strict {
-		return r.isAssignable(tp, sp) || r.isAssignable(sp, tp)
-	}
-	if sObj, ok := sp.(*ObjectType); ok && len(sObj.CallSigs()) == 1 && len(sObj.Props()) == 0 {
-		if tObj, ok := tp.(*ObjectType); ok && len(tObj.CallSigs()) == 1 && len(tObj.Props()) == 0 {
-			return r.signatureRelated(tObj.CallSigs()[0], sObj.CallSigs()[0], false, true)
+	sourceCallback, targetCallback := soleCallSignature(sp), soleCallSignature(tp)
+	callbacks := sourceCallback != nil && targetCallback != nil
+	if strict {
+		if callbacks {
+			return r.signatureRelated(targetCallback, sourceCallback, false, strictCallback)
 		}
+		return r.isAssignable(tp, sp)
 	}
-	return r.isAssignable(tp, sp)
+	if callbacks && r.signatureRelated(targetCallback, sourceCallback, false, bivariantCallback) {
+		return true
+	}
+	// FIXME: tsc relates two callbacks by the rule above alone, unless the
+	// parameter was declared as a bare type parameter; that is not recorded.
+	return r.isAssignable(tp, sp) || r.isAssignable(sp, tp)
+}
+
+// soleCallSignature is the signature of a function type that is nothing else.
+func soleCallSignature(t Type) *Signature {
+	if obj, ok := t.(*ObjectType); ok && len(obj.CallSigs()) == 1 && len(obj.Props()) == 0 {
+		return obj.CallSigs()[0]
+	}
+	return nil
 }
 
 // enumAssignable implements the enum <-> primitive relations. It returns true
@@ -1703,7 +1819,7 @@ func findIndexSignature(obj *ObjectType, keyType Type) *IndexSignature {
 			switch {
 			case sig.KeyType == keyType:
 				return sig
-			case sig.KeyType == String && stringSig == nil:
+			case sig.KeyType == String && keyType != Symbol && stringSig == nil:
 				stringSig = sig
 			case sig.KeyType == Any && anySig == nil:
 				anySig = sig
@@ -1737,6 +1853,11 @@ func (r *Relation) indexSignaturesRelated(sourceObj, targetObj *ObjectType, sour
 	return r.indexSignaturesRelatedBy(sourceObj, targetObj, sourceProps, r.isAssignable)
 }
 
+// isSymbolName reports whether name is the key of a member named by a symbol.
+func isSymbolName(name string) bool {
+	return strings.HasPrefix(name, "@@symbol:")
+}
+
 // indexSignaturesRelatedBy is indexSignaturesRelated with the relation to
 // compare the value types by.
 func (r *Relation) indexSignaturesRelatedBy(sourceObj, targetObj *ObjectType, sourceProps map[string]Type, related func(source, target Type) bool) bool {
@@ -1748,7 +1869,7 @@ func (r *Relation) indexSignaturesRelatedBy(sourceObj, targetObj *ObjectType, so
 		if tIdx == nil || tIdx.IsMapped || tIdx.Synthetic || tIdx.ValueType == nil {
 			continue
 		}
-		if tIdx.KeyType != String && tIdx.KeyType != Number && tIdx.KeyType != Any {
+		if tIdx.KeyType != String && tIdx.KeyType != Number && tIdx.KeyType != Any && tIdx.KeyType != Symbol {
 			continue
 		}
 		if hasStringIndex && tIdx.ValueType == Any {
@@ -1763,6 +1884,10 @@ func (r *Relation) indexSignaturesRelatedBy(sourceObj, targetObj *ObjectType, so
 		}
 		if sourceObj.IsInterface || sourceObj.ClassMeta != nil ||
 			len(sourceObj.CallSigs()) > 0 || len(sourceObj.ConstructSigs()) > 0 {
+			if tIdx.KeyType == Symbol {
+				// FIXME: tsc rejects these too.
+				continue
+			}
 			// No implicit index signature: tolerate only when nothing is declared
 			// that could violate it (an empty source relates vacuously).
 			if len(sourceProps) == 0 {
@@ -1770,9 +1895,17 @@ func (r *Relation) indexSignaturesRelatedBy(sourceObj, targetObj *ObjectType, so
 			}
 			return false
 		}
+		if tIdx.KeyType == Symbol {
+			// Members named by unique symbols are kept as a synthetic signature.
+			for _, sIdx := range sourceObj.IndexSigs() {
+				if sIdx != nil && sIdx.Synthetic && sIdx.KeyType == Symbol && !related(sIdx.ValueType, tIdx.ValueType) {
+					return false
+				}
+			}
+		}
 		for _, name := range orderedPropertyNames(sourceObj, sourceProps) {
 			pt := sourceProps[name]
-			if tIdx.KeyType == Number && !isNumericName(name) {
+			if tIdx.KeyType == Number && !isNumericName(name) || tIdx.KeyType == Symbol && !isSymbolName(name) {
 				continue
 			}
 			// An optional property's missing value does not count against a
@@ -2121,14 +2254,14 @@ func (r *Relation) apparentMembersAssignable(source Type, tgt *ObjectType) bool 
 // sees). ZodString to ZodTypeAny = ZodType<any, any, any> is the case this
 // is for: walking zod's members met mapped types this relation cannot
 // expand. Anything else is left to the structural check.
-func sameGenericWithLooserArgs(source, target *ObjectType, depth int) bool {
+func (r *Relation) sameGenericWithLooserArgs(source, target *ObjectType, depth int) bool {
 	g := target.Instantiates
 	if g == nil || depth > 16 || source == nil {
 		return false
 	}
 	if source.Instantiates == g && len(source.GenericArgs) == len(target.GenericArgs) {
 		for i, ta := range target.GenericArgs {
-			if ta == Any || ta == Unknown {
+			if ta == Any || ta == Unknown && r.takesUnknown(g, i) {
 				continue
 			}
 			// An any argument relates to every other but never in either
@@ -2146,14 +2279,14 @@ func sameGenericWithLooserArgs(source, target *ObjectType, depth int) bool {
 	for _, base := range source.Bases() {
 		switch b := base.(type) {
 		case *ObjectType:
-			if sameGenericWithLooserArgs(b, target, depth+1) {
+			if r.sameGenericWithLooserArgs(b, target, depth+1) {
 				return true
 			}
 		case *InstantiatedType:
-			if b.Generic == g && len(b.TypeArguments) == len(target.GenericArgs) && allAnyOrUnknown(target.GenericArgs) {
+			if b.Generic == g && len(b.TypeArguments) == len(target.GenericArgs) && r.allAnyOrUnknown(g, target.GenericArgs) {
 				return true
 			}
-			if bo, isObj := b.Substitute().(*ObjectType); isObj && sameGenericWithLooserArgs(bo, target, depth+1) {
+			if bo, isObj := b.Substitute().(*ObjectType); isObj && r.sameGenericWithLooserArgs(bo, target, depth+1) {
 				return true
 			}
 		}
@@ -2161,9 +2294,20 @@ func sameGenericWithLooserArgs(source, target *ObjectType, depth int) bool {
 	return false
 }
 
-func allAnyOrUnknown(ts []Type) bool {
-	for _, t := range ts {
-		if t != Any && t != Unknown {
+// takesUnknown reports whether every instance of g is one with unknown for its
+// i-th argument: not where the parameter is only taken, as a function property's
+// parameter is. It is assumed where g cannot be measured.
+func (r *Relation) takesUnknown(g *GenericType, i int) bool {
+	if r.variances.measuring[g] {
+		return true
+	}
+	vs := r.variancesOf(g)
+	return i >= len(vs) || vs[i]&(covariant|independent|unmeasurable) != 0
+}
+
+func (r *Relation) allAnyOrUnknown(g *GenericType, args []Type) bool {
+	for i, t := range args {
+		if t != Any && (t != Unknown || !r.takesUnknown(g, i)) {
 			return false
 		}
 	}
@@ -2572,7 +2716,6 @@ func (r *Relation) relateAliasRefs(source, target *GenericTypeAliasForwardRefere
 		return false
 	}
 	if r.expandingAliases[source.AliasName] >= maxRelatedNesting || r.expandingAliases[target.AliasName] >= maxRelatedNesting {
-		r.cutOff = true
 		return true
 	}
 	if r.expandingAliases == nil {

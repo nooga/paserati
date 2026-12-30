@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -686,5 +687,38 @@ func TestCheckFilesExportStarAs(t *testing.T) {
 	want := "9 TS2322, 10 TS2322, 11 TS2694, 12 TS2322, 13 TS2339, 14 TS2339, 15 TS2322"
 	if strings.Join(got, ", ") != want {
 		t.Errorf("diagnostics = %q, want %q", got, want)
+	}
+}
+
+// TestCheckMatchesTsc checks the programs in testdata/tsc against the errors
+// tsc 6.0.3 (--strict, target and module esnext) reports for them, kept next
+// to each as "line code".
+func TestCheckMatchesTsc(t *testing.T) {
+	programs, err := filepath.Glob("testdata/tsc/*.ts")
+	if err != nil || len(programs) == 0 {
+		t.Fatalf("no programs: %v", err)
+	}
+	for _, program := range programs {
+		t.Run(filepath.Base(program), func(t *testing.T) {
+			want, err := os.ReadFile(strings.TrimSuffix(program, ".ts") + ".errors")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, r := range NewPaserati().CheckFiles([]string{program}) {
+				for _, d := range r.Diagnostics {
+					got = append(got, fmt.Sprintf("%d %s", d.Pos().Line, d.Code()))
+				}
+			}
+			lines := strings.Split(strings.TrimSpace(string(want)), "\n")
+			if len(want) == 0 {
+				lines = nil
+			}
+			slices.Sort(got)
+			slices.Sort(lines)
+			if !slices.Equal(got, lines) {
+				t.Errorf("errors = %q, tsc reports %q", got, lines)
+			}
+		})
 	}
 }

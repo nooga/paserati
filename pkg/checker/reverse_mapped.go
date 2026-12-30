@@ -1,7 +1,10 @@
 package checker
 
 import (
+	"strconv"
+
 	"github.com/nooga/paserati/pkg/types"
+	"github.com/nooga/paserati/pkg/vm"
 )
 
 // Inference to a homomorphic mapped type `{ [K in keyof T]: Template }` over
@@ -153,6 +156,9 @@ func (c *Checker) replaceMappedIndexedAccess(x types.Type, pType *types.MappedTy
 		}
 		return types.NewUnionType(members...)
 	case *types.TupleType:
+		if tt.Variadic != nil {
+			return tt.MapVariadic(rec, c.resolveSpread)
+		}
 		elems := make([]types.Type, len(tt.ElementTypes))
 		for i, e := range tt.ElementTypes {
 			elems[i] = rec(e)
@@ -212,6 +218,18 @@ func (c *Checker) replaceInSignature(sig *types.Signature, rec func(types.Type) 
 		cp.RestParameterType = rec(sig.RestParameterType)
 	}
 	return &cp
+}
+
+// mappedTemplate is the relation's MappedTemplate.
+func (c *Checker) mappedTemplate(mt *types.MappedType) types.Type {
+	value := mt.ValueType
+	if mt.ConstraintType != nil {
+		value = c.substituteTypes(value, map[string]types.Type{mt.TypeParameter: mt.ConstraintType})
+	}
+	if mt.OptionalModifier == "+" && c.rel.StrictNullChecks {
+		return types.NewUnionType(value, types.Undefined)
+	}
+	return value
 }
 
 // apparentMappedType is tsc's getResolvedApparentTypeOfMappedType: a
@@ -275,6 +293,10 @@ func (c *Checker) mapHomomorphicOverArray(mt *types.MappedType, substitution map
 	if ro, isRO := repl.(*types.ReadonlyType); isRO {
 		readonly, repl = true, ro.InnerType
 	}
+	if repl == types.Any && tp.Constraint != nil && everyMemberIsArrayLike(tp.Constraint) {
+		// any, for a parameter that takes only arrays, is any[].
+		repl = &types.ArrayType{ElementType: types.Any}
+	}
 	switch repl.(type) {
 	case *types.ArrayType, *types.TupleType:
 	default:
@@ -295,15 +317,16 @@ func (c *Checker) mapHomomorphicOverArray(mt *types.MappedType, substitution map
 	for k, v := range substitution {
 		keySub[k] = v
 	}
-	keySub[mt.TypeParameter] = types.Number
-	element := func(e types.Type) types.Type {
+	// K is "0", "1", ... for the elements of a tuple, number for the rest.
+	element := func(e, key types.Type) types.Type {
+		keySub[mt.TypeParameter] = key
 		v := c.replaceMappedIndexedAccess(mt.ValueType, mt, tp, e, map[types.Type]types.Type{})
 		return c.substituteTypesWithVisited(v, keySub, make(map[types.Type]types.Type))
 	}
 	var result types.Type
 	switch src := repl.(type) {
 	case *types.ArrayType:
-		elem := element(src.ElementType)
+		elem := element(src.ElementType, types.Number)
 		if mt.OptionalModifier == "+" {
 			elem = types.NewUnionType(elem, types.Undefined)
 		}
@@ -311,7 +334,7 @@ func (c *Checker) mapHomomorphicOverArray(mt *types.MappedType, substitution map
 	case *types.TupleType:
 		elems := make([]types.Type, len(src.ElementTypes))
 		for i, e := range src.ElementTypes {
-			elems[i] = element(e)
+			elems[i] = element(e, &types.LiteralType{Value: vm.String(strconv.Itoa(i))})
 		}
 		optional := src.OptionalElements
 		switch mt.OptionalModifier {
@@ -325,7 +348,10 @@ func (c *Checker) mapHomomorphicOverArray(mt *types.MappedType, substitution map
 		}
 		var rest types.Type
 		if src.RestElementType != nil {
-			rest = element(src.RestElementType)
+			rest = src.RestElementType
+			if arr, ok := rest.(*types.ArrayType); ok {
+				rest = &types.ArrayType{ElementType: element(arr.ElementType, types.Number)}
+			}
 		}
 		result = &types.TupleType{ElementTypes: elems, OptionalElements: optional, RestElementType: rest}
 	}
@@ -371,7 +397,7 @@ func (c *Checker) distributeHomomorphicMapped(mt *types.MappedType, substitution
 	members := make([]types.Type, len(u.Types))
 	for i, m := range u.Types {
 		switch types.GetEffectiveType(m).(type) {
-		case *types.ObjectType, *types.IntersectionType, *types.InstantiatedType, *types.ArrayType, *types.TupleType, *types.ReadonlyType:
+		case *types.ObjectType, *types.IntersectionType, *types.InstantiatedType, *types.ArrayType, *types.TupleType, *types.ReadonlyType, *types.MappedType, *types.TypeParameterType:
 		default:
 			if m != types.Any && m != types.Unknown {
 				members[i] = m
@@ -386,4 +412,23 @@ func (c *Checker) distributeHomomorphicMapped(mt *types.MappedType, substitution
 		members[i] = c.substituteTypesWithVisited(mt, sub, make(map[types.Type]types.Type))
 	}
 	return types.NewUnionType(members...)
+}
+
+// everyMemberIsArrayLike reports whether t is an array or tuple type, readonly
+// or not, or a union of them.
+func everyMemberIsArrayLike(t types.Type) bool {
+	switch tt := t.(type) {
+	case *types.ArrayType, *types.TupleType:
+		return true
+	case *types.ReadonlyType:
+		return everyMemberIsArrayLike(tt.InnerType)
+	case *types.UnionType:
+		for _, m := range tt.Types {
+			if !everyMemberIsArrayLike(m) {
+				return false
+			}
+		}
+		return len(tt.Types) > 0
+	}
+	return false
 }

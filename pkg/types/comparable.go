@@ -240,7 +240,7 @@ func (r *Relation) comparableSignatureSets(source, target []*Signature, depth in
 	for _, ts := range target {
 		matched := false
 		for _, ss := range source {
-			if r.comparableSignatures(eraseSignatureTypeParams(ss), eraseSignatureTypeParams(ts), depth) {
+			if r.comparableSignatures(r.eraseSignature(ss), r.eraseSignature(ts), depth) {
 				matched = true
 				break
 			}

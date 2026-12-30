@@ -1055,6 +1055,8 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 
 	// Generic overloads called without explicit type arguments are matched
 	// through the signature their type parameters infer from the arguments.
+	// sigArgTypes are the argument types as such an overload infers from them.
+	sigArgTypes := map[int][]types.Type{}
 	if len(node.TypeArguments) == 0 {
 		var inferred []*types.Signature
 		for i, sig := range objType.CallSigs() {
@@ -1063,9 +1065,16 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 			}
 			savedSpreads := c.inferSpreadArgs
 			c.inferSpreadArgs = nil // an enclosing call's arguments, not these
-			constraints := c.collectTypeParameterConstraints(sig, argTypes)
+			inSig := slices.Clone(argTypes)
+			for j, arg := range node.Arguments {
+				inSig[j] = c.overloadArgType(arg, argTypes[j], parameterTypeAt(sig, j))
+			}
+			sigArgTypes[i] = inSig
+			constraints := c.collectTypeParameterConstraints(sig, inSig)
 			c.inferSpreadArgs = savedSpreads
 			solution := c.solveTypeParameterConstraints(constraints)
+			// An argument that violates a constraint does not fit the overload.
+			c.withCallOuterSubstitution(sig, func() { c.fallBackToConstraints(solution) })
 			if len(solution) == 0 {
 				continue
 			}
@@ -1096,6 +1105,10 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 	for pass := 0; pass < passes && signatureIndex == -1; pass++ {
 		c.overloadStrictAny = passes == 2 && pass == 0
 		for i, signature := range objType.CallSigs() {
+			argTypes := argTypes
+			if inSig, ok := sigArgTypes[i]; ok {
+				argTypes = inSig
+			}
 			// Check if this signature can accept the given arguments
 			var isMatching bool
 			if !acceptsArgumentCount(signature, node.Arguments) {
@@ -1530,8 +1543,9 @@ func (c *Checker) collectTypeParameterConstraintsPhase1(sig *types.Signature, ar
 // restArgsTuple is the tuple of the arguments bound to sig's rest parameter
 // when that parameter is typed by a bare type parameter and none of them is
 // a spread, else nil.
-func (c *Checker) restArgsTuple(sig *types.Signature, argTypes []types.Type) *types.TupleType {
-	if _, ok := sig.RestParameterType.(*types.TypeParameterType); !ok {
+func (c *Checker) restArgsTuple(sig *types.Signature, argTypes []types.Type) types.Type {
+	rest, ok := sig.RestParameterType.(*types.TypeParameterType)
+	if !ok {
 		return nil
 	}
 	var elems []types.Type
@@ -1542,9 +1556,17 @@ func (c *Checker) restArgsTuple(sig *types.Signature, argTypes []types.Type) *ty
 		if spread, known := c.inferSpreadArgs[i]; !known || spread {
 			return nil
 		}
-		elems = append(elems, c.rel.GetWidenedType(argTypes[i]))
+		if rest.Parameter.Const {
+			elems = append(elems, argTypes[i])
+		} else {
+			elems = append(elems, c.rel.GetWidenedType(argTypes[i]))
+		}
 	}
-	return &types.TupleType{ElementTypes: elems}
+	tuple := &types.TupleType{ElementTypes: elems}
+	if rest.Parameter.Const && !hasMutableArrayLikeMember(c.baseConstraint(rest, 0)) {
+		return types.NewReadonlyType(tuple)
+	}
+	return tuple
 }
 
 // collectRestArgConstraints infers from an argument bound to the rest
@@ -1681,6 +1703,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			argType = &types.ArrayType{ElementType: c.getSpreadElementType(argType)}
 			spreadElement.SetComputedType(argType)
 		}
+		argType = c.inConstContext(argNode, argType, parameterTypeAt(genericSig, i))
 		argTypes = append(argTypes, argType)
 		if checkerDebug {
 			debugPrintf("// [Checker Inference] Phase 1: Argument %d type: %s\n", i, argType.String())
@@ -1749,6 +1772,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 				if argType == nil {
 					argType = types.Any
 				}
+				argType = c.inConstContext(argNode, argType, parameterTypeAt(genericSig, i))
 				argTypes[i] = argType
 				if checkerDebug {
 					debugPrintf("// [Checker Inference] Phase 2: Function argument %d type: %s\n", i, argType.String())
@@ -1792,15 +1816,6 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 		paramsOnly.ReturnType = nil
 		ctxParams = c.substituteTypeParameters(&paramsOnly, fixedToConstraints).ParameterTypes
 	}
-	// An object literal's callbacks fix the type parameters with defaults
-	// to them (tsc fixes a type parameter with nothing inferred to its
-	// default): `new WritableStream({ write(chunk) {} })` types chunk any.
-	objCtxParams := genericSig.ParameterTypes
-	if fixedToDefaults := defaultedTypeParams(genericSig.TypeParameters); len(fixedToDefaults) > 0 {
-		paramsOnly := *genericSig
-		paramsOnly.ReturnType = nil
-		objCtxParams = c.substituteTypeParameters(&paramsOnly, fixedToDefaults).ParameterTypes
-	}
 	for i, argNode := range callNode.Arguments {
 		if argTypes[i] == nil {
 			if i < len(genericSig.ParameterTypes) {
@@ -1813,9 +1828,6 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 					c.inferenceArrows[arrow] = true
 					defer delete(c.inferenceArrows, arrow)
 				}
-				if _, isObj := argNode.(*parser.ObjectLiteral); isObj && i < len(objCtxParams) {
-					paramType = objCtxParams[i]
-				}
 				argContexts[argNode] = paramType
 				c.visitInferredArgument(argNode, paramType, genericSig.TypeParameters)
 			} else {
@@ -1827,6 +1839,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			if argType == nil {
 				argType = types.Any
 			}
+			argType = c.inConstContext(argNode, argType, parameterTypeAt(genericSig, i))
 			argTypes[i] = argType
 		}
 	}
@@ -1900,8 +1913,16 @@ func (c *Checker) applyTypeParameterDefaults(sig *types.Signature, solution map[
 	// Only the declared parameters: walking the signature for others would
 	// expand self-growing generics (Grow<T>'s next(): Grow<Wrap<T>>) forever.
 	for _, tp := range sig.TypeParameters {
-		if _, inferred := solution[tp]; !inferred && tp.Default != nil && !c.typeContainsTypeParameter(tp.Default) {
-			solution[tp] = tp.Default
+		if _, inferred := solution[tp]; inferred || tp.Default == nil {
+			continue
+		}
+		// A default may mention the parameters before it (`<A, B = A[]>`).
+		def := tp.Default
+		if c.typeContainsTypeParameter(def) {
+			def = c.substituteTypes(def, solutionByName(solution))
+		}
+		if !c.typeContainsTypeParameter(def) {
+			solution[tp] = def
 		}
 	}
 }
@@ -2224,8 +2245,11 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		// e.g., createSignal(0) should infer T = number, not T = 0
 		// Use DeeplyWidenType to also widen object literal properties
 		// e.g., { count: 0 } should infer T = { count: number }, not T = { count: 0 }
-		inferredType := c.rel.DeeplyWidenType(argType)
+		inferredType := c.widenCandidate(argType, pType.Parameter)
 		keepsLiteral := false
+		if pType.Parameter.Const {
+			inferredType, keepsLiteral = argType, true
+		}
 		_, isLit := argType.(*types.LiteralType)
 		if isLit && hasPrimitiveConstraint(pType.Parameter.Constraint) {
 			// `T extends string` / `K extends keyof O` keep the literal
@@ -2278,6 +2302,12 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 	case *types.TupleType:
 		// Tuple [A, B, C] matched against tuple [X, Y, Z]
 		if aTuple, isTuple := argType.(*types.TupleType); isTuple {
+			if pairs := variadicPairs(pType, aTuple); pairs != nil {
+				for _, p := range pairs {
+					constraints = append(constraints, c.collectConstraintsFromTypeSeen(p[0], p[1], seen)...)
+				}
+				return constraints
+			}
 			// Match element-by-element
 			minLen := len(pType.ElementTypes)
 			if len(aTuple.ElementTypes) < minLen {
@@ -2902,6 +2932,9 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 			})
 			return newObj
 		case *types.TupleType:
+			if typ.Variadic != nil {
+				return typ.MapVariadic(substitute, c.resolveSpread)
+			}
 			// Substitute type parameters in tuple element types
 			var newElementTypes []types.Type
 			for _, elemType := range typ.ElementTypes {
@@ -2917,6 +2950,18 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 				RestElementType:  newRestType,
 			}
 		case *types.MappedType:
+			// A homomorphic mapped type over an array or tuple maps its
+			// elements, and over a union each member.
+			byName := make(map[string]types.Type, len(solution))
+			for p, arg := range solution {
+				byName[p.Name] = arg
+			}
+			if mapped := c.mapHomomorphicOverArray(typ, byName, map[types.Type]types.Type{}); mapped != nil {
+				return mapped
+			}
+			if mapped := c.distributeHomomorphicMapped(typ, byName, map[types.Type]types.Type{}); mapped != nil {
+				return mapped
+			}
 			// Substitute type parameters in the constraint and value types
 			constraint := typ.ConstraintType
 			if keyof, ok := constraint.(*types.KeyofType); ok {
@@ -3046,7 +3091,7 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 
 	return &types.Signature{
 		TypeParameters:    sig.TypeParameters,
-		OuterSubstitution: outerSubstitutionOf(sig, solution),
+		OuterSubstitution: c.outerSubstitutionOf(sig, solution),
 		ParameterNames:    sig.ParameterNames,
 		ParameterTypes:    newParamTypes,
 		ReturnType:        newReturnType,
@@ -3062,7 +3107,7 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 // outerSubstitutionOf is the substitution a generic member signature's own
 // type parameter constraints are to be read through once solution
 // instantiates the type it belongs to (Signature.OuterSubstitution).
-func outerSubstitutionOf(sig *types.Signature, solution map[*types.TypeParameter]types.Type) map[string]types.Type {
+func (c *Checker) outerSubstitutionOf(sig *types.Signature, solution map[*types.TypeParameter]types.Type) map[string]types.Type {
 	constrained := false
 	for _, tp := range sig.TypeParameters {
 		if tp != nil && tp.Constraint != nil {
@@ -3077,7 +3122,7 @@ func outerSubstitutionOf(sig *types.Signature, solution map[*types.TypeParameter
 	for tp, t := range solution {
 		later[tp.Name] = t
 	}
-	return mergeOuterSubstitution(sig.OuterSubstitution, later)
+	return c.mergeOuterSubstitution(sig.OuterSubstitution, later)
 }
 
 // solutionByName is solution keyed by parameter name, as a lazily filled
@@ -3172,7 +3217,7 @@ func (c *Checker) substituteInSignature(sig *types.Signature, solution map[*type
 
 	return &types.Signature{
 		TypeParameters:    sig.TypeParameters,
-		OuterSubstitution: outerSubstitutionOf(sig, solution),
+		OuterSubstitution: c.outerSubstitutionOf(sig, solution),
 		ParameterNames:    sig.ParameterNames,
 		ParameterTypes:    newParamTypes,
 		ReturnType:        newReturnType,
@@ -3262,6 +3307,34 @@ func (c *Checker) handlePaseratiReflect(node *parser.CallExpression) {
 func isObjectTypeCandidate(t types.Type) bool {
 	_, ok := t.(*types.ObjectType)
 	return ok
+}
+
+// overloadArgType is the argument arg, checked without context as t, as the
+// parameter type param of a generic overload types it: a const context for a
+// const type parameter, a tuple for one constrained to a tuple.
+func (c *Checker) overloadArgType(arg parser.Expression, t, param types.Type) types.Type {
+	if t2 := c.constContextType(arg, t, param, 0); t2 != t {
+		return t2
+	}
+	lit, isArray := arg.(*parser.ArrayLiteral)
+	if _, isParam := param.(*types.TypeParameterType); !isParam || !isArray {
+		return t
+	}
+	apparent := c.apparentContextualType(param)
+	if ro, ok := apparent.(*types.ReadonlyType); ok {
+		apparent = ro.InnerType
+	}
+	if _, isTuple := apparent.(*types.TupleType); !isTuple {
+		return t
+	}
+	elems := make([]types.Type, len(lit.Elements))
+	for i, el := range lit.Elements {
+		if _, isSpread := el.(*parser.SpreadElement); isSpread || el == nil || el.GetComputedType() == nil {
+			return t
+		}
+		elems[i] = el.GetComputedType()
+	}
+	return &types.TupleType{ElementTypes: elems}
 }
 
 // overloadArgMatches reports whether argument j of the call is acceptable for
@@ -3829,17 +3902,6 @@ func (c *Checker) indexedAccessUnion(u *types.UnionType) (*types.IndexedAccessTy
 
 // constrainedTypeParams maps each type parameter with a literal-like
 // constraint to that constraint.
-// defaultedTypeParams maps the type parameters with defaults to them.
-func defaultedTypeParams(tps []*types.TypeParameter) map[*types.TypeParameter]types.Type {
-	m := map[*types.TypeParameter]types.Type{}
-	for _, tp := range tps {
-		if tp != nil && tp.Default != nil {
-			m[tp] = tp.Default
-		}
-	}
-	return m
-}
-
 func constrainedTypeParams(tps []*types.TypeParameter) map[*types.TypeParameter]types.Type {
 	m := map[*types.TypeParameter]types.Type{}
 	for _, tp := range tps {

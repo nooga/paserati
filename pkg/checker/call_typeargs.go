@@ -187,6 +187,13 @@ func (c *Checker) satisfiesConstraint(arg, constraint types.Type) bool {
 	default:
 		return false
 	}
+	// The wrapper types are interfaces: they have no implicit string index
+	// signature (`5` is no Record<string, string>).
+	for _, sig := range target.IndexSigs() {
+		if sig.KeyType == types.String {
+			return false
+		}
+	}
 	for name, want := range target.GetEffectiveProperties() {
 		if target.IsPropertyOptional(name) {
 			continue

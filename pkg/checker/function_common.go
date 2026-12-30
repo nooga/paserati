@@ -170,6 +170,9 @@ type FunctionCheckContext struct {
 	// type is inferred from them (tsc does not elaborate a block-bodied or
 	// conditional-arm arrow into its returns).
 	InferUnderContext bool
+	// KeepBodyType: the type inferred under the context is kept even where the
+	// contextual one would do.
+	KeepBodyType bool
 	// MayReturnNever: a body that cannot complete and has no return
 	// statement returns never (see inferBodyReturnType).
 	MayReturnNever bool
@@ -210,6 +213,9 @@ func (c *Checker) resolveFunctionParameters(ctx *FunctionCheckContext) (*types.S
 		for i, typeParamNode := range ctx.TypeParameters {
 			typeParam := &types.TypeParameter{
 				Name:       typeParamNode.Name.Value,
+				Const:      typeParamNode.IsConst,
+				In:         typeParamNode.IsIn,
+				Out:        typeParamNode.IsOut,
 				Constraint: types.Any,
 				Index:      i,
 			}
@@ -403,6 +409,9 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 			// Create the type parameter
 			typeParam := &types.TypeParameter{
 				Name:       typeParamNode.Name.Value,
+				Const:      typeParamNode.IsConst,
+				In:         typeParamNode.IsIn,
+				Out:        typeParamNode.IsOut,
 				Constraint: constraintType,
 				Default:    defaultType,
 			}
@@ -627,8 +636,10 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	c.currentExpectedReturnType = expectedReturnType
 	c.currentInferredReturnTypes = nil
 	outerUnchecked := c.uncheckedReturns
+	outerOfParameter := c.returnsOfParameter
 	c.uncheckedReturns = ctx.InferUnderContext && expectedReturnType != nil
-	defer func() { c.uncheckedReturns = outerUnchecked }()
+	defer func() { c.uncheckedReturns, c.returnsOfParameter = outerUnchecked, outerOfParameter }()
+	c.returnsOfParameter = c.uncheckedReturns && ctx.KeepBodyType
 	if c.uncheckedReturns {
 		c.currentInferredReturnTypes = []types.Type{}
 	}
@@ -718,7 +729,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 		if ctx.IsAsync {
 			contextType = c.getAwaitedType(contextType)
 		}
-		c.visitWithContext(exprBody, &ContextualType{ExpectedType: contextType})
+		c.visitWithContext(exprBody, &ContextualType{ExpectedType: contextType, OfParameter: c.returnsOfParameter})
 	} else {
 		c.visitFunctionBody(ctx.Body)
 	}
@@ -738,7 +749,11 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 		// The inferred type stands in for the contextual one when it fits,
 		// unless it is any or the context still names type parameters being
 		// inferred: then the body's own type is what inference needs.
-		if inferred != types.Any && !c.typeContainsTypeParameter(expectedReturnType) && c.rel.IsAssignable(inferred, expectedReturnType) {
+		if lit, ok := inferred.(*types.LiteralType); ok && ctx.KeepBodyType {
+			if !literalKeptByContext(lit, expectedReturnType) {
+				inferred = c.rel.GetWidenedType(lit)
+			}
+		} else if !ctx.KeepBodyType && inferred != types.Any && !c.typeContainsTypeParameter(expectedReturnType) && c.rel.IsAssignable(inferred, expectedReturnType) {
 			inferred = expectedReturnType
 		}
 		finalReturnType = inferred

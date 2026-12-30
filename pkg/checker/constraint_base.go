@@ -2,6 +2,7 @@ package checker
 
 import (
 	"reflect"
+	"slices"
 
 	"github.com/nooga/paserati/pkg/types"
 )
@@ -12,7 +13,7 @@ import (
 // substitution types make it.
 func (c *Checker) withTrueBranchConstraint(checkType, extendsType types.Type, fn func()) {
 	tp, ok := checkType.(*types.TypeParameterType)
-	if !ok || tp.Parameter == nil || extendsType == nil || mentionsInfer(extendsType) {
+	if !ok || tp.Parameter == nil || extendsType == nil || types.MentionsInfer(extendsType) {
 		fn()
 		return
 	}
@@ -23,27 +24,6 @@ func (c *Checker) withTrueBranchConstraint(checkType, extendsType types.Type, fn
 	c.trueBranchConstraints[p] = append(c.trueBranchConstraints[p], extendsType)
 	defer func() { c.trueBranchConstraints[p] = c.trueBranchConstraints[p][:len(c.trueBranchConstraints[p])-1] }()
 	fn()
-}
-
-// mentionsInfer reports whether t is or directly holds an `infer` placeholder.
-func mentionsInfer(t types.Type) bool {
-	switch tt := t.(type) {
-	case *types.InferType:
-		return true
-	case *types.UnionType:
-		for _, m := range tt.Types {
-			if mentionsInfer(m) {
-				return true
-			}
-		}
-	case *types.IntersectionType:
-		for _, m := range tt.Types {
-			if mentionsInfer(m) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // baseConstraint is what a generic type argument is known to be, for checking
@@ -90,6 +70,9 @@ func (c *Checker) baseConstraint(t types.Type, depth int) types.Type {
 		if r := c.indexedMappedConstraint(t); r != t {
 			return c.baseConstraint(r, depth+1)
 		}
+		if r := c.simplifiedIndexedAccess(tt, depth); r != nil {
+			return c.baseConstraint(r, depth+1)
+		}
 		obj := c.baseConstraint(tt.ObjectType, depth+1)
 		idx := c.baseConstraint(tt.IndexType, depth+1)
 		if obj == nil || idx == nil {
@@ -109,7 +92,7 @@ func (c *Checker) baseConstraint(t types.Type, depth int) types.Type {
 		}
 		// Opts[keyof T] (T[K] of `[K in keyof T]` with T extends Opts) reads
 		// Opts's string index signature.
-		if _, isKeyof := idx.(*types.KeyofType); isKeyof {
+		if mentionsKeyof(idx) {
 			if o, ok := obj.(*types.ObjectType); ok {
 				for _, sig := range o.IndexSigs() {
 					if sig.KeyType == types.String {
@@ -126,7 +109,7 @@ func (c *Checker) baseConstraint(t types.Type, depth int) types.Type {
 		// (`TOptions['errorFormatter'] extends ErrorFormatter<any, infer S>
 		// ? S : DefaultErrorShape` against an ErrorFormatter<C, any>).
 		trueType := tt.TrueType
-		if !mentionsInfer(trueType) {
+		if !types.MentionsInfer(trueType) {
 			// Nothing to infer (and inferring is costly).
 		} else if inferred, done := c.conditionalTrueConstraints[tt]; done {
 			trueType = inferred
@@ -151,7 +134,7 @@ func (c *Checker) baseConstraint(t types.Type, depth int) types.Type {
 			}
 		}
 		var tb types.Type
-		if (trueType == tt.CheckType || trueType.Equals(tt.CheckType)) && !mentionsInfer(tt.ExtendsType) {
+		if (trueType == tt.CheckType || trueType.Equals(tt.CheckType)) && !types.MentionsInfer(tt.ExtendsType) {
 			// The check type in its own true branch is known to extend the
 			// extends type (tsc's substitution type): `V extends Proc ? V`
 			// is a Proc.
@@ -188,6 +171,61 @@ func (c *Checker) baseConstraint(t types.Type, depth int) types.Type {
 		}
 	}
 	return t
+}
+
+// simplifiedIndexedAccess is the access of a generic mapped type or of an
+// intersection holding one, read through its parts (tsc's
+// getSimplifiedIndexedAccessType): `{ [K in C]: X }[I]` is X with K bound to
+// I, and `(A & B)[I]` is `A[I] & B[I]`. nil when ia is neither.
+func (c *Checker) simplifiedIndexedAccess(ia *types.IndexedAccessType, depth int) types.Type {
+	switch obj := ia.ObjectType.(type) {
+	case *types.MappedType:
+		if obj.NameType != nil || obj.ValueType == nil {
+			return nil
+		}
+		value := c.substituteTypes(obj.ValueType, map[string]types.Type{obj.TypeParameter: ia.IndexType})
+		if obj.OptionalModifier == "+" {
+			return types.NewUnionType(value, types.Undefined)
+		}
+		return value
+	case *types.IntersectionType:
+		if !slices.ContainsFunc(obj.Types, isGenericObject) {
+			return nil
+		}
+		members := make([]types.Type, len(obj.Types))
+		for i, m := range obj.Types {
+			members[i] = c.baseConstraint(&types.IndexedAccessType{ObjectType: m, IndexType: ia.IndexType}, depth+1)
+			if members[i] == nil {
+				return nil
+			}
+		}
+		return types.NewIntersectionType(members...)
+	}
+	return nil
+}
+
+// isGenericObject reports whether t is an object type only a type argument
+// gives: a type parameter, an access, or a mapped type not expanded yet.
+func isGenericObject(t types.Type) bool {
+	switch t.(type) {
+	case *types.TypeParameterType, *types.IndexedAccessType, *types.MappedType, *types.ConditionalType:
+		return true
+	}
+	return false
+}
+
+// mentionsKeyof reports whether every value of the index type t is a key some
+// `keyof` gives: `keyof T`, or one narrowed by a filter (`keyof T & "a"`).
+func mentionsKeyof(t types.Type) bool {
+	switch tt := t.(type) {
+	case *types.KeyofType:
+		return true
+	case *types.IntersectionType:
+		return slices.ContainsFunc(tt.Types, mentionsKeyof)
+	case *types.UnionType:
+		return !slices.ContainsFunc(tt.Types, func(m types.Type) bool { return !mentionsKeyof(m) })
+	}
+	return false
 }
 
 // satisfiesTypeArgConstraint reports whether a type argument satisfies its
@@ -335,15 +373,45 @@ func (c *Checker) withCallOuterSubstitution(sig *types.Signature, fn func()) {
 	fn()
 }
 
+// ofUnconstrainedMarker reports whether ia reads from one of the parameters
+// made to relate generics with, constrained by nothing: elsewhere such a
+// parameter counts as any, but these are only what they are.
+func ofUnconstrainedMarker(ia *types.IndexedAccessType) bool {
+	object := ia.ObjectType
+	for {
+		switch t := object.(type) {
+		case *types.IndexedAccessType:
+			object = t.ObjectType
+		case *types.TypeParameterType:
+			if t.Parameter == nil || !t.Parameter.Canonical {
+				return false
+			}
+			if t.Parameter.Constraint == nil || t.Parameter.Constraint == types.Unknown {
+				return true
+			}
+			object = t.Parameter.Constraint
+		default:
+			return false
+		}
+	}
+}
+
 // indexedAccessConstraint is the relation's IndexedConstraint: ia's base
 // constraint, worked out once at a time (computing it relates types too).
 func (c *Checker) indexedAccessConstraint(ia *types.IndexedAccessType) types.Type {
 	if c.inIndexedConstraint {
 		return nil
 	}
+	if ofUnconstrainedMarker(ia) {
+		return nil
+	}
 	c.inIndexedConstraint = true
 	defer func() { c.inIndexedConstraint = false }()
-	return c.baseConstraint(ia, 0)
+	base := c.baseConstraint(ia, 0)
+	if again, ok := base.(*types.IndexedAccessType); ok && again.Equals(ia) {
+		return nil // circular: `T["x"]` with T extends { x: Map<T["x"]> }
+	}
+	return base
 }
 
 // suspendIndexedConstraint keeps the relation from relating indexed accesses

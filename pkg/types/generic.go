@@ -12,6 +12,11 @@ type TypeParameter struct {
 	Constraint Type   // Optional constraint (e.g., T extends string), nil if unconstrained
 	Default    Type   // Optional default type (e.g., T = string), nil if no default
 	Index      int    // Position in the type parameter list (0-based)
+	// Const is the `const` modifier: arguments inferred from are typed as if
+	// written `as const`.
+	Const bool
+	// In and Out are the variance annotations.
+	In, Out bool
 	// Canonical marks a fresh copy standing for a generic target
 	// signature's own parameter while relating it (tsc's canonical
 	// signature): it is related only to itself, never matched by name.
@@ -274,6 +279,7 @@ func substituteTypeMemo(t Type, substitutions map[*TypeParameter]Type, memo map[
 		memo[t] = newObj
 		newObj.ClassMeta = t.ClassMeta
 		newObj.IsInterface = t.IsInterface
+		newObj.Instantiates = t.Instantiates
 		if source, inner, lazy := t.LazySource(); lazy {
 			// t's own members are still to be filled in, so the copy's are
 			// too: reading them here would go on without end through generics
@@ -329,6 +335,9 @@ func substituteTypeMemo(t Type, substitutions map[*TypeParameter]Type, memo map[
 	// where they are used (a call returning zod's objectOutputType<Shape>
 	// left Shape inside its mapped and conditional parts).
 	case *TupleType:
+		if t.Variadic != nil {
+			return t.MapVariadic(func(e Type) Type { return substituteTypeMemo(e, substitutions, memo) }, resolveNoSpread)
+		}
 		elems := make([]Type, len(t.ElementTypes))
 		for i, e := range t.ElementTypes {
 			elems[i] = substituteTypeMemo(e, substitutions, memo)
@@ -652,17 +661,16 @@ func substituteMemberSignature(sig *Signature, substitutions map[*TypeParameter]
 			for _, tp := range sig.TypeParameters {
 				delete(inner, tp)
 			}
-			return substituteSignatureMemo(sig, inner, make(map[*ObjectType]*ObjectType))
+			out := substituteSignatureMemo(sig, inner, make(map[*ObjectType]*ObjectType))
+			out.TypeParameters = sig.TypeParameters
+			return out
 		}
 	}
-	// FIXME: the member's own type parameters are dropped here, so the
-	// method `pipeThrough<T>` of an instantiated `ReadableStream<number>`
-	// loses T. Keeping them (out.TypeParameters = sig.TypeParameters) makes
-	// relating types with overloaded generic methods (tRPC's Observable.pipe)
-	// blow up exponentially: each erasure copies the instantiations afresh,
-	// so no related pair repeats. Needs canonical signatures (tsc relates
-	// generic signatures without erasing) or interned instantiations first.
-	return substituteSignatureMemo(sig, substitutions, memo)
+	out := substituteSignatureMemo(sig, substitutions, memo)
+	if out != nil {
+		out.TypeParameters = sig.TypeParameters
+	}
+	return out
 }
 
 func substituteSignatureMemo(sig *Signature, substitutions map[*TypeParameter]Type, memo map[*ObjectType]*ObjectType) *Signature {
@@ -720,7 +728,7 @@ func mentionsSubstituted(t Type, substitutions map[*TypeParameter]Type, memo map
 			return done != o
 		}
 	}
-	w := &mentionWalker{params: substitutions, memo: memo, index: map[*ObjectType]int{}, onStack: map[*ObjectType]bool{}}
+	w := &mentionWalker{params: substitutions, memo: memo, exact: true, index: map[*ObjectType]int{}, onStack: map[*ObjectType]bool{}}
 	if w.mentions(t) {
 		// What is left on the stack reaches an object on the path to the
 		// mention, so it mentions a parameter too.
@@ -750,6 +758,9 @@ func mentionsTypeParameter(t Type, params map[*TypeParameter]Type, visited map[T
 type mentionWalker struct {
 	params  map[*TypeParameter]Type
 	visited map[Type]bool
+	// exact asks what substituteTypeMemo would change, rather than what might
+	// depend on params once resolved.
+	exact bool
 
 	memo    map[*ObjectType]*ObjectType
 	index   map[*ObjectType]int
@@ -798,6 +809,11 @@ func (w *mentionWalker) mentions(t Type) bool {
 		w.visited[t] = true
 		return w.objectMembers(tt)
 	case *TupleType:
+		for _, e := range tt.Variadic {
+			if w.mentions(e.Type) {
+				return true
+			}
+		}
 		for _, e := range tt.ElementTypes {
 			if w.mentions(e) {
 				return true
@@ -834,6 +850,9 @@ func (w *mentionWalker) mentions(t Type) bool {
 			}
 		}
 	default:
+		if w.exact {
+			return false // a kind substituteTypeMemo leaves as it is
+		}
 		// Other types are conservatively treated as possibly mentioning the
 		// parameters.
 		switch t.(type) {
@@ -919,7 +938,23 @@ func (w *mentionWalker) lazyMembers(tt, source *ObjectType, substitution map[str
 	case len(w.params):
 		return w.mentions(source)
 	}
-	return mentionsTypeParameter(source, left, map[Type]bool{})
+	inner := &mentionWalker{params: left, visited: map[Type]bool{}, exact: w.exact}
+	return inner.mentions(source)
+}
+
+// declaredBy reports whether every parameter looked for is one sig declares
+// itself: within sig they are its own, not the ones being replaced.
+func (w *mentionWalker) declaredBy(sig *Signature) bool {
+	if len(sig.TypeParameters) < len(w.params) {
+		return false
+	}
+	own := 0
+	for _, tp := range sig.TypeParameters {
+		if _, ok := w.params[tp]; ok {
+			own++
+		}
+	}
+	return own > 0 && own == len(w.params)
 }
 
 func (w *mentionWalker) objectMembers(tt *ObjectType) bool {
@@ -952,6 +987,9 @@ func (w *mentionWalker) objectMembers(tt *ObjectType) bool {
 	}
 	for _, sigs := range [][]*Signature{tt.CallSigs(), tt.ConstructSigs()} {
 		for _, sig := range sigs {
+			if w.declaredBy(sig) {
+				continue
+			}
 			for _, p := range sig.ParameterTypes {
 				if w.mentions(p) {
 					return true

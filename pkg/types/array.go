@@ -64,9 +64,25 @@ type TupleType struct {
 	// Only the pattern of a conditional type has them; elsewhere such a
 	// tuple is still approximated by any[].
 	Trailing []Type
+	// Variadic are the elements as written while a spread among them still
+	// depends on a type parameter ([...T, string]). The other fields are then
+	// what is known of the tuple; substituting recomputes it from these.
+	Variadic []TupleElement
 }
 
 func (tt *TupleType) String() string {
+	if tt.Variadic != nil {
+		parts := make([]string, len(tt.Variadic))
+		for i, e := range tt.Variadic {
+			parts[i] = e.Type.String()
+			if e.Spread {
+				parts[i] = "..." + parts[i]
+			} else if e.Optional {
+				parts[i] += "?"
+			}
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	}
 	var elements strings.Builder
 	elements.WriteString("[")
 
@@ -152,6 +168,15 @@ func (tt *TupleType) equalsIn(other Type, s *equalsState) bool {
 	}
 	if tt.RestElementType != nil && !equalsIn(tt.RestElementType, otherTt.RestElementType, s) {
 		return false // Rest element types differ
+	}
+	if len(tt.Variadic) != len(otherTt.Variadic) {
+		return false
+	}
+	for i, e := range tt.Variadic {
+		o := otherTt.Variadic[i]
+		if e.Spread != o.Spread || e.Optional != o.Optional || !equalsIn(e.Type, o.Type, s) {
+			return false
+		}
 	}
 	if len(tt.Trailing) != len(otherTt.Trailing) {
 		return false
