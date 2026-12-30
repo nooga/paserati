@@ -1032,13 +1032,8 @@ func (c *Checker) Relation() *types.Relation {
 func newRelation(globalEnv *Environment) *types.Relation {
 	return &types.Relation{
 		StrictNullChecks: true, // matches the checker's strictNullChecks default
-		PrimitivePrototypeMembers: func(kind string) map[string]types.Type {
-			if proto, ok := globalEnv.primitivePrototypes[kind]; ok {
-				return proto.Props()
-			}
-			return nil
-		},
-		PrototypeMethods: globalEnv.GetPrimitivePrototypeMethodType,
+		PrimitivePrototypeMembers: globalEnv.prototypeMembers,
+		PrototypeMethods:          globalEnv.GetPrimitivePrototypeMethodType,
 	}
 }
 

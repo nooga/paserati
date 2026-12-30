@@ -22,8 +22,9 @@ type Relation struct {
 	StrictFunctionTypes bool
 
 	// PrimitivePrototypeMembers supplies the members of a primitive's wrapper
-	// prototype ("string", "number", "boolean", "bigint", "array").
-	PrimitivePrototypeMembers func(kind string) map[string]Type
+	// prototype ("string", "number", "boolean", "bigint", "array"), the array
+	// one's for element when that is not nil.
+	PrimitivePrototypeMembers func(kind string, element Type) map[string]Type
 
 	// PrototypeMethods resolves a method on a primitive's prototype
 	// ("string", "number", "array", "object", ...).

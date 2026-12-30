@@ -1816,9 +1816,13 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 		case *types.ObjectType:
 		case *types.ArrayType, *types.TupleType:
 			// `readonly T[]` reads like `T[]` minus the mutators (#637).
-			if readonlyArrayMutators[propertyName] {
+			if c.onlyMutableArraysHave(propertyName) {
 				c.reportPropertyNotFound(node.Property, node.Object, propertyName, ro.String())
 				node.SetComputedType(types.Any) // already reported; don't cascade
+				return
+			}
+			if member := c.globalEnvironment().declaredArrayMember("ReadonlyArray", propertyName); member != nil {
+				node.SetComputedType(c.instantiateGenericMethod(member, arrayElement(ro.InnerType)))
 				return
 			}
 			widenedObjectType = ro.InnerType

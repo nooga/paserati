@@ -258,6 +258,11 @@ func (e *Environment) GetPrimitivePrototypeMethodType(primitiveName, methodName 
 				if methodType, found := prototypeType.Props()[methodName]; found {
 					return methodType
 				}
+				if primitiveName == "array" {
+					if member := current.declaredArrayMember("Array", methodName); member != nil {
+						return member
+					}
+				}
 				// Every apparent type ends in Object.prototype
 				// (`(1).hasOwnProperty("x")`), as tsc's lookup falls back
 				// to the global Object type.
@@ -825,8 +830,8 @@ func (e *Environment) ResolveWithFallback(name string) (types.Type, bool, bool) 
 func (e *Environment) PrimitivePrototypeNames(primitiveName string) []string {
 	for current := e; current != nil; current = current.outer {
 		if current.primitivePrototypes != nil {
-			if proto, ok := current.primitivePrototypes[primitiveName]; ok {
-				return types.SortedPropertyNames(proto.Props())
+			if members := current.prototypeMembers(primitiveName, nil); members != nil {
+				return types.SortedPropertyNames(members)
 			}
 			return nil
 		}
