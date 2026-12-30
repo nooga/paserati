@@ -105,7 +105,7 @@ func (w *closedWalk) foreign(t types.Type, names []string) bool {
 	case *types.IntersectionType:
 		return w.any(tt.Types, names)
 	case *types.TupleType:
-		return w.any(tt.ElementTypes, names) || w.foreign(tt.RestElementType, names)
+		return w.any(tt.ElementTypes, names) || w.foreign(tt.RestElementType, names) || w.any(tt.Trailing, names)
 	case *types.KeyofType:
 		return w.foreign(tt.OperandType, names)
 	case *types.IndexedAccessType:
@@ -238,6 +238,9 @@ func collectInferTypeNames(t types.Type, names *[]string, seen map[types.Type]bo
 			collectInferTypeNames(m, names, seen)
 		}
 		collectInferTypeNames(tt.RestElementType, names, seen)
+		for _, m := range tt.Trailing {
+			collectInferTypeNames(m, names, seen)
+		}
 	case *types.TemplateLiteralType:
 		for _, p := range tt.Parts {
 			collectInferTypeNames(p.Type, names, seen)

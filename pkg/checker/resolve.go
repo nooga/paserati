@@ -691,6 +691,17 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 
 	// --- NEW: Handle TupleTypeExpression ---
 	case *parser.TupleTypeExpression:
+		if node.Unmodelled || len(node.Trailing) > 0 && !node.InPattern {
+			return &types.ArrayType{ElementType: types.Any}
+		}
+		var trailing []types.Type
+		for _, t := range node.Trailing {
+			tt := c.resolveTypeAnnotation(t)
+			if tt == nil {
+				return nil
+			}
+			trailing = append(trailing, tt)
+		}
 		elementTypes := []types.Type{}
 		seenOptionalElement := false
 		for i, elemNode := range node.ElementTypes {
@@ -732,7 +743,12 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 					elementTypes = append(elementTypes, et)
 					flags = append(flags, i < len(rt.OptionalElements) && rt.OptionalElements[i])
 				}
-				tupleType := &types.TupleType{ElementTypes: elementTypes, OptionalElements: flags, RestElementType: rt.RestElementType}
+				tupleType := &types.TupleType{ElementTypes: elementTypes, OptionalElements: flags, RestElementType: rt.RestElementType, Trailing: trailing}
+				if rt.RestElementType == nil && len(trailing) > 0 {
+					tupleType.ElementTypes = append(tupleType.ElementTypes, trailing...)
+					tupleType.OptionalElements = append(tupleType.OptionalElements, make([]bool, len(trailing))...)
+					tupleType.Trailing = nil
+				}
 				node.SetComputedType(tupleType)
 				return tupleType
 			case *types.InferType:
@@ -741,7 +757,7 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 				restElementType = rt
 			case *types.TypeParameterType:
 				// [...T] is T (a variadic rest parameter's `...l: [...T]`).
-				if len(elementTypes) == 0 {
+				if len(elementTypes) == 0 && len(trailing) == 0 {
 					node.SetComputedType(rt)
 					return rt
 				}
@@ -765,6 +781,7 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 			ElementTypes:     elementTypes,
 			OptionalElements: node.OptionalFlags, // Copy the optional flags directly
 			RestElementType:  restElementType,
+			Trailing:         trailing,
 		}
 		return tupleType
 
@@ -2324,6 +2341,9 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 		if typ.RestElementType != nil {
 			newRest = c.substituteTypesWithVisited(typ.RestElementType, substitution, visited)
 		}
+		trailing := types.MapTypes(typ.Trailing, func(e types.Type) types.Type {
+			return c.substituteTypesWithVisited(e, substitution, visited)
+		})
 		// [H, ...T] with T a tuple spreads its elements.
 		if spread, ok := newRest.(*types.TupleType); ok {
 			flags := make([]bool, len(newElementTypes), len(newElementTypes)+len(spread.ElementTypes))
@@ -2332,9 +2352,15 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 				newElementTypes = append(newElementTypes, e)
 				flags = append(flags, i < len(spread.OptionalElements) && spread.OptionalElements[i])
 			}
-			return &types.TupleType{ElementTypes: newElementTypes, OptionalElements: flags, RestElementType: spread.RestElementType}
+			if spread.RestElementType == nil {
+				// [...[A, B], C] has no rest left for C to follow.
+				newElementTypes = append(newElementTypes, trailing...)
+				flags = append(flags, make([]bool, len(trailing))...)
+				trailing = nil
+			}
+			return &types.TupleType{ElementTypes: newElementTypes, OptionalElements: flags, RestElementType: spread.RestElementType, Trailing: trailing}
 		}
-		return &types.TupleType{ElementTypes: newElementTypes, OptionalElements: typ.OptionalElements, RestElementType: newRest}
+		return &types.TupleType{ElementTypes: newElementTypes, OptionalElements: typ.OptionalElements, RestElementType: newRest, Trailing: trailing}
 
 	case *types.MappedType:
 		// A homomorphic mapped type over an array or tuple maps its elements.
@@ -3984,6 +4010,7 @@ func (c *Checker) substituteTypeParameterInTypeMemo(targetType types.Type, param
 			ElementTypes:     elementTypes,
 			OptionalElements: append([]bool(nil), typ.OptionalElements...),
 			RestElementType:  recur(typ.RestElementType),
+			Trailing:         types.MapTypes(typ.Trailing, recur),
 		}
 
 	case *types.ObjectType:
@@ -4555,6 +4582,19 @@ func (c *Checker) tryInferTuple(checkType types.Type, et *types.TupleType, infer
 	default:
 		return c.rel.IsAssignable(checkType, et)
 	}
+	if len(et.Trailing) > 0 {
+		// [...infer I, X] matches X against the last element.
+		head, pattern, pairs, ok := et.WithoutTrailing(src)
+		if !ok {
+			return false
+		}
+		for _, p := range pairs {
+			if !c.tryInferTypes(p[0], p[1], inferences) {
+				return false
+			}
+		}
+		src, et = head, pattern
+	}
 	n := len(et.ElementTypes)
 	for i := 0; i < n; i++ {
 		if i >= len(src.ElementTypes) {
@@ -4811,6 +4851,9 @@ func inferNamesNear(t types.Type, depth int, names []string, first bool) []strin
 			next(m)
 		}
 		next(tt.RestElementType)
+		for _, m := range tt.Trailing {
+			next(m)
+		}
 	case *types.IndexedAccessType:
 		next(tt.ObjectType)
 		next(tt.IndexType)
@@ -4940,6 +4983,9 @@ func genericParamsOf(sides ...types.Type) map[string]bool {
 				walk(e, depth+1)
 			}
 			walk(tt.RestElementType, depth+1)
+			for _, e := range tt.Trailing {
+				walk(e, depth+1)
+			}
 		case *types.ArrayType:
 			walk(tt.ElementType, depth+1)
 		case *types.ReadonlyType:
@@ -5124,6 +5170,7 @@ func (c *Checker) substituteInType(typ types.Type, substitutions map[string]type
 			ElementTypes:     elementTypes,
 			OptionalElements: append([]bool(nil), t.OptionalElements...),
 			RestElementType:  c.substituteInType(t.RestElementType, substitutions),
+			Trailing:         types.MapTypes(t.Trailing, func(e types.Type) types.Type { return c.substituteInType(e, substitutions) }),
 		}
 
 	case *types.ObjectType:
@@ -5909,6 +5956,11 @@ func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visit
 			mayMentionTypeParamNamesAt(tt.IndexType, names, visited, shadowed, depth+1)
 	case *types.TupleType:
 		for _, e := range tt.ElementTypes {
+			if mayMentionTypeParamNamesAt(e, names, visited, shadowed, depth+1) {
+				return true
+			}
+		}
+		for _, e := range tt.Trailing {
 			if mayMentionTypeParamNamesAt(e, names, visited, shadowed, depth+1) {
 				return true
 			}

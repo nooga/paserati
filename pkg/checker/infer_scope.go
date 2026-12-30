@@ -11,12 +11,16 @@ import (
 
 // collectInferNames lists the type parameters a conditional type's extends
 // clause declares with `infer X`. They are in scope in the true branch only.
-func collectInferNames(node parser.Expression) []string {
+// lost are those written only inside a variadic tuple the tuple type cannot
+// express, which nothing can be inferred to. It marks the clause's tuples as
+// patterns.
+func collectInferNames(node parser.Expression) (names, lost []string) {
 	if node == nil {
-		return nil
+		return nil, nil
 	}
 	seen := map[string]bool{}
-	var names []string
+	inLost := false
+	lostSeen := map[string]bool{}
 	visited := map[uintptr]bool{}
 	var walk func(v reflect.Value)
 	walk = func(v reflect.Value) {
@@ -38,11 +42,20 @@ func collectInferNames(node parser.Expression) []string {
 			}
 			visited[v.Pointer()] = true
 			if ite, ok := v.Interface().(*parser.InferTypeExpression); ok {
-				if ite.TypeParameter != "" && !seen[ite.TypeParameter] {
+				if inLost {
+					lostSeen[ite.TypeParameter] = true
+				} else if ite.TypeParameter != "" && !seen[ite.TypeParameter] {
 					seen[ite.TypeParameter] = true
 					names = append(names, ite.TypeParameter)
 				}
 				return
+			}
+			if tuple, ok := v.Interface().(*parser.TupleTypeExpression); ok {
+				tuple.InPattern = true
+				if tuple.Unmodelled && !inLost {
+					inLost = true
+					defer func() { inLost = false }()
+				}
 			}
 			walk(elem)
 		case reflect.Struct:
@@ -65,15 +78,20 @@ func collectInferNames(node parser.Expression) []string {
 	}
 	walk(reflect.ValueOf(node))
 	sort.Strings(names)
-	return names
+	for name := range lostSeen {
+		if !seen[name] {
+			lost = append(lost, name)
+		}
+	}
+	return names, lost
 }
 
 // withInferScope resolves fn with the infer type parameters of extendsType
 // bound as InferType placeholders, which type substitution replaces once the
 // conditional type is evaluated.
 func (c *Checker) withInferScope(extendsType parser.Expression, fn func()) {
-	names := collectInferNames(extendsType)
-	if len(names) == 0 {
+	names, lost := collectInferNames(extendsType)
+	if len(names) == 0 && len(lost) == 0 {
 		fn()
 		return
 	}
@@ -81,6 +99,11 @@ func (c *Checker) withInferScope(extendsType parser.Expression, fn func()) {
 	c.env = NewEnclosedEnvironment(saved)
 	for _, name := range names {
 		c.env.DefineTypeAlias(name, &types.InferType{TypeParameter: name})
+	}
+	for _, name := range lost {
+		// FIXME: the tuple itself is approximated by any[] (see
+		// parser.TupleTypeExpression.Unmodelled), and so are its parts.
+		c.env.DefineTypeAlias(name, types.Any)
 	}
 	defer func() { c.env = saved }()
 	fn()
