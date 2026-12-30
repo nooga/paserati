@@ -2059,7 +2059,14 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	c.deferredMethodBodies = nil
 	enums := c.deferTopLevelEnums(program.Statements)
 	debugPrintf("\n// --- Checker - Pass 1: Defining Type Aliases, Interfaces, Classes, and Processing Imports ---\n")
+	c.checkAugmentationsFirst(program, func(stmt parser.Statement) {
+		nodesProcessedPass1[stmt] = true
+		nodesProcessedPass2[stmt] = true
+	})
 	for _, stmt := range program.Statements {
+		if nodesProcessedPass1[stmt] {
+			continue // an import or augmentation checked first
+		}
 		debugPrintf("// [Checker Pass 1] Examining statement type: %T\n", stmt)
 		if aliasStmt, ok := stmt.(*parser.TypeAliasStatement); ok {
 			debugPrintf("// [Checker Pass 1] Processing Type Alias: %s\n", aliasStmt.Name.Value)
@@ -6477,8 +6484,9 @@ func (c *Checker) GetModuleExports() map[string]types.Type {
 	debugPrintf("// [Checker GetModuleExports] Called. moduleEnv=%v\n", c.moduleEnv != nil)
 	if c.moduleEnv != nil {
 		exports := c.moduleEnv.GetAllExports()
-		for _, ns := range c.takeAugmentations(c.moduleEnv.ModulePath) {
-			c.mergeAugmentation(exports, ns)
+		augmentations := c.takeAugmentations(c.moduleEnv.ModulePath)
+		for i := range augmentations {
+			c.mergeAugmentation(exports, &augmentations[i])
 		}
 		if checkerDebug {
 			debugPrintf("// [Checker GetModuleExports] Returning %d exports\n", len(exports))

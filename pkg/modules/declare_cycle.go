@@ -23,6 +23,9 @@ type EarlyExporter interface {
 	// module and can be resolved now, or have to be, and reports whether
 	// there were any.
 	SettleHeritages(force HeritageForce) (progress bool)
+	// MergeEarlyAugmentations merges what the module's `declare module`
+	// blocks add to modules that are still being checked.
+	MergeEarlyAugmentations()
 }
 
 // HeritageForce is which of the extends clauses that wait for another
@@ -151,6 +154,9 @@ func (ml *moduleLoader) settlePaused(declared EarlyExporter) {
 	for settle(ForceNone) || settle(ForceArguments) {
 	}
 	settle(ForceAll)
+	for _, c := range checkers {
+		c.MergeEarlyAugmentations()
+	}
 }
 
 // finish resumes the paused check and returns its diagnostics.

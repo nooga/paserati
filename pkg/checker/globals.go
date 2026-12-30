@@ -26,7 +26,7 @@ type GlobalDeclarations struct {
 
 	// augmentations are the module augmentations waiting for their target
 	// module's exports, by the target's resolved path (see augment.go).
-	augmentations map[string][]*types.NamespaceType
+	augmentations map[string][]moduleAugmentation
 
 	// ambient are the modules ambient module declarations declare, by name
 	// (see ambient_modules.go).
@@ -205,6 +205,17 @@ func (g *GlobalDeclarations) inheritLate(base, derived *types.ObjectType, seen m
 		return
 	}
 	seen[derived] = true
+	if !inheritMissing(base, derived) {
+		return
+	}
+	for _, next := range g.derived[derived] {
+		g.inheritLate(derived, next, seen)
+	}
+}
+
+// inheritMissing gives derived the members of base it lacks. It reports
+// whether there were any.
+func inheritMissing(base, derived *types.ObjectType) bool {
 	added := false
 	view := base.UnboundView()
 	template := derived.HoldsThisUnbound() || len(derived.GenericArgs) > 0
@@ -221,14 +232,12 @@ func (g *GlobalDeclarations) inheritLate(base, derived *types.ObjectType, seen m
 			derived.OptionalProps()[name] = true
 		}
 		setReadonlyProperty(derived, name, base.ReadOnlyProps()[name])
+		if base.StringKeyNames()[name] {
+			derived.NoteStringKey(name)
+		}
 		added = true
 	}
-	if !added {
-		return
-	}
-	for _, next := range g.derived[derived] {
-		g.inheritLate(derived, next, seen)
-	}
+	return added
 }
 
 // libInterfaceValue is the lib global whose type lib.d.ts declares as the
