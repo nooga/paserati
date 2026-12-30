@@ -538,9 +538,8 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 				// We can resolve this to a concrete property name
 				interfaceType.SetProperty(computedName, propType)
 				setReadonlyProperty(interfaceType, computedName, prop.Readonly)
-				if prop.Optional {
-					optionalProperties[computedName] = true
-				}
+				// False too: a base may have it optional.
+				optionalProperties[computedName] = prop.Optional
 				if checkerDebug {
 					debugPrintf("// [Checker Interface P1] Interface '%s' has computed property '%s': %s\n",
 						node.Name.Value, computedName, propType.String())
@@ -613,12 +612,8 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 			}
 
 			// Track optional properties
-			if prop.Optional {
-				optionalProperties[prop.Name.Value] = true
-			} else {
-				// Explicitly mark as not optional in case it was inherited as optional
-				optionalProperties[prop.Name.Value] = false
-			}
+			// False too: a base may have it optional.
+			optionalProperties[prop.Name.Value] = prop.Optional
 		}
 	}
 
@@ -919,9 +914,8 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 			if computedName := c.extractConstantPropertyName(prop.ComputedName); computedName != "" {
 				bodyType.SetProperty(computedName, propType)
 				setReadonlyProperty(bodyType, computedName, prop.Readonly)
-				if prop.Optional {
-					optionalProperties[computedName] = true
-				}
+				// False too: a base may have it optional.
+				optionalProperties[computedName] = prop.Optional
 			} else {
 				keyType := types.String
 				if c.computedKeyIsSymbol(prop.ComputedName) {
@@ -961,9 +955,8 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 			if prop.WriteType != nil {
 				c.setAccessorWriteType(bodyType, prop.Name.Value, c.resolveTypeAnnotation(prop.WriteType))
 			}
-			if prop.Optional {
-				optionalProperties[prop.Name.Value] = true
-			}
+			// False too: a base may have it optional.
+			optionalProperties[prop.Name.Value] = prop.Optional
 		}
 	}
 
