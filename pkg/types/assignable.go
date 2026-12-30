@@ -1853,6 +1853,21 @@ func (r *Relation) indexSignaturesRelated(sourceObj, targetObj *ObjectType, sour
 	return r.indexSignaturesRelatedBy(sourceObj, targetObj, sourceProps, r.isAssignable)
 }
 
+// symbolMemberRelated reports whether source, if it has the member named by the
+// unique symbol target stands for, has it with a related type.
+// FIXME: tsc rejects a source without the member too.
+func symbolMemberRelated(source *ObjectType, target *IndexSignature, related func(source, target Type) bool) bool {
+	if target == nil || target.SymbolName == "" || target.KeyType != Symbol || target.ValueType == nil {
+		return true
+	}
+	for _, sig := range source.IndexSigs() {
+		if sig != nil && sig.SymbolName == target.SymbolName && sig.KeyType == Symbol && sig.ValueType != nil {
+			return related(sig.ValueType, target.ValueType)
+		}
+	}
+	return true
+}
+
 // isSymbolName reports whether name is the key of a member named by a symbol.
 func isSymbolName(name string) bool {
 	return strings.HasPrefix(name, "@@symbol:")
@@ -1866,6 +1881,9 @@ func (r *Relation) indexSignaturesRelatedBy(sourceObj, targetObj *ObjectType, so
 		hasStringIndex = hasStringIndex || tIdx != nil && tIdx.KeyType == String
 	}
 	for _, tIdx := range targetObj.IndexSigs() {
+		if !symbolMemberRelated(sourceObj, tIdx, related) {
+			return false
+		}
 		if tIdx == nil || tIdx.IsMapped || tIdx.Synthetic || tIdx.ValueType == nil {
 			continue
 		}

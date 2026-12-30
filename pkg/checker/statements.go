@@ -366,6 +366,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 	if node.Doc != "" {
 		interfaceType.Doc = node.Doc
 	}
+	interfaceType.OutsideGenerics = !c.env.InGenericScope()
 	// Complete once this declaration's members and bases are in.
 	defer func() { interfaceType.Pending = false }()
 	if interfaceType.DisplayName == "" && interfaceType.GenericName == "" && interfaceType.ClassMeta == nil {
@@ -545,6 +546,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 				indexSignature := &types.IndexSignature{
 					KeyType:      keyType,
 					Synthetic:    true,
+					SymbolName:   symbolMemberName(prop.ComputedName, prop.Optional),
 					ValueType:    propType,
 					MentionsThis: mentionsThis(),
 				}
@@ -926,6 +928,7 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 				indexSignatures = append(indexSignatures, &types.IndexSignature{
 					KeyType:      keyType,
 					Synthetic:    true,
+					SymbolName:   symbolMemberName(prop.ComputedName, prop.Optional),
 					ValueType:    propType,
 					MentionsThis: mentionsThis(),
 				})
@@ -1951,6 +1954,15 @@ func (c *Checker) extractConstantPropertyName(expr parser.Expression) string {
 		}
 		return ""
 	}
+}
+
+// symbolMemberName is the name of the symbol a member `[name]: T` is declared
+// with, for IndexSignature.SymbolName.
+func symbolMemberName(key parser.Expression, optional bool) string {
+	if key == nil || optional {
+		return ""
+	}
+	return key.String()
 }
 
 // computedKeyIsSymbol reports whether a computed member name that names no

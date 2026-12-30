@@ -722,3 +722,27 @@ func TestCheckMatchesTsc(t *testing.T) {
 		})
 	}
 }
+
+// Two modules importing each other's interfaces: what a mapped type is asked
+// about an interface must not be remembered from before its members and
+// bases were in. The errors are tsc's.
+func TestCheckInterfacesInImportCycle(t *testing.T) {
+	want := map[string]string{
+		"a.ts": "8 TS2322, 10 TS2322, 11 TS2339, 14 TS2322",
+		"b.ts": "7 TS2322, 9 TS2322, 12 TS2322",
+	}
+	for _, r := range NewPaserati().CheckFiles([]string{"testdata/tsc_cycle/a.ts", "testdata/tsc_cycle/b.ts"}) {
+		var got []string
+		for _, d := range r.Diagnostics {
+			got = append(got, fmt.Sprintf("%d %s", d.Pos().Line, d.Code()))
+		}
+		name := filepath.Base(r.Path)
+		if strings.Join(got, ", ") != want[name] {
+			t.Errorf("%s: errors = %q, tsc reports %q", name, got, want[name])
+		}
+		delete(want, name)
+	}
+	if len(want) > 0 {
+		t.Errorf("not checked: %v", want)
+	}
+}

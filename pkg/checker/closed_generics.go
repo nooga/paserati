@@ -146,7 +146,7 @@ func (w *closedWalk) foreign(t types.Type, names []string) bool {
 			return false
 		}
 		w.visited[t] = true
-		if tt.ClosedInstance {
+		if tt.OnlyArgumentsMention() {
 			return w.any(tt.GenericArgs, names)
 		}
 		if source, subst, lazy := tt.LazySource(); lazy {
@@ -263,7 +263,7 @@ func collectInferTypeNames(t types.Type, names *[]string, seen map[types.Type]bo
 			return
 		}
 		seen[t] = true
-		if tt.ClosedInstance {
+		if tt.OnlyArgumentsMention() {
 			for _, a := range tt.GenericArgs {
 				collectInferTypeNames(a, names, seen)
 			}

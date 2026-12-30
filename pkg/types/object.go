@@ -274,6 +274,12 @@ type IndexSignature struct {
 	// property name; it is not a declared index signature.
 	Synthetic bool
 
+	// SymbolName is, for a synthetic signature, the name of the unique symbol
+	// it stands for (`$brand` in `[$brand]: T`) as written, "" when the
+	// member is optional. Members of one name are compared, as tsc would the
+	// property.
+	SymbolName string
+
 	// Permissive marks a signature Paserati's lib adds where tsc's lib
 	// declares none (Error's `[key: string]: any`, so `err.code` checks).
 	// Diagnostics tsc would key off a declared index signature skip it.
@@ -369,6 +375,12 @@ type ObjectType struct {
 	// like tsc's at a type reference's: a generic naming itself with growing
 	// arguments (`next(): Grow<Wrap<T>>`) has no last instantiation.
 	ClosedInstance bool
+
+	// OutsideGenerics marks an interface declared where no type parameter is
+	// in scope: whatever its members are, now or once its declaration is
+	// complete, they mention none but their own. Walks looking for type
+	// parameters do not enter it.
+	OutsideGenerics bool
 
 	// JSLiteral marks the type of an object literal in a JavaScript file
 	// (tsc's ObjectFlags.JSLiteral): without noImplicitAny, reading a

@@ -46,6 +46,12 @@ func (ot *ObjectType) OwnsThis() bool {
 	return ot.IsClassInstance() || ot.IsInterface && !ot.HoldsThisUnbound()
 }
 
+// OnlyArgumentsMention reports whether the type parameters ot mentions, the
+// `this` of what it appears in aside, are those its type arguments mention.
+func (ot *ObjectType) OnlyArgumentsMention() bool {
+	return ot.ClosedInstance || ot.OutsideGenerics && !ot.HoldsThisUnbound()
+}
+
 // UnboundProperty is the type of the own property name with `this` unbound.
 func (ot *ObjectType) UnboundProperty(name string) Type {
 	if ot.This != nil {
