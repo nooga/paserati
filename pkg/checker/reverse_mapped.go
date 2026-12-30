@@ -115,8 +115,16 @@ func (c *Checker) isMappedIndexedAccess(x types.Type, pType *types.MappedType, t
 	if !ok {
 		return false
 	}
-	obj, ok := ia.ObjectType.(*types.TypeParameterType)
-	if !ok || obj.Parameter == nil || (obj.Parameter != t && obj.Parameter.Name != t.Name) {
+	switch obj := ia.ObjectType.(type) {
+	case *types.TypeParameterType:
+		if obj.Parameter == nil || (obj.Parameter != t && obj.Parameter.Name != t.Name) {
+			return false
+		}
+	case *types.InferType:
+		if obj.TypeParameter != t.Name {
+			return false
+		}
+	default:
 		return false
 	}
 	idx, ok := ia.IndexType.(*types.TypeParameterType)
@@ -154,6 +162,12 @@ func (c *Checker) replaceMappedIndexedAccess(x types.Type, pType *types.MappedTy
 			rest = rec(tt.RestElementType)
 		}
 		return &types.TupleType{ElementTypes: elems, OptionalElements: tt.OptionalElements, RestElementType: rest}
+	case *types.GenericTypeAliasForwardReference:
+		args := make([]types.Type, len(tt.TypeArguments))
+		for i, a := range tt.TypeArguments {
+			args[i] = rec(a)
+		}
+		return &types.GenericTypeAliasForwardReference{AliasName: tt.AliasName, TypeArguments: args, Scope: tt.Scope}
 	case *types.InstantiatedType:
 		args := make([]types.Type, len(tt.TypeArguments))
 		for i, a := range tt.TypeArguments {
@@ -238,11 +252,22 @@ func (c *Checker) mapHomomorphicOverArray(mt *types.MappedType, substitution map
 	if !ok {
 		return nil
 	}
-	tp, ok := keyof.OperandType.(*types.TypeParameterType)
-	if !ok || tp.Parameter == nil {
+	// `{ [K in keyof P]: X }` in the true branch of a conditional inferring P
+	// is substituted once P is known.
+	var tp *types.TypeParameter
+	var replacedBy string
+	switch operand := keyof.OperandType.(type) {
+	case *types.TypeParameterType:
+		if operand.Parameter == nil {
+			return nil
+		}
+		tp, replacedBy = operand.Parameter, operand.Parameter.Name
+	case *types.InferType:
+		tp, replacedBy = &types.TypeParameter{Name: operand.TypeParameter}, inferKey(operand.TypeParameter)
+	default:
 		return nil
 	}
-	repl, ok := substitution[tp.Parameter.Name]
+	repl, ok := substitution[replacedBy]
 	if !ok {
 		return nil
 	}
@@ -261,7 +286,7 @@ func (c *Checker) mapHomomorphicOverArray(mt *types.MappedType, substitution map
 	}
 	keySub[mt.TypeParameter] = types.Number
 	element := func(e types.Type) types.Type {
-		v := c.replaceMappedIndexedAccess(mt.ValueType, mt, tp.Parameter, e, map[types.Type]types.Type{})
+		v := c.replaceMappedIndexedAccess(mt.ValueType, mt, tp, e, map[types.Type]types.Type{})
 		return c.substituteTypesWithVisited(v, keySub, make(map[types.Type]types.Type))
 	}
 	var result types.Type
