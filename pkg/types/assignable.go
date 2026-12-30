@@ -1719,11 +1719,19 @@ func (r *Relation) indexSignaturesRelated(sourceObj, targetObj *ObjectType, sour
 // indexSignaturesRelatedBy is indexSignaturesRelated with the relation to
 // compare the value types by.
 func (r *Relation) indexSignaturesRelatedBy(sourceObj, targetObj *ObjectType, sourceProps map[string]Type, related func(source, target Type) bool) bool {
+	hasStringIndex := false
+	for _, tIdx := range targetObj.IndexSigs() {
+		hasStringIndex = hasStringIndex || tIdx != nil && tIdx.KeyType == String
+	}
 	for _, tIdx := range targetObj.IndexSigs() {
 		if tIdx == nil || tIdx.IsMapped || tIdx.Synthetic || tIdx.ValueType == nil {
 			continue
 		}
 		if tIdx.KeyType != String && tIdx.KeyType != Number && tIdx.KeyType != Any {
+			continue
+		}
+		if hasStringIndex && tIdx.ValueType == Any {
+			// Any object type fits { [x: string]: any }, an interface too.
 			continue
 		}
 		if sIdx := findIndexSignature(sourceObj, tIdx.KeyType); sIdx != nil {
