@@ -150,33 +150,38 @@ func (c *Checker) mergeInterfaceInto(target, src types.Type) {
 		if !ok1 || !ok2 {
 			return
 		}
-		copyInterfaceMembers(dst, from)
+		copyInterfaceMembers(dst, from, true)
+		clear(c.thisViews)
 		if c.instCache != nil {
 			c.refillInstances(tg)
 		}
 	case *types.ObjectType:
 		if from, ok := src.(*types.ObjectType); ok {
-			copyInterfaceMembers(tg, from)
+			copyInterfaceMembers(tg, from, false)
+			c.bindInterfaceThis(tg)
 		}
 	}
 }
 
 // copyInterfaceMembers merges the declaration src into dst: new properties
 // are added, a method declared in both gains src's overloads, and src's call,
-// construct and index signatures are appended.
-func copyInterfaceMembers(dst, src *types.ObjectType) {
+// construct and index signatures are appended. template tells that dst is a
+// generic interface's body; otherwise the caller binds its `this` afterwards.
+func copyInterfaceMembers(dst, src *types.ObjectType, template bool) {
 	if dst == src {
 		return
 	}
+	src = src.UnboundView()
+	dst.UnbindSignatures()
 	for _, name := range src.PropertyNames() {
-		prop := src.Props()[name]
-		if existing, exists := dst.Props()[name]; exists {
-			if merged, ok := mergeInterfaceFunctionMemberTypes(existing, prop); ok {
-				dst.SetProperty(name, merged)
+		prop, mentionsThis := src.Props()[name], inheritedMemberMentionsThis(src, name)
+		if _, exists := dst.Props()[name]; exists {
+			if merged, ok := mergeInterfaceFunctionMemberTypes(dst.UnboundProperty(name), prop); ok {
+				dst.SetInterfaceProperty(name, merged, mentionsThis || dst.PropertyMentionsThis(name), template)
 			}
 			continue
 		}
-		dst.SetProperty(name, prop)
+		dst.SetInterfaceProperty(name, prop, mentionsThis, template)
 		if src.OptionalProps()[name] {
 			dst.OptionalProps()[name] = true
 		}
@@ -197,6 +202,7 @@ func copyInterfaceMembers(dst, src *types.ObjectType) {
 		dst.Materialize()
 		dst.IndexSignatures = append(dst.IndexSigs(), sigs...)
 	}
+	noteThisSignatures(dst, template)
 }
 
 func sortedKeys(m map[string]types.Type) []string {

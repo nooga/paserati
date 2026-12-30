@@ -206,11 +206,17 @@ func (g *GlobalDeclarations) inheritLate(base, derived *types.ObjectType, seen m
 	}
 	seen[derived] = true
 	added := false
-	for _, name := range base.PropertyNames() {
+	view := base.UnboundView()
+	template := derived.HoldsThisUnbound() || len(derived.GenericArgs) > 0
+	for _, name := range view.PropertyNames() {
 		if _, exists := derived.Props()[name]; exists {
 			continue
 		}
-		derived.SetProperty(name, base.Props()[name])
+		mentionsThis := inheritedMemberMentionsThis(view, name)
+		derived.SetInterfaceProperty(name, view.Props()[name], mentionsThis, template)
+		if mentionsThis && !template && !derived.IsClassInstance() {
+			derived.Props()[name] = types.BindThis(view.Props()[name], derived)
+		}
 		if base.OptionalProps()[name] {
 			derived.OptionalProps()[name] = true
 		}

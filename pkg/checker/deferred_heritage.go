@@ -230,7 +230,7 @@ func (c *Checker) resolveDeferredHeritages() {
 		}
 	}
 	for _, d := range order {
-		c.env, c.currentThisType = d.env, d.target
+		c.env, c.currentThisType = d.env, thisInDeclaration(d.target)
 		expr := d.node.Extends[d.index]
 		resolved := c.resolveTypeAnnotation(expr)
 		if resolved == nil {
@@ -252,28 +252,26 @@ func (c *Checker) resolveDeferredHeritages() {
 
 func (c *Checker) inheritDeferredBase(d deferredHeritage, base *types.ObjectType) {
 	target := d.target
-	c.recordDerived(base, target)
-	c.keepClassBaseForAccess(target, base)
-	rb := newThisRebind(base, target)
-	forEachEffectiveMember(base, func(owner *types.ObjectType, name string) {
+	target.UnbindSignatures()
+	view := c.inheritMembers(target, base, d.generic != nil, func(name string) bool {
 		if _, own := target.Props()[name]; own {
-			return
+			return true
 		}
-		target.SetProperty(name, c.rebindThisType(owner.Props()[name], rb))
 		if target.ClassMeta != nil {
 			// A class merged into the interface since (its instance type).
 			target.ClassMeta.AddMember(name, types.AccessPublic, false, false)
 		}
-		target.SetPropertyDoc(name, owner.PropertyDoc(name))
-		setReadonlyProperty(target, name, owner.ReadOnlyProps()[name])
-		if owner.OptionalProps()[name] {
-			target.OptionalProps()[name] = true
-		}
+		return false
 	})
 	target.Materialize()
-	target.IndexSignatures = inheritIndexSignatures(target.IndexSigs(), []*types.ObjectType{base})
-	target.CallSignatures = appendNewSignatures(target.CallSigs(), base.CallSigs())
-	target.ConstructSignatures = appendNewSignatures(target.ConstructSigs(), base.ConstructSigs())
+	target.IndexSignatures = inheritIndexSignatures(target.IndexSigs(), []*types.ObjectType{view})
+	target.CallSignatures = appendNewSignatures(target.CallSigs(), view.CallSigs())
+	target.ConstructSignatures = appendNewSignatures(target.ConstructSigs(), view.ConstructSigs())
+	if d.generic != nil {
+		noteThisSignatures(target, true)
+	} else {
+		c.bindInterfaceThis(target)
+	}
 	c.checkDeferredInterfaceExtends(d, base)
 }
 
@@ -286,7 +284,7 @@ func (c *Checker) checkDeferredInterfaceExtends(d deferredHeritage, base *types.
 	if node.Name == nil || c.skipValidation() || d.target.ClassMeta != nil {
 		return
 	}
-	if !redeclaresNonPublicMember(node, base) && c.isAssignableWithExpansion(membersView(d.target), membersView(base)) {
+	if !redeclaresNonPublicMember(node, base) && c.isAssignableWithExpansion(membersView(d.target), membersView(c.baseSeenFrom(base, d.target))) {
 		return
 	}
 	if ref, ok := node.Extends[d.index].(*parser.GenericTypeRef); ok && typeArgsReference(ref.TypeArguments, node.Name.Value) {

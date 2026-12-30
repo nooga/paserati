@@ -171,6 +171,10 @@ func (r *Relation) GetPropertyTypeFromIntersection(intersection *IntersectionTyp
 	someOptional, someRequired := false, false
 
 	for _, member := range intersection.Types {
+		if r.WithThis != nil {
+			// `this` in a member's part is the whole intersection.
+			member = r.WithThis(member, intersection, propertyName)
+		}
 		propType := r.GetPropertyType(member, propertyName, false)
 		if propType != Never {
 			// Property exists on this member - collect its type

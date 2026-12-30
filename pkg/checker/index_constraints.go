@@ -149,13 +149,25 @@ func (c *Checker) checkInterfaceExtends(node *parser.InterfaceDeclaration, own *
 	if own == nil || node.Name == nil || c.skipValidation() {
 		return
 	}
+	// `this` is a type parameter on both sides (tsc instantiates the base with
+	// the interface's thisType): `me(): Derived` is no `me(): this`.
+	this := &types.TypeParameterType{Parameter: &types.TypeParameter{Name: "this", Constraint: own}}
+	members := func(t *types.ObjectType) *types.ObjectType {
+		view := membersView(c.withThisArgument(t, this).(*types.ObjectType))
+		if t.IsClassInstance() {
+			for name, pt := range view.Properties {
+				view.Properties[name] = c.bindReceiver(pt, this)
+			}
+		}
+		return view
+	}
 	name := interfaceDisplayName(node)
 	if !c.checkInheritedPropertiesAreIdentical(node, own, extended) {
 		// tsc checks assignability to the bases only once they agree.
 		return
 	}
 	for i, ext := range extended {
-		if ext == nil || (!redeclaresNonPublicMember(node, ext) && c.isAssignableWithExpansion(membersView(own), membersView(ext))) {
+		if ext == nil || (!redeclaresNonPublicMember(node, ext) && c.isAssignableWithExpansion(members(own), members(ext))) {
 			continue
 		}
 		baseName := ext.String()
@@ -209,7 +221,7 @@ func (c *Checker) checkInheritedPropertiesAreIdentical(node *parser.InterfaceDec
 		if len(extended) == len(node.Extends) && node.Extends[i] != nil {
 			name = node.Extends[i].String()
 		}
-		rec.bases = append(rec.bases, ext)
+		rec.bases = append(rec.bases, c.baseSeenFrom(ext, own))
 		rec.names = append(rec.names, name)
 	}
 	if len(rec.bases) < 2 || len(extended) == 0 {

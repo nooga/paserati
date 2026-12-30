@@ -31,7 +31,15 @@ func (e *Environment) declaredArrayMember(iface, name string) types.Type {
 	if g == nil || body.Props()[name] == nil {
 		return nil
 	}
-	return &types.GenericType{Name: name, TypeParameters: g.TypeParameters, Body: body.Props()[name]}
+	member := body.Props()[name]
+	if body.PropertyMentionsThis(name) {
+		var self types.Type = &types.ArrayType{ElementType: &types.TypeParameterType{Parameter: g.TypeParameters[0]}}
+		if iface == "ReadonlyArray" {
+			self = types.NewReadonlyType(self)
+		}
+		member = types.BindThis(member, self)
+	}
+	return &types.GenericType{Name: name, TypeParameters: g.TypeParameters, Body: member}
 }
 
 // prototypeMembers are the members of a primitive's prototype, with those the

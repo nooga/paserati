@@ -269,9 +269,10 @@ func (c *Checker) resolveExtendedInterfaceObjectType(t types.Type) (*types.Objec
 			if !ok {
 				return nil, false
 			}
+			// The parts' `this` is whatever inherits from the intersection.
+			obj = c.inheritedView(obj, nil)
 			for _, name := range obj.PropertyNames() {
-				prop := obj.Props()[name]
-				merged.SetProperty(name, prop)
+				merged.SetInterfaceProperty(name, obj.Props()[name], inheritedMemberMentionsThis(obj, name), true)
 				if obj.OptionalProps() != nil && obj.OptionalProps()[name] {
 					merged.OptionalProps()[name] = true
 				}
@@ -381,11 +382,21 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 	}
 	var indexSignatures []*types.IndexSignature
 	var callSignatures []*types.Signature
-	var extendedObjs []*types.ObjectType
+	var extendedObjs, extendedViews []*types.ObjectType
+	interfaceType.UnbindSignatures()
 	previousIndexSignatures := interfaceType.IndexSigs()
+	// A member an earlier declaration (or the class merged in) declares is
+	// not replaced by a base's.
+	declared := func(name string) bool {
+		if _, own := properties[name]; own && !inherited[name] {
+			return true
+		}
+		inherited[name] = true
+		return false
+	}
 
 	outerThisType := c.currentThisType
-	c.currentThisType = interfaceType
+	c.currentThisType = thisInDeclaration(interfaceType)
 	defer func() { c.currentThisType = outerThisType }()
 
 	// First, inherit properties from extended interfaces
@@ -417,26 +428,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 		}
 		if extendedObjectType, ok := c.resolveExtendedInterfaceObjectType(extendedType); ok {
 			extendedObjs = append(extendedObjs, extendedObjectType)
-			c.recordDerived(extendedObjectType, interfaceType)
-			// Copy all properties from the extended interface
-			rb := newThisRebind(extendedObjectType, interfaceType)
-			forEachEffectiveMember(extendedObjectType, func(owner *types.ObjectType, propName string) {
-				if _, own := properties[propName]; own && !inherited[propName] {
-					// Declared by an earlier declaration (or the class
-					// merged in): a base member does not replace it.
-					return
-				}
-				inherited[propName] = true
-				propType := owner.Props()[propName]
-				interfaceType.SetProperty(propName, c.rebindThisType(propType, rb))
-				interfaceType.SetPropertyDoc(propName, owner.PropertyDoc(propName))
-				setReadonlyProperty(interfaceType, propName, owner.ReadOnlyProps()[propName])
-				// Copy optional property flags
-				if owner.OptionalProps() != nil && owner.OptionalProps()[propName] {
-					optionalProperties[propName] = true
-				}
-			})
-			c.keepClassBaseForAccess(interfaceType, extendedObjectType)
+			extendedViews = append(extendedViews, c.inheritMembers(interfaceType, extendedObjectType, false, declared))
 			if checkerDebug {
 				debugPrintf("// [Checker Interface P1] Interface '%s' inherited %d properties from extended interface\n",
 					node.Name.Value, len(extendedObjectType.Props()))
@@ -452,21 +444,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 			// Arrays, tuples, `any` (e.g. Function) and intersections of object
 			// types are valid bases; inherit whatever object members they have.
 			for _, baseObject := range baseObjects {
-				c.recordDerived(baseObject, interfaceType)
-				rb := newThisRebind(baseObject, interfaceType)
-				forEachEffectiveMember(baseObject, func(owner *types.ObjectType, propName string) {
-					if _, own := properties[propName]; own && !inherited[propName] {
-						return
-					}
-					inherited[propName] = true
-					propType := owner.Props()[propName]
-					interfaceType.SetProperty(propName, c.rebindThisType(propType, rb))
-					interfaceType.SetPropertyDoc(propName, owner.PropertyDoc(propName))
-					setReadonlyProperty(interfaceType, propName, owner.ReadOnlyProps()[propName])
-					if owner.OptionalProps() != nil && owner.OptionalProps()[propName] {
-						optionalProperties[propName] = true
-					}
-				})
+				c.inheritMembers(interfaceType, baseObject, false, declared)
 			}
 		} else {
 			c.reportInvalidInterfaceBase(extendedInterfaceExpr, extendedType)
@@ -475,6 +453,8 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 
 	// Then, add/override properties from this interface's declaration
 	for _, prop := range node.Properties {
+		usesBefore := c.thisTypeUses
+		mentionsThis := func() bool { return c.thisTypeUses != usesBefore }
 		if prop.IsIndexSignature {
 			// Handle index signature: [key: KeyType]: ValueType
 			keyType := c.resolveTypeAnnotation(prop.KeyType)
@@ -490,10 +470,11 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 			}
 
 			indexSignature := &types.IndexSignature{
-				KeyType:   keyType,
-				ValueType: valueType,
-				Readonly:  prop.Readonly,
-				ParamName: identName(prop.KeyName),
+				KeyType:      keyType,
+				ValueType:    valueType,
+				Readonly:     prop.Readonly,
+				ParamName:    identName(prop.KeyName),
+				MentionsThis: mentionsThis(),
 			}
 			c.reportDuplicateIndexSignature(prop.KeyName, indexSignatures, indexSignature)
 			indexSignatures = append(indexSignatures, indexSignature)
@@ -513,6 +494,9 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 			if sigs := c.extractConstructSignaturesFromType(constructorType); len(sigs) > 0 {
 				// A construct signature is a member of the interface type, not a property.
 				interfaceType.Materialize()
+				if mentionsThis() {
+					markThisSignatures(interfaceType, sigs)
+				}
 				interfaceType.ConstructSignatures = append(interfaceType.ConstructSigs(), sigs...)
 			} else {
 				interfaceType.SetProperty("new", constructorType)
@@ -536,7 +520,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 			computedName := c.extractConstantPropertyName(prop.ComputedName)
 			if computedName != "" {
 				// We can resolve this to a concrete property name
-				interfaceType.SetProperty(computedName, propType)
+				interfaceType.SetInterfaceProperty(computedName, propType, mentionsThis(), false)
 				setReadonlyProperty(interfaceType, computedName, prop.Readonly)
 				// False too: a base may have it optional.
 				optionalProperties[computedName] = prop.Optional
@@ -556,9 +540,10 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 					keyType = types.Symbol
 				}
 				indexSignature := &types.IndexSignature{
-					KeyType:   keyType,
-					Synthetic: true,
-					ValueType: propType,
+					KeyType:      keyType,
+					Synthetic:    true,
+					ValueType:    propType,
+					MentionsThis: mentionsThis(),
 				}
 				indexSignatures = append(indexSignatures, indexSignature)
 			}
@@ -574,10 +559,13 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 				debugPrintf("// [Checker Interface P1] Interface '%s' has call signature: %s\n", node.Name.Value, propType.String())
 			}
 			if sigs := c.extractCallSignaturesFromType(propType); len(sigs) > 0 {
+				if mentionsThis() {
+					markThisSignatures(interfaceType, sigs)
+				}
 				callSignatures = append(callSignatures, sigs...)
 			} else {
 				// Fallback: create a simple signature from the return type
-				sig := &types.Signature{ReturnType: propType}
+				sig := &types.Signature{ReturnType: propType, MentionsThis: mentionsThis() && !interfaceType.IsClassInstance()}
 				callSignatures = append(callSignatures, sig)
 			}
 		} else {
@@ -589,11 +577,14 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 
 			// A member declared again merges into an overload set; one that
 			// overrides an inherited member replaces it.
+			mentions := mentionsThis()
 			if inherited[prop.Name.Value] {
 				delete(inherited, prop.Name.Value)
-			} else if existingType, exists := properties[prop.Name.Value]; exists {
+			} else if _, exists := properties[prop.Name.Value]; exists {
+				existingType := interfaceType.UnboundProperty(prop.Name.Value)
 				if mergedType, merged := mergeInterfaceFunctionMemberTypes(existingType, propType); merged {
 					propType = mergedType
+					mentions = mentions || interfaceType.PropertyMentionsThis(prop.Name.Value)
 				}
 				if checkerDebug {
 					debugPrintf("// [Checker Interface P1] Interface '%s' overrides property '%s' (was: %s, now: %s)\n",
@@ -601,14 +592,14 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 				}
 			}
 
-			interfaceType.SetProperty(prop.Name.Value, propType)
+			interfaceType.SetInterfaceProperty(prop.Name.Value, propType, mentions, false)
 			if tof, ok := propType.(*types.TypeofType); ok {
 				c.deferredTypeofMembers = append(c.deferredTypeofMembers, deferredTypeofMember{obj: interfaceType, name: prop.Name.Value, query: tof})
 			}
 			interfaceType.SetPropertyDoc(prop.Name.Value, prop.Doc)
 			setReadonlyProperty(interfaceType, prop.Name.Value, prop.Readonly)
 			if prop.WriteType != nil {
-				c.setAccessorWriteType(interfaceType, prop.Name.Value, c.resolveTypeAnnotation(prop.WriteType))
+				c.setAccessorWriteType(interfaceType, prop.Name.Value, c.bindReceiver(c.resolveTypeAnnotation(prop.WriteType), interfaceType))
 			}
 
 			// Track optional properties
@@ -619,24 +610,25 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 
 	// 3. Update the pre-registered ObjectType with index signatures and call signatures
 	indexSignatures = append(append([]*types.IndexSignature(nil), previousIndexSignatures...), indexSignatures...)
-	indexSignatures = inheritIndexSignatures(indexSignatures, extendedObjs)
+	indexSignatures = inheritIndexSignatures(indexSignatures, extendedViews)
 	interfaceType.Materialize()
 	interfaceType.IndexSignatures = indexSignatures
-	interfaceTypeChecked, sigsChecked := interfaceType, indexSignatures
-	c.deferRelationCheck(func() { c.checkInterfaceIndexConstraints(node, interfaceTypeChecked, sigsChecked) })
-	c.checkInterfaceExtends(node, interfaceType, extendedObjs)
 	if len(callSignatures) > 0 {
 		interfaceType.Materialize()
 		interfaceType.CallSignatures = append(interfaceType.CallSigs(), callSignatures...)
 	}
 	// An interface's call and construct signatures follow those of the
 	// interfaces it extends (resolveObjectTypeMembers).
-	for _, ext := range extendedObjs {
+	for _, ext := range extendedViews {
 		interfaceType.Materialize()
 		interfaceType.CallSignatures = appendNewSignatures(interfaceType.CallSigs(), ext.CallSigs())
 		interfaceType.Materialize()
 		interfaceType.ConstructSignatures = appendNewSignatures(interfaceType.ConstructSigs(), ext.ConstructSigs())
 	}
+	c.bindInterfaceThis(interfaceType)
+	interfaceTypeChecked, sigsChecked := interfaceType, interfaceType.IndexSigs()
+	c.deferRelationCheck(func() { c.checkInterfaceIndexConstraints(node, interfaceTypeChecked, sigsChecked) })
+	c.checkInterfaceExtends(node, interfaceType, extendedObjs)
 
 	if checkerDebug {
 		debugPrintf("// [Checker Interface P1] Finalized interface '%s' as type '%s' in env %p (inherited from %d interfaces)\n",
@@ -745,6 +737,7 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 			bodyType = &types.ObjectType{
 				Properties:         make(map[string]types.Type),
 				OptionalProperties: make(map[string]bool),
+				IsInterface:        true,
 			}
 		}
 		earlyGeneric := &types.GenericType{Name: node.Name.Value, TypeParameters: typeParams, Body: bodyType}
@@ -812,16 +805,24 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 	if bodyType.ClassMeta == nil {
 		bodyType.IsInterface = true
 	}
+	bodyType.MakeTemplate()
 	nameGenericType(bodyType, node.Name.Value, typeParams)
 	properties := bodyType.Props()
 	optionalProperties := bodyType.OptionalProps()
 	indexSignatures := bodyType.IndexSigs()
 	callSignatures := bodyType.CallSigs()
-	var extendedObjs []*types.ObjectType
-	c.currentThisType = bodyType
+	var extendedObjs, extendedViews []*types.ObjectType
+	c.currentThisType = thisInDeclaration(bodyType)
 	// Members copied from the bases are overridden, not overloaded, by a
 	// redeclaration here.
 	inheritedNames := make(map[string]bool)
+	declared := func(name string) bool {
+		if _, own := properties[name]; own && !inheritedNames[name] {
+			return true
+		}
+		inheritedNames[name] = true
+		return false
+	}
 
 	// Handle extends clause with generic environment
 	for baseIndex, extendedInterfaceExpr := range node.Extends {
@@ -850,25 +851,14 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 		}
 		if extendedObjectType, ok := c.resolveExtendedInterfaceObjectType(extendedType); ok {
 			extendedObjs = append(extendedObjs, extendedObjectType)
-			c.recordDerived(extendedObjectType, bodyType)
-			c.keepClassBaseForAccess(bodyType, extendedObjectType)
-			rb := newThisRebind(extendedObjectType, bodyType)
-			// A class base brings its own base's members too.
-			forEachEffectiveMember(extendedObjectType, func(owner *types.ObjectType, propName string) {
-				propType := owner.Props()[propName]
-				if _, own := properties[propName]; !own {
-					inheritedNames[propName] = true
-				}
-				bodyType.SetProperty(propName, c.rebindThisType(propType, rb))
-				if owner.OptionalProps() != nil && owner.OptionalProps()[propName] {
-					optionalProperties[propName] = true
-				}
-			})
+			extendedViews = append(extendedViews, c.inheritMembers(bodyType, extendedObjectType, true, declared))
 		}
 	}
 
 	// Process interface properties with TypeParameterType references
 	for _, prop := range node.Properties {
+		usesBefore := c.thisTypeUses
+		mentionsThis := func() bool { return c.thisTypeUses != usesBefore }
 		if prop.IsIndexSignature {
 			// Handle index signature: [key: KeyType]: ValueType
 			keyType := c.resolveTypeAnnotation(prop.KeyType)
@@ -882,9 +872,10 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 			}
 
 			indexSignature := &types.IndexSignature{
-				KeyType:   keyType,
-				ValueType: valueType,
-				ParamName: identName(prop.KeyName),
+				KeyType:      keyType,
+				ValueType:    valueType,
+				ParamName:    identName(prop.KeyName),
+				MentionsThis: mentionsThis(),
 			}
 			c.reportDuplicateIndexSignature(prop.KeyName, indexSignatures, indexSignature)
 			indexSignatures = append(indexSignatures, indexSignature)
@@ -895,6 +886,9 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 			}
 			if sigs := c.extractConstructSignaturesFromType(constructorType); len(sigs) > 0 {
 				bodyType.Materialize()
+				if mentionsThis() {
+					markThisSignatures(bodyType, sigs)
+				}
 				bodyType.ConstructSignatures = append(bodyType.ConstructSigs(), sigs...)
 			} else {
 				bodyType.SetProperty("new", constructorType)
@@ -912,7 +906,7 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 				propType = types.Any
 			}
 			if computedName := c.extractConstantPropertyName(prop.ComputedName); computedName != "" {
-				bodyType.SetProperty(computedName, propType)
+				bodyType.SetInterfaceProperty(computedName, propType, mentionsThis(), true)
 				setReadonlyProperty(bodyType, computedName, prop.Readonly)
 				// False too: a base may have it optional.
 				optionalProperties[computedName] = prop.Optional
@@ -924,9 +918,10 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 					keyType = types.Symbol
 				}
 				indexSignatures = append(indexSignatures, &types.IndexSignature{
-					KeyType:   keyType,
-					Synthetic: true,
-					ValueType: propType,
+					KeyType:      keyType,
+					Synthetic:    true,
+					ValueType:    propType,
+					MentionsThis: mentionsThis(),
 				})
 			}
 		} else if prop.Name == nil {
@@ -935,22 +930,27 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 				propType = types.Any
 			}
 			if sigs := c.extractCallSignaturesFromType(propType); len(sigs) > 0 {
+				if mentionsThis() {
+					markThisSignatures(bodyType, sigs)
+				}
 				callSignatures = append(callSignatures, sigs...)
 			} else {
-				bodyType.SetProperty("__call", propType)
+				bodyType.SetInterfaceProperty("__call", propType, mentionsThis(), true)
 			}
 		} else {
 			propType := c.resolveTypeAnnotation(prop.Type)
 			if propType == nil {
 				propType = types.Any
 			}
+			mentions := mentionsThis()
 			if existingType, exists := properties[prop.Name.Value]; exists && !inheritedNames[prop.Name.Value] {
 				if mergedType, merged := mergeInterfaceFunctionMemberTypes(existingType, propType); merged {
 					propType = mergedType
+					mentions = mentions || bodyType.PropertyMentionsThis(prop.Name.Value)
 				}
 			}
 			delete(inheritedNames, prop.Name.Value)
-			bodyType.SetProperty(prop.Name.Value, propType)
+			bodyType.SetInterfaceProperty(prop.Name.Value, propType, mentions, true)
 			bodyType.SetPropertyDoc(prop.Name.Value, prop.Doc)
 			if prop.WriteType != nil {
 				c.setAccessorWriteType(bodyType, prop.Name.Value, c.resolveTypeAnnotation(prop.WriteType))
@@ -960,17 +960,18 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 		}
 	}
 
-	indexSignatures = inheritIndexSignatures(indexSignatures, extendedObjs)
+	indexSignatures = inheritIndexSignatures(indexSignatures, extendedViews)
 	bodyType.Materialize()
 	bodyType.IndexSignatures = indexSignatures
 	bodyType.Materialize()
 	bodyType.CallSignatures = callSignatures
-	for _, ext := range extendedObjs {
+	for _, ext := range extendedViews {
 		bodyType.Materialize()
 		bodyType.CallSignatures = appendNewSignatures(bodyType.CallSigs(), ext.CallSigs())
 		bodyType.Materialize()
 		bodyType.ConstructSignatures = appendNewSignatures(bodyType.ConstructSigs(), ext.ConstructSigs())
 	}
+	noteThisSignatures(bodyType, true)
 	bodyTypeChecked, sigsChecked := bodyType, indexSignatures
 	c.deferRelationCheck(func() { c.checkInterfaceIndexConstraints(node, bodyTypeChecked, sigsChecked) })
 	c.checkInterfaceExtends(node, bodyType, extendedObjs)
@@ -1038,214 +1039,6 @@ func interfaceMemberCallSignatures(t types.Type) ([]*types.Signature, bool) {
 		}
 	}
 	return nil, false
-}
-
-// thisRebind rebinds the members an interface `to` inherits from `from`: a
-// reference to from becomes one to to, in copies of the objects it is
-// reachable from. One thisRebind serves every member inherited from from, so
-// an object reached from several members is copied once, and a graph found
-// not to reach from is not searched again.
-type thisRebind struct {
-	from, to *types.ObjectType
-	visited  map[types.Type]types.Type
-	reach    *types.Reacher
-	// this replaces from: to, or the polymorphic this when to is a class
-	// instance type (an interface merged into a class), whose `this` is the
-	// receiver's type.
-	this types.Type
-	// copies counts the objects copied so far.
-	copies int
-}
-
-// maxThisRebindCopies bounds the copy: members of lazily substituted
-// instantiations are fresh objects on every expansion, so a recursive generic
-// (fastify's instance and route types) never meets visited again.
-// FIXME: tsc instantiates `this` lazily instead of copying; past the bound
-// an object keeps its old `this`.
-const maxThisRebindCopies = 2000
-
-func newThisRebind(from, to *types.ObjectType) *thisRebind {
-	var this types.Type = to
-	if to != nil && to.ClassMeta != nil && to.ClassMeta.IsClassInstance {
-		this = &types.TypeParameterType{Parameter: types.PolymorphicThis}
-	}
-	return &thisRebind{from: from, to: to, visited: make(map[types.Type]types.Type), reach: types.NewReacher(from), this: this}
-}
-
-func (c *Checker) rebindThisType(t types.Type, rb *thisRebind) types.Type {
-	from, to, visited := rb.from, rb.to, rb.visited
-	if t == nil {
-		return nil
-	}
-	if t == from {
-		return rb.this
-	}
-
-	switch typ := t.(type) {
-	case *types.ArrayType:
-		return &types.ArrayType{ElementType: c.rebindThisType(typ.ElementType, rb)}
-
-	case *types.ObjectType:
-		if replacement, exists := visited[typ]; exists {
-			return replacement
-		}
-		// The declaration being filled (`interface BB extends AA<AA<BB>>`
-		// reaches BB itself) and any other placeholder are kept by
-		// identity, as is every object `from` is not reachable from: a copy
-		// would detach them from their declarations and generics.
-		// A class instance type is nominal (#private members) and its `this`
-		// is the class's own, so it is never copied either.
-		if typ == to || typ.Pending || typ.ClassMeta != nil || !rb.reach.Reaches(typ) {
-			visited[typ] = typ
-			return typ
-		}
-		if rb.copies >= maxThisRebindCopies {
-			return typ
-		}
-		rb.copies++
-
-		result := &types.ObjectType{
-			Properties:         make(map[string]types.Type),
-			PropertyDocs:       typ.PropertyDocs,
-			Doc:                typ.Doc,
-			OptionalProperties: make(map[string]bool),
-			ReadOnlyProperties: make(map[string]bool),
-			IsReflectIntrinsic: typ.IsReflectIntrinsic,
-		}
-		visited[typ] = result
-		typ.CopyDisplay(result, func(a types.Type) types.Type { return c.rebindThisType(a, rb) })
-
-		for _, propName := range typ.PropertyNames() {
-			propType := typ.Props()[propName]
-			result.SetProperty(propName, c.rebindThisType(propType, rb))
-		}
-		for propName, isOptional := range typ.OptionalProps() {
-			result.OptionalProps()[propName] = isOptional
-		}
-		for propName, isReadOnly := range typ.ReadOnlyProps() {
-			result.ReadOnlyProps()[propName] = isReadOnly
-		}
-		typ.CopyWriteTypes(result, func(t types.Type) types.Type { return c.rebindThisType(t, rb) })
-		for _, baseType := range typ.Bases() {
-			result.Materialize()
-			result.BaseTypes = append(result.Bases(), c.rebindThisType(baseType, rb))
-		}
-		if typ.IndexSigs() != nil {
-			result.Materialize()
-			result.IndexSignatures = make([]*types.IndexSignature, len(typ.IndexSigs()))
-			for i, sig := range typ.IndexSigs() {
-				result.IndexSigs()[i] = &types.IndexSignature{
-					ParamName:      sig.ParamName,
-					KeyType:        c.rebindThisType(sig.KeyType, rb),
-					ValueType:      c.rebindThisType(sig.ValueType, rb),
-					IsMapped:       sig.IsMapped,
-					TypeParameter:  sig.TypeParameter,
-					ConstraintType: c.rebindThisType(sig.ConstraintType, rb),
-				}
-			}
-		}
-		result.Materialize()
-		result.CallSignatures = c.rebindSignaturesThisType(typ.CallSigs(), rb)
-		result.Materialize()
-		result.ConstructSignatures = c.rebindSignaturesThisType(typ.ConstructSigs(), rb)
-		if typ.ClassMeta != nil {
-			// A full copy: SourceClassName and the inheritance fields drive
-			// protected/private access checks on an instantiated generic class (#613).
-			meta := *typ.ClassMeta
-			result.ClassMeta = &meta
-		}
-
-		return result
-
-	case *types.UnionType:
-		newTypes := make([]types.Type, len(typ.Types))
-		for i, memberType := range typ.Types {
-			newTypes[i] = c.rebindThisType(memberType, rb)
-		}
-		return types.NewUnionType(newTypes...)
-
-	case *types.IntersectionType:
-		newTypes := make([]types.Type, len(typ.Types))
-		for i, memberType := range typ.Types {
-			newTypes[i] = c.rebindThisType(memberType, rb)
-		}
-		return types.NewIntersectionType(newTypes...)
-
-	case *types.TupleType:
-		newElementTypes := make([]types.Type, len(typ.ElementTypes))
-		for i, elementType := range typ.ElementTypes {
-			newElementTypes[i] = c.rebindThisType(elementType, rb)
-		}
-		cp := *typ
-		cp.ElementTypes = newElementTypes
-		cp.RestElementType = c.rebindThisType(typ.RestElementType, rb)
-		return &cp
-
-	case *types.GenericType:
-		// A generic method (`on<K>(...): this`).
-		if body := c.rebindThisType(typ.Body, rb); body != typ.Body {
-			cp := *typ
-			cp.Body = body
-			return &cp
-		}
-
-	case *types.InstantiatedType:
-		// `optional(): ZodOptional<this>`.
-		if args, changed := c.rebindThisTypes(typ.TypeArguments, rb); changed {
-			return types.NewInstantiatedType(typ.Generic, args)
-		}
-
-	case *types.GenericTypeAliasForwardReference:
-		// The same, naming a generic declared later.
-		if args, changed := c.rebindThisTypes(typ.TypeArguments, rb); changed {
-			cp := *typ
-			cp.TypeArguments = args
-			return &cp
-		}
-	}
-
-	return t
-}
-
-// rebindThisTypes rebinds each of ts, reporting whether any changed.
-func (c *Checker) rebindThisTypes(ts []types.Type, rb *thisRebind) ([]types.Type, bool) {
-	var out []types.Type
-	for i, t := range ts {
-		r := c.rebindThisType(t, rb)
-		if r != t && out == nil {
-			out = append(make([]types.Type, 0, len(ts)), ts[:i]...)
-		}
-		if out != nil {
-			out = append(out, r)
-		}
-	}
-	return out, out != nil
-}
-
-func (c *Checker) rebindSignaturesThisType(signatures []*types.Signature, rb *thisRebind) []*types.Signature {
-	if signatures == nil {
-		return nil
-	}
-
-	result := make([]*types.Signature, len(signatures))
-	for i, sig := range signatures {
-		newParamTypes := make([]types.Type, len(sig.ParameterTypes))
-		for j, paramType := range sig.ParameterTypes {
-			newParamTypes[j] = c.rebindThisType(paramType, rb)
-		}
-		result[i] = &types.Signature{
-			TypeParameters:    sig.TypeParameters,
-			ParameterNames:    sig.ParameterNames,
-			ParameterTypes:    newParamTypes,
-			ReturnType:        c.rebindThisType(sig.ReturnType, rb),
-			OptionalParams:    sig.OptionalParams,
-			IsVariadic:        sig.IsVariadic,
-			StrictVariance:    sig.StrictVariance,
-			IsMethodDecl:      sig.IsMethodDecl,
-			RestParameterType: c.rebindThisType(sig.RestParameterType, rb),
-		}
-	}
-	return result
 }
 
 func (c *Checker) checkSwitchStatement(node *parser.SwitchStatement) {

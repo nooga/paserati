@@ -64,6 +64,12 @@ type Relation struct {
 	// ResolveAliasRef instantiates a reference to a generic type alias
 	// (Foo<T> in its own body), or returns nil. The checker supplies it.
 	ResolveAliasRef func(*GenericTypeAliasForwardReference) Type
+
+	// WithThis is t with the `this` of its member name bound to receiver
+	// rather than to t (tsc's getTypeWithThisArgument), or t itself when
+	// that member mentions none. The checker supplies it.
+	WithThis func(t, receiver Type, name string) Type
+
 	// expandingAliases counts, per alias name, the references being
 	// expanded to relate two different recursive aliases.
 	expandingAliases map[string]int
