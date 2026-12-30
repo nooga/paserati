@@ -11,6 +11,8 @@ import (
 // ModuleEnvironment extends Environment with module-aware type resolution
 type ModuleEnvironment struct {
 	*Environment // Embed base environment
+	// fileScope holds the module's own declarations.
+	fileScope *Environment
 
 	// Module-specific information
 	ModulePath   string               // Current module's resolved path
@@ -289,7 +291,7 @@ func (me *ModuleEnvironment) GetAllExports() map[string]types.Type {
 				binding.ExportedType = resolvedType
 			}
 		}
-		exports[exportName] = binding.ExportedType
+		exports[exportName] = me.withMergedNamespace(binding)
 	}
 
 	// Add default export if it exists
@@ -300,7 +302,7 @@ func (me *ModuleEnvironment) GetAllExports() map[string]types.Type {
 				me.DefaultExport.ExportedType = resolvedType
 			}
 		}
-		exports["default"] = me.DefaultExport.ExportedType
+		exports["default"] = me.withMergedNamespace(me.DefaultExport)
 	}
 
 	return exports
@@ -347,4 +349,23 @@ func (me *ModuleEnvironment) resolveReExportType(binding *ExportBinding) types.T
 
 	debugPrintf("// [ModuleEnv] Export '%s' not found in source module '%s'\n", binding.LocalName, binding.SourceModule)
 	return nil
+}
+
+// withMergedNamespace is what binding exports, with the namespace merged with
+// it: one under the name of a class, function, interface or alias is not in
+// that declaration's type.
+func (me *ModuleEnvironment) withMergedNamespace(binding *ExportBinding) types.Type {
+	t := binding.ExportedType
+	if t == nil || t == types.Any || binding.IsReExport || me.fileScope == nil {
+		return t // a re-export is taken from its module as it is there
+	}
+	ns := me.fileScope.ResolveMergedNamespace(binding.LocalName)
+	if ns == nil {
+		return t
+	}
+	pair := &types.ExportPair{Value: importedValue(t), Type: importedTypeAlias(t), Namespace: ns}
+	if value, _, ok := me.fileScope.Resolve(binding.LocalName); ok && value == types.Type(ns.ValueShape) {
+		pair.Value = value // of an interface or alias, which has no value itself
+	}
+	return pair
 }

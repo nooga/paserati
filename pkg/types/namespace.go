@@ -31,6 +31,9 @@ type NamespaceType struct {
 	// value (anything but interfaces, type aliases and non-instantiated nested
 	// namespaces). A namespace without one cannot be used as a value (TS2708).
 	Instantiated bool
+	// Merged holds the namespaces a module exports under the name of a class,
+	// function, interface or alias, whose type TypeMembers has.
+	Merged map[string]*NamespaceType
 }
 
 // NewNamespaceType creates an empty namespace type.
@@ -99,6 +102,9 @@ func (n *NamespaceType) LookupTypeMember(name string) Type {
 type ExportPair struct {
 	Value Type
 	Type  Type
+	// Namespace is the namespace declared with the same name, if any
+	// (`interface Options` and `namespace Options { type Level = ... }`).
+	Namespace *NamespaceType
 }
 
 func (p *ExportPair) typeNode()      {}

@@ -96,6 +96,9 @@ func (c *Checker) mergeAugmentation(exports map[string]types.Type, ns *types.Nam
 			exports[name] = src
 			continue
 		}
+		if pair, ok := target.(*types.ExportPair); ok {
+			target = pair.Type
+		}
 		if inst := exportedClassInstance(target); inst != nil {
 			target = inst
 		}

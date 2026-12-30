@@ -368,6 +368,9 @@ func (c *Checker) namespaceChild(ns *types.NamespaceType, name string) *types.Na
 		}
 	}
 	child, _ := c.namespaceMember(ns, name).(*types.NamespaceType)
+	if child == nil {
+		child = ns.Merged[name]
+	}
 	for _, body := range c.namespaceBodies[ns] {
 		if child == nil && body.exportedNames[name] {
 			child = body.mergedNamespaces[name]
