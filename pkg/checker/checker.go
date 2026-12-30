@@ -672,6 +672,9 @@ type Checker struct {
 	// Identifiers already reported as strict-mode reserved words, so narrowing
 	// re-visits do not report them twice.
 	reportedStrictReserved map[*parser.Identifier]bool
+	// awaitingThenables holds the thenables whose awaited type is being worked
+	// out (tsc's awaitedTypeStack), so one that fulfils with itself ends.
+	awaitingThenables []types.Type
 	// Global names that existed before this program was checked — builtins and,
 	// in the REPL, bindings from earlier evaluations. A `var` redeclaring one of
 	// these merges with it, so definite assignment analysis leaves them alone.
@@ -4073,6 +4076,19 @@ func (c *Checker) visit(node parser.Node) {
 		}
 
 	case *parser.PrefixExpression:
+		if node.Right == nil {
+			// The operand is missing (a reported syntax error); the operator
+			// still decides the type.
+			switch node.Operator {
+			case "!", "delete":
+				node.SetComputedType(types.Boolean)
+			case "void":
+				node.SetComputedType(types.Undefined)
+			default:
+				node.SetComputedType(types.Any)
+			}
+			return
+		}
 		if node.Operator == "void" {
 			c.markUnusedResult(node.Right)
 		}

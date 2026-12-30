@@ -4,6 +4,25 @@ import "github.com/nooga/paserati/pkg/vm"
 
 // --- Type Widening ---
 
+// SetConstraint gives tp its constraint. A constraint that leads back to tp
+// through other type parameters (`T extends U, U extends T`) is dropped: tsc
+// reports it (TS2313) and treats the parameter as unconstrained, so every walk
+// up a constraint chain ends.
+func (tp *TypeParameter) SetConstraint(constraint Type) {
+	for t := constraint; ; {
+		param, ok := t.(*TypeParameterType)
+		if !ok || param.Parameter == nil {
+			break
+		}
+		if param.Parameter == tp {
+			tp.Constraint = nil
+			return
+		}
+		t = param.Parameter.Constraint
+	}
+	tp.Constraint = constraint
+}
+
 // GetWidenedType converts literal types to their corresponding primitive base types.
 // Other types are returned unchanged.
 func (r *Relation) GetWidenedType(t Type) Type {

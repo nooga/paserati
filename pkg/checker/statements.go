@@ -174,7 +174,7 @@ func (c *Checker) checkGenericTypeAliasStatement(node *parser.TypeAliasStatement
 		if param.Constraint != nil {
 			constraintType := c.resolveTypeAnnotation(param.Constraint)
 			if constraintType != nil {
-				typeParam.Constraint = constraintType
+				typeParam.SetConstraint(constraintType)
 			}
 		}
 
@@ -772,7 +772,7 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 				if existingGeneric != nil && typeParam.Constraint != nil && !typeParam.Constraint.Equals(constraintType) {
 					c.addErrorWithCode(node.Name, errors.TS2428, fmt.Sprintf("All declarations of '%s' must have identical type parameters.", node.Name.Value))
 				}
-				typeParam.Constraint = constraintType
+				typeParam.SetConstraint(constraintType)
 			}
 		}
 

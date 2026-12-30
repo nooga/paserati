@@ -26,6 +26,13 @@ func (c *Checker) checkClassMembersAgainstBase(className string, body *parser.Cl
 	if instanceType.ClassMeta != nil {
 		className = instanceType.ClassMeta.DisplayName()
 	}
+	c.reportMembersNotAssignable(className, baseName, body, instanceType, baseObj, c.isAssignableWithExpansion)
+}
+
+// reportMembersNotAssignable reports TS2416 for each instance member body
+// declares whose type is not assignable to the member of the same name in
+// baseObj, and tells whether there was one.
+func (c *Checker) reportMembersNotAssignable(className, baseName string, body *parser.ClassBody, instanceType, baseObj *types.ObjectType, assignable func(own, base types.Type) bool) bool {
 	baseProps := baseObj.GetEffectiveProperties()
 
 	checked := map[string]bool{} // reported: an accessor pair is one member
@@ -50,7 +57,7 @@ func (c *Checker) checkClassMembersAgainstBase(className string, body *parser.Cl
 		if c.rel.StrictNullChecks && ownOptional && !baseObj.IsPropertyOptional(name) {
 			ownType = types.NewUnionType(ownType, types.Undefined)
 		}
-		if c.isAssignableWithExpansion(ownType, baseType) {
+		if assignable(ownType, baseType) {
 			return
 		}
 		checked[name] = true
@@ -68,6 +75,7 @@ func (c *Checker) checkClassMembersAgainstBase(className string, body *parser.Cl
 		}
 		check(method.Key, method.IsStatic, method.IsPrivate, false)
 	}
+	return len(checked) > 0
 }
 
 // deferredRelationCheck is a relation check postponed until all declarations
