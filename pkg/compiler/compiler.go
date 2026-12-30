@@ -2767,6 +2767,10 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 		return BadRegister, NewCompileError(node,
 			fmt.Sprintf("Private identifier '%s' can only be used on the left side of 'in' expressions", node.Value))
 
+	case *namespaceObject:
+		c.emitGetGlobal(hint, node.global, node.Token.Line)
+		return hint, nil
+
 	case *parser.Identifier:
 		// Special handling for 'arguments' identifier - only available in non-arrow functions
 		// BUT only if there's no user-defined variable named 'arguments' that shadows it
