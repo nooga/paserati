@@ -65,7 +65,7 @@ func (c *Compiler) compileNamespaceDeclaration(node *parser.NamespaceDeclaration
 		}
 		c.regAlloc.Free(tempReg)
 
-		accessExpr = &parser.Identifier{Token: node.Name.Token, Value: nsName}
+		accessExpr = &namespaceObject{Identifier: &parser.Identifier{Token: node.Name.Token, Value: nsName}, global: globalIdx}
 	} else {
 		// Nested: ensure parent.<nsName> exists.
 		parentReg := c.regAlloc.Alloc()
