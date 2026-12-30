@@ -620,7 +620,7 @@ func (c *Checker) literalToType(expr parser.Expression) types.Type {
 	case *parser.StringLiteral:
 		return &types.LiteralType{Value: vm.NewString(lit.Value)}
 	case *parser.TemplateLiteral:
-		if value, ok := staticStringLiteralValue(lit); ok {
+		if value, ok := c.constantTemplate(lit); ok {
 			return &types.LiteralType{Value: vm.NewString(value)}
 		}
 		return nil

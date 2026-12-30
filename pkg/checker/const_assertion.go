@@ -23,7 +23,7 @@ func isConstAssertion(e parser.Expression) bool {
 // expression: literals keep their literal types, array literals become
 // readonly tuples and object literals get readonly properties, recursively
 // (#638). Anything else keeps its computed type.
-func constAssertionType(expr parser.Expression) types.Type {
+func (c *Checker) constAssertionType(expr parser.Expression) types.Type {
 	computed := expr.GetComputedType()
 	if computed == nil {
 		computed = types.Any
@@ -39,13 +39,15 @@ func constAssertionType(expr parser.Expression) types.Type {
 		if num, ok := e.Right.(*parser.NumberLiteral); ok && e.Operator == "-" {
 			return &types.LiteralType{Value: vm.Number(-num.Value)}
 		}
+	case *parser.TemplateLiteral:
+		return c.templateExpressionType(e)
 	case *parser.ArrayLiteral:
 		elems := make([]types.Type, 0, len(e.Elements))
 		for _, el := range e.Elements {
 			if _, isSpread := el.(*parser.SpreadElement); isSpread || el == nil {
 				return computed
 			}
-			elems = append(elems, constAssertionType(el))
+			elems = append(elems, c.constAssertionType(el))
 		}
 		return types.NewReadonlyType(&types.TupleType{ElementTypes: elems})
 	case *parser.ObjectLiteral:
@@ -86,7 +88,7 @@ func constAssertionType(expr parser.Expression) types.Type {
 				continue
 			}
 			if _, exists := out.Props()[name]; exists && prop.Value != nil {
-				out.SetProperty(name, constAssertionType(prop.Value))
+				out.SetProperty(name, c.constAssertionType(prop.Value))
 			}
 		}
 		if out.ReadOnlyProps() == nil {
