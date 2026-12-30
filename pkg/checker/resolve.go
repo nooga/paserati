@@ -188,16 +188,23 @@ func (c *Checker) settleTypeDepth(t types.Type, depth int) types.Type {
 		}
 		c.settlingObjects[tt] = true
 		defer delete(c.settlingObjects, tt)
+		// An interface is settled in place: a copy would not be the interface
+		// its members' `this` is, nor one another interface can extend.
+		inPlace := tt.IsInterface && !tt.IsClassInstance() && !tt.Pending
 		var settled map[string]types.Type
 		for _, name := range tt.PropertyNames() {
 			prop := tt.Props()[name]
 			// Forward references in members (`owner: OwnerList<T>`) resolve
 			// where they are read; copying a recursive interface to settle
 			// them would lose its identity.
-			if !isDeferredComputation(prop) {
+			if !isDeferredComputation(prop) || tt.HoldsThisUnbound() && tt.PropertyMentionsThis(name) {
 				continue
 			}
 			if np := c.settleTypeDepth(prop, depth+1); np != prop {
+				if inPlace {
+					tt.Props()[name] = np
+					continue
+				}
 				if settled == nil {
 					settled = map[string]types.Type{}
 				}
@@ -233,6 +240,10 @@ func reachesPending(t types.Type, depth int, seen map[types.Type]bool) bool {
 	}
 	seen[t] = true
 	switch tt := t.(type) {
+	case *types.TypeParameterType:
+		// `this` in an interface's declaration: the members it is known to
+		// have are being declared.
+		return tt.ThisOf != nil
 	case *types.ObjectType:
 		if tt.Pending {
 			return true
@@ -427,6 +438,9 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 	switch node := node.(type) {
 	case *parser.ThisExpression:
 		if c.currentThisType != nil {
+			if types.IsPolymorphicThis(c.currentThisType) {
+				c.thisTypeUses++
+			}
 			return c.currentThisType
 		}
 		if c.currentClassInstanceType != nil {
@@ -1973,6 +1987,10 @@ func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArg
 			// UnknownKeys extends UnknownKeysParam.
 			for depth := 0; depth < 8; depth++ {
 				tp, ok := argType.(*types.TypeParameterType)
+				if ok && tp.ThisOf != nil {
+					argType = tp.ThisOf
+					break
+				}
 				if !ok || tp.Parameter == nil || tp.Parameter.Constraint == nil {
 					break
 				}
@@ -1985,7 +2003,7 @@ func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArg
 					argType.String(), constraintType.String())
 			}
 
-			if reachesPending(argType, 0, nil) || reachesPending(constraintType, 0, nil) || c.reachesUnresolvedTypeof(constraintType, 0) || c.awaitsUndeclaredAlias(argType) {
+			if reachesPending(origArg, 0, nil) || reachesPending(argType, 0, nil) || reachesPending(constraintType, 0, nil) || c.reachesUnresolvedTypeof(constraintType, 0) || c.awaitsUndeclaredAlias(argType) {
 				// A class or interface not filled in yet is reachable (a
 				// hoisted alias names it, or `interface BB extends AA<BB>`
 				// names BB in its own heritage): its members are filled in
@@ -2057,7 +2075,12 @@ func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArg
 			return cached
 		}
 	}
-	instantiatedType := c.substituteTypes(genericType.Body, substitution)
+	var instantiatedType types.Type
+	if body := interfaceBody(genericType); body != nil && (body.This != nil || !cacheable) {
+		instantiatedType = c.instantiateInterface(body, substitution)
+	} else {
+		instantiatedType = c.substituteTypes(genericType.Body, substitution)
+	}
 	if !cacheable {
 		if obj, ok := instantiatedType.(*types.ObjectType); ok && obj != genericType.Body {
 			if _, bodyIsObject := genericType.Body.(*types.ObjectType); bodyIsObject {
@@ -2267,7 +2290,12 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 			visited[typ] = typ
 			return typ
 		}
-		if c.instantiationUnchanged(typ, substitution, visited) {
+		if _, bindsThis := substitution["this"]; bindsThis && typ.OwnsThis() {
+			if inst, ok := c.reinstantiate(typ, substitution, visited); ok {
+				visited[typ] = inst
+				return inst
+			}
+		} else if c.instantiationUnchanged(typ, substitution, visited) {
 			visited[typ] = typ
 			return typ
 		}
@@ -3483,6 +3511,7 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 	case *types.IntersectionType:
 		var parts []types.Type
 		for _, member := range ot.Types {
+			member = c.withThisArgument(member, ot)
 			if t := c.computeIndexedAccessType(member, indexType); t != nil {
 				parts = append(parts, t)
 			}
@@ -5645,7 +5674,7 @@ func (c *Checker) structuralObject(t types.Type) (*types.ObjectType, bool) {
 		optional := map[string]bool{}
 		readonly := map[string]bool{}
 		for _, member := range tt.Types {
-			obj, ok := c.structuralObject(member)
+			obj, ok := c.structuralObject(c.withThisArgument(member, tt))
 			if !ok {
 				return nil, false
 			}
@@ -5811,6 +5840,7 @@ func (c *Checker) refillInstances(g *types.GenericType) {
 	if !ok || !c.instCache.complete[g] {
 		return
 	}
+	clear(c.thisViews)
 	refill := func(obj *types.ObjectType) {
 		if obj == nil || obj == body || obj.Instantiates != g || len(obj.GenericArgs) != len(g.TypeParameters) {
 			return
@@ -5818,6 +5848,9 @@ func (c *Checker) refillInstances(g *types.GenericType) {
 		substitution := make(map[string]types.Type, len(g.TypeParameters))
 		for i, p := range g.TypeParameters {
 			substitution[p.Name] = obj.GenericArgs[i]
+		}
+		if interfaceBody(g) != nil {
+			substitution["this"] = obj
 		}
 		obj.ResetMembers()
 		c.substituteMembersLazily(body, obj, substitution, map[types.Type]types.Type{body: obj})
@@ -5998,10 +6031,7 @@ func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visit
 			return false
 		}
 		visited[t] = true
-		if tt.ClosedInstance {
-			if _, ok := names["this"]; ok {
-				return true
-			}
+		if _, this := names["this"]; tt.ClosedInstance || this && len(names) == 1 && tt.OwnsThis() {
 			for _, a := range tt.GenericArgs {
 				if mayMentionTypeParamNamesAt(a, names, visited, shadowed, depth+1) {
 					return true
@@ -6035,11 +6065,9 @@ func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visit
 		if tt.ClassMeta != nil && tt.ClassMeta.IsClassInstance && !tt.Pending {
 			// A class instance mentions outer parameters only through its
 			// type arguments (its members name the class's own parameters,
-			// already replaced by those arguments) and the polymorphic this:
-			// walking zod's class graph on every substitution never finished.
-			if _, ok := names["this"]; ok {
-				return true
-			}
+			// already replaced by those arguments; a `this` in them is its
+			// own): walking zod's class graph on every substitution never
+			// finished.
 			for _, a := range tt.GenericArgs {
 				if mayMentionTypeParamNamesAt(a, names, visited, shadowed, depth+1) {
 					return true
@@ -6232,8 +6260,21 @@ func (c *Checker) substituteMembers(typ, result *types.ObjectType, substitution 
 			result.BaseTypes[i] = sub(base)
 		}
 	}
+	// A type operator over `this` (`keyof this`) is evaluated from result's own
+	// members, so once they are there.
+	var overThis []string
+	bindsThis := typ.This != nil && substitution["this"] == types.Type(result)
 	for _, propName := range typ.PropertyNames() {
-		result.SetProperty(propName, sub(typ.Props()[propName]))
+		prop := typ.Props()[propName]
+		if bindsThis && typ.PropertyMentionsThis(propName) && isTypeOperator(prop) {
+			overThis = append(overThis, propName)
+			result.SetProperty(propName, types.Any)
+			continue
+		}
+		result.SetProperty(propName, sub(prop))
+	}
+	for _, propName := range overThis {
+		result.SetProperty(propName, c.substituteTypes(typ.Props()[propName], substitution))
 	}
 	for propName, isOptional := range typ.OptionalProps() {
 		result.OptionalProperties[propName] = isOptional
@@ -6252,6 +6293,7 @@ func (c *Checker) substituteMembers(typ, result *types.ObjectType, substitution 
 				IsMapped:       sig.IsMapped,
 				TypeParameter:  sig.TypeParameter,
 				ConstraintType: sub(sig.ConstraintType),
+				MentionsThis:   sig.MentionsThis,
 			}
 		}
 		result.IndexSignatures = index
@@ -6305,6 +6347,8 @@ func (c *Checker) substituteSignatures(sigs []*types.Signature, substitution map
 			StrictVariance:    sig.StrictVariance,
 			IsMethodDecl:      sig.IsMethodDecl,
 			RestParameterType: sub(sig.RestParameterType),
+			ThisType:          sub(sig.ThisType),
+			MentionsThis:      sig.MentionsThis,
 		}
 	}
 	return out

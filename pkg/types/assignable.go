@@ -197,6 +197,23 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	target = simplifyMappedType(target)
 	source = simplifyKeyof(source)
 	target = simplifyKeyof(target)
+	// S is assignable to keyof T if it is to keyof C, C the constraint of T:
+	// whatever T is, it has at least the keys of C.
+	if kt, ok := target.(*KeyofType); ok {
+		if tp, ok := kt.OperandType.(*TypeParameterType); ok {
+			var constraint Type
+			if tp.ThisOf != nil {
+				constraint = tp.ThisOf
+			} else if tp.Parameter != nil {
+				constraint = tp.Parameter.Constraint
+			}
+			if keys := simplifyKeyof(&KeyofType{OperandType: constraint}); constraint != nil {
+				if _, deferred := keys.(*KeyofType); !deferred && r.isAssignable(source, keys) {
+					return true
+				}
+			}
+		}
+	}
 	// Any `keyof X` is a property key: it relates to whatever takes
 	// string | number | symbol, its constraint (tsc's keyofConstraintType).
 	if _, ok := source.(*KeyofType); ok {
@@ -446,7 +463,7 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		case *TypeParameterType:
 			// An unconstrained type parameter may be a primitive.
 			if c := typeParameterConstraint(src); c != nil {
-				return r.isAssignable(c, target)
+				return r.constraintAssignable(src, c, target)
 			}
 			return false
 		}
@@ -626,7 +643,7 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 			// A type parameter relates through its whole constraint:
 			// T extends 1 | 2 is assignable to 1 | 2.
 			if tp, ok := source.(*TypeParameterType); ok {
-				if c := typeParameterConstraint(tp); c != nil && c != source && r.isAssignable(c, target) {
+				if c := typeParameterConstraint(tp); c != nil && c != source && r.constraintAssignable(tp, c, target) {
 					return true
 				}
 			}
@@ -719,7 +736,7 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		// Otherwise the members' combined structure may satisfy an object
 		// target ({a} & {b} is assignable to {a; b}).
 		if tgtObj, ok := target.(*ObjectType); ok {
-			merged := mergeIntersectionObjects(sourceIntersection)
+			merged := mergeIntersectionObjects(r.ownThis(sourceIntersection))
 			if merged == nil && exempt != nil {
 				// The apparent type of an unconstrained type parameter
 				// member adds no members (U & { x: "hi" }).
@@ -925,6 +942,9 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		}
 		// A type parameter whose constraint is itself readonly relates
 		// through that constraint, readonly intact.
+		if tp, ok := source.(*TypeParameterType); ok && tp.ThisOf != nil {
+			return r.isAssignable(tp.ThisOf, target)
+		}
 		if tp, ok := source.(*TypeParameterType); ok && tp.Parameter != nil && tp.Parameter.Constraint != nil {
 			return r.isAssignable(tp.Parameter.Constraint, target)
 		}
@@ -953,7 +973,7 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		}
 
 		if c := typeParameterConstraint(sourceTypeParam); c != nil {
-			return r.isAssignable(c, target)
+			return r.constraintAssignable(sourceTypeParam, c, target)
 		}
 
 		return false
@@ -964,7 +984,7 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		// Check if the source type parameter's constraint is assignable to the target
 		// This handles cases like: U extends Date should be assignable to Date
 		if c := typeParameterConstraint(sourceTypeParam); c != nil {
-			return r.isAssignable(c, target)
+			return r.constraintAssignable(sourceTypeParam, c, target)
 		}
 		// If no constraint, fall back to checking if the type parameter itself can be assigned
 		// (this would typically be false for concrete types)
@@ -1798,11 +1818,38 @@ func isNumericName(name string) bool {
 // constrained to `unknown` has no constraint that could make it assignable to
 // anything other than any/unknown.
 func typeParameterConstraint(tp *TypeParameterType) Type {
+	if tp.ThisOf != nil {
+		return tp.ThisOf
+	}
 	c := tp.Parameter.Constraint
 	if c == nil || c == Any || c == Unknown {
 		return nil
 	}
 	return c
+}
+
+// constraintAssignable relates the type parameter tp to target through its
+// constraint c, as itself and as tp sees it: with `this` in its members being tp
+// (tsc's structuredTypeRelatedToWorker tries both).
+func (r *Relation) constraintAssignable(tp *TypeParameterType, c, target Type) bool {
+	if r.isAssignable(c, target) {
+		return true
+	}
+	if r.WithThis == nil {
+		return false
+	}
+	own := r.WithThis(c, tp, "")
+	return own != c && r.isAssignable(own, target)
+}
+
+// ownThis is the intersection t with `this` in its members' members being t.
+func (r *Relation) ownThis(t *IntersectionType) *IntersectionType {
+	if r.WithThis != nil {
+		if own, ok := r.WithThis(t, t, "").(*IntersectionType); ok {
+			return own
+		}
+	}
+	return t
 }
 
 // mergeIntersectionObjects flattens an intersection of object types into one

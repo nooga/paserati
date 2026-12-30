@@ -69,7 +69,10 @@ func (c *Checker) baseConstraint(t types.Type, depth int) types.Type {
 		}
 		var parts []types.Type
 		constraint := tt.Parameter.Constraint
-		if c.apparentDepth > 0 {
+		if tt.ThisOf != nil {
+			constraint = tt.ThisOf
+		}
+		if c.apparentDepth > 0 && tt.ThisOf == nil {
 			constraint = c.constraintOf(tt.Parameter)
 		}
 		if constraint != nil {
@@ -189,6 +192,9 @@ func (c *Checker) baseConstraint(t types.Type, depth int) types.Type {
 
 // satisfiesTypeArgConstraint reports whether a type argument satisfies its
 // parameter's constraint, directly or through its base constraint.
+// Unlike a call's (satisfiesConstraint), a type reference's argument is held
+// against the constraint as written, its `this` the constraint itself (tsc's
+// checkTypeArgumentConstraints).
 func (c *Checker) satisfiesTypeArgConstraint(arg, constraint types.Type) func() bool {
 	return func() bool {
 		// Computed when asked: a deferred check runs once the types the
@@ -197,8 +203,32 @@ func (c *Checker) satisfiesTypeArgConstraint(arg, constraint types.Type) func() 
 		if base == nil || c.isAssignableWithExpansion(arg, constraint) {
 			return true
 		}
-		return base != arg && c.isAssignableWithExpansion(base, constraint)
+		base = c.ownInstance(base, constraint)
+		return base != arg && (c.isAssignableWithExpansion(base, constraint) || c.isAssignableWithExpansion(c.withThisArgument(base, arg), constraint))
 	}
+}
+
+// ownInstance is t, the constraint of a `this` written inside a generic
+// interface, as the interface instantiated with its own type parameters when
+// target is an instance of it too: the body t is holds its members' `this`
+// unbound, and tsc relates two references to one interface by their arguments.
+func (c *Checker) ownInstance(t, target types.Type) types.Type {
+	body, ok := t.(*types.ObjectType)
+	if !ok || !body.HoldsThisUnbound() {
+		return t
+	}
+	if ref, ok := target.(*types.GenericTypeAliasForwardReference); ok {
+		target = c.instantiateAliasReference(ref)
+	}
+	obj, ok := c.resolveStructural(target).(*types.ObjectType)
+	if !ok || interfaceBody(obj.Instantiates) != body {
+		return t
+	}
+	args := make([]types.Type, len(obj.Instantiates.TypeParameters))
+	for i, tp := range obj.Instantiates.TypeParameters {
+		args[i] = &types.TypeParameterType{Parameter: tp}
+	}
+	return c.instantiateGenericType(obj.Instantiates, args, nil)
 }
 
 // apparentContextualType is a contextual type with its conditional and type

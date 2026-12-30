@@ -620,6 +620,7 @@ func (c *Checker) checkClassDeclaration(node *parser.ClassDeclaration) {
 			}
 			return
 		}
+		iface.ReleaseThis()
 		iface.ClassMeta = placeholderType.ClassMeta
 		for memberName := range iface.Props() {
 			iface.ClassMeta.AddMember(memberName, types.AccessPublic, false, false)
@@ -3037,12 +3038,21 @@ func (c *Checker) checkSuperExpression(node *parser.SuperExpression) {
 // member of the class that does not fit (TS2416), and on the class (TS2420) only
 // when no member explains it.
 func (c *Checker) validateInterfaceImplementation(body *parser.ClassBody, classType *types.ObjectType, interfaceType *types.ObjectType, interfaceName string, errNode parser.Node) {
+	// `this` is a type parameter on both sides, as in checkInterfaceExtends:
+	// `next(): Impl` does not implement `next(): this`.
+	this := &types.TypeParameterType{Parameter: &types.TypeParameter{Name: "this", Constraint: classType}}
+	if seen, ok := c.withThisArgument(interfaceType, this).(*types.ObjectType); ok {
+		interfaceType = seen
+	}
+	compatible := func(classProperty, interfaceProperty types.Type) bool {
+		return c.isCompatibleWithInterfaceProperty(c.bindReceiver(classProperty, this), c.bindReceiver(interfaceProperty, this))
+	}
 	className := classType.GetClassName()
 	debugPrintf("// [Checker Class] Validating interface implementation: %s implements %s\n", className, interfaceName)
 
 	head := fmt.Sprintf("Class '%s' incorrectly implements interface '%s'.", className, interfaceName)
 	report := func(detail string) {
-		if c.reportMembersNotAssignable(className, interfaceName, body, classType, interfaceType, c.isCompatibleWithInterfaceProperty) {
+		if c.reportMembersNotAssignable(className, interfaceName, body, classType, interfaceType, compatible) {
 			return
 		}
 		msg := head + "\n  " + detail
@@ -3077,12 +3087,8 @@ func (c *Checker) validateInterfaceImplementation(body *parser.ClassBody, classT
 			return
 		}
 
-		// The class's `this` is the class here.
-		if types.MentionsTypeParameter(classProperty, types.PolymorphicThis) {
-			classProperty = c.substituteTypes(classProperty, map[string]types.Type{"this": classType})
-		}
 		// Check type compatibility - handle generic methods specially
-		if !c.isCompatibleWithInterfaceProperty(classProperty, propType) {
+		if !compatible(classProperty, propType) {
 			report(fmt.Sprintf("Types of property '%s' are incompatible.", propName))
 			return
 		}

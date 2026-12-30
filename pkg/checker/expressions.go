@@ -1808,6 +1808,12 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 		}
 	}
 
+	if tp, ok := objectType.(*types.TypeParameterType); ok {
+		// The members of a type parameter's constraint, whose `this` is the
+		// type parameter.
+		widenedObjectType = c.withThisFor(widenedObjectType, tp, propertyName)
+	}
+
 	if strings.HasPrefix(propertyName, "#") {
 		c.checkPrivateMethodWrite(node)
 		target := widenedObjectType
@@ -2006,7 +2012,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 		case *types.IntersectionType:
 			// Handle property access on intersection types
 			var propType types.Type
-			if apparent, ok := c.conditionalMembersConstrained(c.apparentType(obj)).(*types.IntersectionType); ok {
+			if apparent, ok := c.withThisFor(c.conditionalMembersConstrained(c.apparentType(obj)), obj, propertyName).(*types.IntersectionType); ok {
 				propType = c.getPropertyTypeFromIntersection(apparent, propertyName)
 			} else {
 				propType = c.getPropertyTypeFromType(c.apparentType(obj), propertyName, false)
@@ -2014,6 +2020,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 			if propType == types.Never {
 				c.addErrorWithCode(node.Property, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propertyName, obj.String()))
 			}
+			propType = c.bindReceiver(propType, obj)
 			resultType = propType
 		case *types.ReadonlyType:
 			// Handle property access on readonly types
@@ -2155,7 +2162,8 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 				}
 
 				// Use the helper function to get property type from the constraint
-				resultType = c.getPropertyTypeFromType(constraintType, propertyName, false)
+				resultType = c.getPropertyTypeFromType(c.withThisFor(constraintType, obj, propertyName), propertyName, false)
+				resultType = c.bindReceiver(resultType, obj)
 			} else {
 				// For unconstrained type parameters, allow property access but return 'any'
 				// This is because the type parameter could be instantiated with any type that has this property

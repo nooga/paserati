@@ -415,6 +415,12 @@ type Checker struct {
 	// --- NEW: Context for 'this' type checking ---
 	// Type of 'this' in the current context (set when checking methods)
 	currentThisType types.Type
+	// thisTypeUses counts the `this` types resolved, for telling whether an
+	// interface member's annotation has one.
+	thisTypeUses int
+	// thisViews holds the interfaces seen with another receiver's `this`
+	// (withThisArgument).
+	thisViews map[thisViewKey]types.Type
 
 	// --- NEW: Context for access control checking ---
 	// Current class context for access modifier validation
@@ -974,6 +980,7 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 	c.rel.IndexedConstraint = c.indexedAccessConstraint
 	c.rel.ResolveClassRef = c.resolveParameterizedForwardReference
 	c.rel.ResolveAliasRef = c.instantiateAliasReference
+	c.rel.WithThis = c.withThisFor
 	c.rel.ResolveTypeof = func(q *types.TypeofType) types.Type { return c.resolveTypeofTypeIfNeeded(q) }
 	return c
 }
@@ -4643,9 +4650,13 @@ func (c *Checker) visit(node parser.Node) {
 		c.checkPropertyAccessFromIndexSignature(node.Object, node.Property)
 		// `this` in the member's declared type is the receiver's type.
 		if t := node.GetComputedType(); t != nil && node.Object != nil {
-			if recv, ok := node.Object.GetComputedType().(*types.ObjectType); ok && recv.ClassMeta != nil && recv.ClassMeta.IsClassInstance &&
-				types.MentionsTypeParameter(t, types.PolymorphicThis) {
-				node.SetComputedType(c.substituteTypes(t, map[string]types.Type{"this": recv}))
+			switch recv := node.Object.GetComputedType().(type) {
+			case *types.ObjectType:
+				if recv.IsClassInstance() {
+					node.SetComputedType(c.bindReceiver(t, recv))
+				}
+			case *types.TypeParameterType:
+				node.SetComputedType(c.bindReceiver(t, recv))
 			}
 		}
 		// A member read from a type computed before its classes existed may

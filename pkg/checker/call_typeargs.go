@@ -153,7 +153,9 @@ func (c *Checker) fallBackToConstraints(solution map[*types.TypeParameter]types.
 // constraint. A primitive or array has the members of its wrapper type, which
 // plain structural assignability does not see (`string` satisfies
 // `{ length: number }`).
+// `this` in the constraint's members is the argument.
 func (c *Checker) satisfiesConstraint(arg, constraint types.Type) bool {
+	constraint = c.withThisArgument(constraint, arg)
 	if c.isAssignableWithExpansion(arg, constraint) {
 		return true
 	}

@@ -36,6 +36,9 @@ func (tp *TypeParameter) String() string {
 // This is what gets used inside the generic body (e.g., the "T" in "return x: T")
 type TypeParameterType struct {
 	Parameter *TypeParameter // Reference to the parameter definition
+	// ThisOf is, for `this` in an interface's declaration, the interface:
+	// what `this` is known to be there (tsc's constraint of a this type).
+	ThisOf *ObjectType
 }
 
 func (t *TypeParameterType) String() string {
@@ -161,6 +164,10 @@ func (i *InstantiatedType) Substitute() Type {
 	}
 
 	// Substitute in the body
+	if body, ok := i.Generic.Body.(*ObjectType); ok && body.HoldsThisUnbound() {
+		i.substituted = i.substituteInterfaceBody(body, substitutions)
+		return i.substituted
+	}
 	i.substituted = substituteType(i.Generic.Body, substitutions)
 	return i.substituted
 }
@@ -241,6 +248,24 @@ func substituteTypeMemo(t Type, substitutions map[*TypeParameter]Type, memo map[
 		if t.Pending {
 			// Filled in later, in place: no copy.
 			return t
+		}
+		if _, bindsThis := substitutions[PolymorphicThis]; bindsThis && t.IsClassInstance() {
+			// The `this` in a class's members is its own; one bound here
+			// can only be in its type arguments.
+			memo[t] = t
+			if t.Instantiates == nil || len(t.GenericArgs) != len(t.Instantiates.TypeParameters) {
+				return t
+			}
+			args := make([]Type, len(t.GenericArgs))
+			for i, a := range t.GenericArgs {
+				args[i] = substituteTypeMemo(a, substitutions, memo)
+			}
+			inst, ok := NewInstantiatedType(t.Instantiates, args).Substitute().(*ObjectType)
+			if !ok {
+				return t
+			}
+			memo[t] = inst
+			return inst
 		}
 		newObj := NewObjectType()
 		newObj.PropertyDocs = t.PropertyDocs
@@ -713,19 +738,18 @@ func mentionsSubstituted(t Type, substitutions map[*TypeParameter]Type, memo map
 
 // mentionsTypeParameter reports whether t refers to any of the given type
 // parameters (visited guards against self-referential types).
-func mentionsTypeParameter(t Type, params map[*TypeParameter]Type, visited, known map[Type]bool, target Type) bool {
-	w := &mentionWalker{params: params, visited: visited, known: known, target: target}
+func mentionsTypeParameter(t Type, params map[*TypeParameter]Type, visited map[Type]bool) bool {
+	w := &mentionWalker{params: params, visited: visited}
 	return w.mentions(t)
 }
 
-// mentionWalker walks a type for mentions of params (or of target). With
+// mentionWalker walks a type for mentions of params. With
 // memo set it is mentionsSubstituted's walk, and object types are tracked
-// with Tarjan's index, low link and stack; otherwise visited (and known)
-// guard against cycles.
+// with Tarjan's index, low link and stack; otherwise visited
+// guards against cycles.
 type mentionWalker struct {
-	params         map[*TypeParameter]Type
-	target         Type
-	visited, known map[Type]bool
+	params  map[*TypeParameter]Type
+	visited map[Type]bool
 
 	memo    map[*ObjectType]*ObjectType
 	index   map[*ObjectType]int
@@ -737,9 +761,6 @@ type mentionWalker struct {
 func (w *mentionWalker) mentions(t Type) bool {
 	if t == nil {
 		return false
-	}
-	if w.target != nil && t == w.target {
-		return true
 	}
 	switch tt := t.(type) {
 	case *TypeParameterType:
@@ -771,7 +792,7 @@ func (w *mentionWalker) mentions(t Type) bool {
 		if w.memo != nil {
 			return w.objectInComponent(tt)
 		}
-		if w.visited[t] || w.known[t] {
+		if w.visited[t] {
 			return false
 		}
 		w.visited[t] = true
@@ -898,10 +919,21 @@ func (w *mentionWalker) lazyMembers(tt, source *ObjectType, substitution map[str
 	case len(w.params):
 		return w.mentions(source)
 	}
-	return mentionsTypeParameter(source, left, map[Type]bool{}, nil, nil)
+	return mentionsTypeParameter(source, left, map[Type]bool{})
 }
 
 func (w *mentionWalker) objectMembers(tt *ObjectType) bool {
+	if _, this := w.params[PolymorphicThis]; this && tt.OwnsThis() {
+		// The `this` in its members is its own.
+		for _, a := range tt.GenericArgs {
+			if w.mentions(a) {
+				return true
+			}
+		}
+		if len(w.params) == 1 || tt.IsClassInstance() {
+			return false
+		}
+	}
 	if tt.ClosedInstance {
 		for _, a := range tt.GenericArgs {
 			if w.mentions(a) {
@@ -910,7 +942,7 @@ func (w *mentionWalker) objectMembers(tt *ObjectType) bool {
 		}
 		return false
 	}
-	if source, substitution, lazy := tt.LazySource(); lazy && w.target == nil {
+	if source, substitution, lazy := tt.LazySource(); lazy {
 		return w.lazyMembers(tt, source, substitution)
 	}
 	for _, p := range tt.Props() {
@@ -953,55 +985,19 @@ func (w *mentionWalker) objectMembers(tt *ObjectType) bool {
 	return false
 }
 
-// PolymorphicThis is the type parameter `this` stands for in a class member's
-// declared type (`optional(): ZodOptional<this>`): the type of the receiver
-// the member is read from, substituted at the read.
+// PolymorphicThis is the type parameter `this` stands for in the declared type
+// of a class's or interface's member (`optional(): ZodOptional<this>`): the
+// type of the receiver the member is read from (see ThisMembers).
 var PolymorphicThis = &TypeParameter{Name: "this"}
 
 // MentionsTypeParameter reports whether t may refer to p (conservatively:
 // type operators it does not walk count as a mention).
 func MentionsTypeParameter(t Type, p *TypeParameter) bool {
-	return mentionsTypeParameter(t, map[*TypeParameter]Type{p: nil}, map[Type]bool{}, nil, nil)
+	return mentionsTypeParameter(t, map[*TypeParameter]Type{p: nil}, map[Type]bool{})
 }
 
 // MentionsAnyTypeParameter reports whether t may refer to any parameter in
 // params (conservatively, as mentionsTypeParameter).
 func MentionsAnyTypeParameter(t Type, params map[*TypeParameter]Type) bool {
-	return mentionsTypeParameter(t, params, map[Type]bool{}, nil, nil)
-}
-
-// Reaches reports whether target may be reachable from t (conservatively, as
-// mentionsTypeParameter: type operators it does not walk count as reaching).
-func Reaches(t, target Type) bool {
-	return mentionsTypeParameter(t, nil, map[Type]bool{}, nil, target)
-}
-
-// Reacher answers Reaches for one target over many starting points. A search
-// that fails has walked only objects that cannot reach the target, so they
-// are remembered and the next search does not walk them again: rebinding
-// every inherited member of an interface asks about the same library graphs
-// over and over.
-type Reacher struct {
-	target     Type
-	unreaching map[Type]bool
-}
-
-// NewReacher returns a Reacher for target.
-func NewReacher(target Type) *Reacher {
-	return &Reacher{target: target, unreaching: map[Type]bool{}}
-}
-
-// Reaches reports whether r's target may be reachable from t, as Reaches.
-func (r *Reacher) Reaches(t Type) bool {
-	if r.unreaching[t] {
-		return false
-	}
-	seen := map[Type]bool{}
-	if mentionsTypeParameter(t, nil, seen, r.unreaching, r.target) {
-		return true
-	}
-	for o := range seen {
-		r.unreaching[o] = true
-	}
-	return false
+	return mentionsTypeParameter(t, params, map[Type]bool{})
 }

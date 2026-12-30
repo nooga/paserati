@@ -35,15 +35,15 @@ func (c *Checker) instantiationUnchanged(typ *types.ObjectType, substitution map
 	return true
 }
 
-// closedInstantiation reports whether typ instantiates a closed generic and
-// substitution does not rebind the polymorphic this (bound in the members,
-// not the arguments).
+// closedInstantiation reports whether typ instantiates a closed generic, and
+// substitution does not bind the `this` a class's members hold unbound (see
+// reinstantiate).
 func (c *Checker) closedInstantiation(typ *types.ObjectType, substitution map[string]types.Type) bool {
 	g := typ.Instantiates
 	if g == nil || typ.Pending || len(typ.GenericArgs) != len(g.TypeParameters) {
 		return false
 	}
-	if _, rebind := substitution["this"]; rebind {
+	if _, bindsThis := substitution["this"]; bindsThis && typ.IsClassInstance() {
 		return false
 	}
 	return c.genericClosed(g)

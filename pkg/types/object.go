@@ -91,6 +91,10 @@ type Signature struct {
 	// so an optional parameter shows no added `| undefined`.
 	WrittenParams bool
 
+	// MentionsThis marks a call or construct signature of an interface that
+	// is declared with `this` in it (see ThisMembers).
+	MentionsThis bool
+
 	// erased caches eraseSignatureTypeParams(erasedOf); it is valid only
 	// while erasedOf is this signature.
 	erased, erasedOf *Signature
@@ -274,6 +278,9 @@ type IndexSignature struct {
 	// declares none (Error's `[key: string]: any`, so `err.code` checks).
 	// Diagnostics tsc would key off a declared index signature skip it.
 	Permissive bool
+
+	// MentionsThis marks a signature an interface declares with `this` in it.
+	MentionsThis bool
 }
 
 func (is *IndexSignature) String() string {
@@ -439,6 +446,9 @@ type ObjectType struct {
 	// not get an implicit index signature (unlike type literals and object
 	// literal types), which matters when relating them to index signatures.
 	IsInterface bool
+
+	// This is set on an interface with members that mention `this`.
+	This *ThisMembers
 
 	// lazy, when set, fills in the members on first access (see Materialize):
 	// lazySource's, substituted with lazySubstitution.
@@ -1046,6 +1056,7 @@ func (ot *ObjectType) Inherits(baseType Type) *ObjectType {
 
 // AsClassInstance sets this ObjectType as a class instance type with the given class name
 func (ot *ObjectType) AsClassInstance(className string) *ObjectType {
+	ot.ReleaseThis()
 	ot.ClassMeta = NewClassMetadata(className, true)
 	return ot
 }
