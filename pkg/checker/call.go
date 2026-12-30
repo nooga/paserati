@@ -3034,12 +3034,27 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 					}
 				}
 			}
+			root, args := typ, map[string]types.Type{}
+			if d := typ.Distributed; d != nil {
+				root = d.Root
+				for name, a := range d.Args {
+					args[name] = substitute(a)
+				}
+			}
+			for p, t := range solution {
+				if _, has := args[p.Name]; !has && types.MentionsTypeParameter(root, p) {
+					args[p.Name] = t
+				}
+			}
+			if typ.Distributed != nil {
+				return c.substituteTypes(root, args)
+			}
 			check, ext := substitute(typ.CheckType), substitute(typ.ExtendsType)
 			trueT, falseT := substitute(typ.TrueType), substitute(typ.FalseType)
 			if resolved := c.computeConditionalType(check, ext, trueT, falseT); resolved != nil {
 				return resolved
 			}
-			return &types.ConditionalType{CheckType: check, ExtendsType: ext, TrueType: trueT, FalseType: falseT}
+			return &types.ConditionalType{CheckType: check, ExtendsType: ext, TrueType: trueT, FalseType: falseT, Distributed: c.distribute(root, args)}
 		case *types.GenericTypeAliasForwardReference:
 			args := make([]types.Type, len(typ.TypeArguments))
 			for i, a := range typ.TypeArguments {

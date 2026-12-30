@@ -262,6 +262,16 @@ func (u *UtilityTypesInitializer) registerOmitType(ctx *TypeContext) {
 		TrueType:    types.Never, // If keyof T extends K, exclude it (never)
 		FalseType:   keyofT,      // If keyof T doesn't extend K, keep it
 	}
+	checked, excluded := types.NewTypeParameter("T", 0, nil), types.NewTypeParameter("U", 1, nil)
+	excludeType.Distributed = &types.Distribution{
+		Root: &types.ConditionalType{
+			CheckType:   &types.TypeParameterType{Parameter: checked},
+			ExtendsType: &types.TypeParameterType{Parameter: excluded},
+			TrueType:    types.Never,
+			FalseType:   &types.TypeParameterType{Parameter: checked},
+		},
+		Args: map[string]types.Type{"T": keyofT, "U": excludeType.ExtendsType},
+	}
 
 	// Create T[P] (indexed access)
 	indexedAccess := &types.IndexedAccessType{

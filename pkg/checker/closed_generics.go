@@ -54,7 +54,7 @@ func (c *Checker) closedInstantiation(typ *types.ObjectType, substitution map[st
 // a generic declared inside a generic function may name the function's.
 func (c *Checker) genericClosed(g *types.GenericType) bool {
 	if !c.instCache.complete[g] {
-		return false
+		return g.AwaitsBases() && c.instCache.outside[g]
 	}
 	if closed, ok := c.instCache.closed[g]; ok {
 		return closed

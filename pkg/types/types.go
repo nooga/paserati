@@ -435,6 +435,10 @@ type ConditionalType struct {
 
 	// Alias is the type alias this conditional type was made by.
 	Alias *AliasRef
+
+	// Distributed tells how to instantiate the type again once its check type
+	// is known, when it may distribute over a union then.
+	Distributed *Distribution
 }
 
 func (ct *ConditionalType) String() string {

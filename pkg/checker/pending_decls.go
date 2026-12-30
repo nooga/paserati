@@ -149,7 +149,9 @@ func (e *Environment) referenceTo(name string) *types.GenericTypeAliasForwardRef
 func notReached(t types.Type) bool {
 	switch tt := t.(type) {
 	case *types.ObjectType:
-		return tt.Pending
+		return tt.Incomplete()
+	case *types.GenericType:
+		return tt.AwaitsBases()
 	case *types.GenericTypeAliasForwardReference:
 		if tt.Scope == nil || len(tt.TypeArguments) > 0 {
 			return false

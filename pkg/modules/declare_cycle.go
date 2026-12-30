@@ -16,7 +16,29 @@ type EarlyExporter interface {
 	// SetDeclaredHook makes Check call hook once the module's declarations
 	// are in place, before function bodies and statements are checked.
 	SetDeclaredHook(hook func())
+	// RefreshEarlyImports resolves again what the module imports from
+	// modules that were still being declared.
+	RefreshEarlyImports()
+	// SettleHeritages resolves the extends clauses that waited for such a
+	// module and can be resolved now, or have to be, and reports whether
+	// there were any.
+	SettleHeritages(force HeritageForce) (progress bool)
 }
+
+// HeritageForce is which of the extends clauses that wait for another
+// interface to be complete are resolved nevertheless.
+type HeritageForce int
+
+const (
+	ForceNone HeritageForce = iota
+	// ForceArguments resolves a clause only the type arguments of which wait:
+	// they may name what waits for it in turn (`interface A extends
+	// Base<B>`, `interface B extends A`).
+	ForceArguments
+	// ForceAll resolves every clause: what is left names nothing, or extends
+	// itself.
+	ForceAll
+)
 
 // exposeEarlyExports lets importers see record's exports while checker
 // checks it.
@@ -81,9 +103,54 @@ func (ml *moduleLoader) DeclareModule(record *ModuleRecord) {
 	}()
 	select {
 	case <-d.paused:
+		ml.paused = append(ml.paused, record)
+		if ml.declaring == 1 && ml.undeclared == 0 {
+			// Every module in progress is past its declarations, so none
+			// is left to settle this one's.
+			ml.settlePaused(nil)
+		}
 	case <-d.done:
 		d.rethrow()
 	}
+}
+
+// SettleDeclared is called by the checker of a module checked in its turn
+// when the module's declarations are in place. Modules declared ahead of
+// their turn may have interfaces waiting for a base from a module that had not
+// declared it yet; once the last module checked in its turn has, all of them
+// are resolved.
+func (ml *moduleLoader) SettleDeclared(declared EarlyExporter) {
+	if ml.undeclared > 0 {
+		ml.undeclared--
+	}
+	if ml.undeclared == 0 {
+		ml.settlePaused(declared)
+	}
+}
+
+// settlePaused resolves the extends clauses that wait for another module, in
+// the paused modules and the one declared checks. A base may wait for one of
+// its own in another module, so the modules take turns until none can go on.
+func (ml *moduleLoader) settlePaused(declared EarlyExporter) {
+	var checkers []EarlyExporter
+	for _, record := range ml.paused {
+		if early, ok := record.declared.checker.(EarlyExporter); ok {
+			early.RefreshEarlyImports()
+			checkers = append(checkers, early)
+		}
+	}
+	if declared != nil {
+		checkers = append(checkers, declared)
+	}
+	settle := func(force HeritageForce) (progress bool) {
+		for _, c := range checkers {
+			progress = c.SettleHeritages(force) || progress
+		}
+		return progress
+	}
+	for settle(ForceNone) || settle(ForceArguments) {
+	}
+	settle(ForceAll)
 }
 
 // finish resumes the paused check and returns its diagnostics.

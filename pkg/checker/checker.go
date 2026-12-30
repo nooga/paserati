@@ -847,6 +847,7 @@ type Checker struct {
 	// basesInProgress are the classes to give their base once Pass 1 is done
 	// (wireBasesInProgress).
 	basesInProgress []deferredHeritageCheck
+	cycleClassBases []*cycleClassBase // see deferCycleClassBase
 	// awaitingBase marks classes whose base names a let/const that only a
 	// later pass gives a type; postponedMethodBodies holds their bodies.
 	awaitingBase          map[*types.ObjectType]bool
@@ -880,10 +881,11 @@ type Checker struct {
 	deferredHeritages         []deferredHeritage
 	resolvingDeferredHeritage bool
 	deferredHeritageChecks    []deferredHeritageCheck
-	typeRefNode               parser.Node                    // type reference being instantiated, for arity diagnostics
-	mentionScratch            map[types.Type]bool            // objectMayMention's visited set
-	mentionShadowed           map[string]map[types.Type]bool // ... per set of names under a shadowing declaration
-	settlingObjects           map[*types.ObjectType]bool     // objects settleType is settling the members of
+	typeRefNode               parser.Node                                // type reference being instantiated, for arity diagnostics
+	rootMentions              map[*types.ConditionalType]map[string]bool // the names distribute found a root mentions
+	mentionScratch            map[types.Type]bool                        // objectMayMention's visited set
+	mentionShadowed           map[string]map[types.Type]bool             // ... per set of names under a shadowing declaration
+	settlingObjects           map[*types.ObjectType]bool                 // objects settleType is settling the members of
 	unusedYields              map[*parser.YieldExpression]bool
 	contextualYields          map[*parser.YieldExpression]bool
 	generatorNextTyped        bool                 // the current generator's next type is known
@@ -2170,7 +2172,10 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	}
 	c.pendingSelfImports = nil
 	c.wireBasesInProgress()
-	c.resolveDeferredHeritages()
+	c.settleOwnHeritages()
+	if c.declaredHook == nil {
+		c.settleImportCycle()
+	}
 	debugPrintf("// --- Checker - Pass 1: Complete ---\n")
 
 	// --- Pass 2: Initial Declarations (Variables & Function Signatures) ---
@@ -2338,7 +2343,8 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		globalEnv.inferPending = c.inferPendingFromPeer
 		hook()
 		globalEnv.inferPending = nil
-		c.refreshEarlyImports()
+		c.RefreshEarlyImports()
+		c.SettleHeritages(modules.ForceAll)
 	}
 
 	c.wireDeferredClassBases()
@@ -2955,6 +2961,9 @@ func (c *Checker) resolveTypeofInType(t types.Type) types.Type {
 		return c.resolveTypeofTypeIfNeeded(typ)
 
 	case *types.ConditionalType:
+		if resumed, ok := c.resumeDistribution(typ, c.resolveTypeofInType); ok {
+			return resumed
+		}
 		// Recursively resolve in conditional type components
 		resolvedCheckType := c.resolveTypeofInType(typ.CheckType)
 		resolvedExtendsType := c.resolveTypeofInType(typ.ExtendsType)

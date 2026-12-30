@@ -2,8 +2,10 @@ package checker
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/nooga/paserati/pkg/errors"
+	"github.com/nooga/paserati/pkg/modules"
 	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
 )
@@ -29,12 +31,34 @@ type deferredHeritage struct {
 // interface, class or namespace member not declared yet. It reports whether
 // it did.
 func (c *Checker) deferUndeclaredBase(node *parser.InterfaceDeclaration, index int, target *types.ObjectType, generic *types.GenericType) bool {
-	if c.resolvingDeferredHeritage || !c.baseNotDeclaredYet(node.Extends[index]) && !c.baseAwaitsDeferred(node.Extends[index]) &&
-		!c.baseArgsAwaitCycle(node.Extends[index], 0) {
+	expr := node.Extends[index]
+	if c.resolvingDeferredHeritage || !c.baseNotDeclaredYet(expr) && !c.baseArgsAwait(expr, target, 0) {
 		return false
 	}
 	c.deferredHeritages = append(c.deferredHeritages, deferredHeritage{node: node, index: index, target: target, env: c.env, generic: generic})
+	target.AwaitsBases = true
+	c.instCache.awaiting[target]++
+	if generic != nil && c.env.outer != nil && !c.env.outer.InGenericScope() {
+		c.instCache.outside[generic] = true
+	}
 	return true
+}
+
+// heritageResolved notes that a base of d's interface is in, or never will
+// be. With the last one the interface is complete: what was computed from it
+// may be evaluated now, and the instances of a generic one made meanwhile
+// get the members they lack.
+func (c *Checker) heritageResolved(d deferredHeritage) {
+	if c.instCache.awaiting[d.target]--; c.instCache.awaiting[d.target] > 0 {
+		return
+	}
+	delete(c.instCache.awaiting, d.target)
+	d.target.AwaitsBases = false
+	if d.generic != nil {
+		delete(c.instCache.outside, d.generic)
+		c.completeGeneric(d.generic)
+		c.refillInstances(d.generic)
+	}
 }
 
 // baseNotDeclaredYet reports whether the type reference expr names nothing
@@ -91,47 +115,75 @@ func (c *Checker) awaitsCycleImport(name string, t types.Type) bool {
 		if tt.Scope == nil {
 			return false
 		}
+		// A class has a placeholder until it is defined.
 		resolved, _ := tt.Scope(tt.AliasName)
-		return resolved == types.Any
+		return resolved == types.Any || notReached(resolved)
 	case *types.ObjectType:
-		return tt.Pending
+		return tt.Incomplete()
+	case *types.GenericType:
+		return tt.AwaitsBases()
 	}
 	return false
 }
 
-// baseArgsAwaitCycle reports whether the type arguments of the base expr
-// name, at any depth, an import still awaited from a module in an import
-// cycle: `extends Partial<Omit<RootConfig<...>, '$types'>>` before
-// RootConfig is declared has no members yet.
-func (c *Checker) baseArgsAwaitCycle(expr parser.Expression, depth int) bool {
+// baseArgsAwait reports whether the type arguments of the base expr name, at
+// any depth, a type other than target that is not complete: `extends
+// Partial<Omit<RootConfig<...>, '$types'>>` before RootConfig is declared, or
+// has all its bases, lacks members. So does an alias of such a type.
+func (c *Checker) baseArgsAwait(expr parser.Expression, target *types.ObjectType, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	if c.heritageBaseObject(expr) == nil && c.computedFromIncomplete(c.baseType(expr), 0) {
+		return true
+	}
 	ref, ok := expr.(*parser.GenericTypeRef)
-	if !ok || depth > 8 {
+	if !ok {
 		return false
 	}
 	for _, arg := range ref.TypeArguments {
-		var name string
-		switch a := arg.(type) {
-		case *parser.Identifier:
-			name = a.Value
-		case *parser.GenericTypeRef:
-			if a.Qualifier == nil {
-				name = a.Name.Value
+		if c.baseArgsAwait(arg, target, depth+1) {
+			return true
+		}
+		if base := c.heritageBaseObject(arg); base != nil {
+			if base != target && base.Incomplete() {
+				return true
 			}
-			if c.baseArgsAwaitCycle(a, depth+1) {
+		} else if id, ok := arg.(*parser.Identifier); ok {
+			if t, found := c.env.ResolveType(id.Value); found && c.awaitsCycleImport(id.Value, t) {
+				return true
+			}
+		} else if g, ok := arg.(*parser.GenericTypeRef); ok && g.Qualifier == nil {
+			if t, found := c.env.ResolveType(g.Name.Value); found && c.awaitsCycleImport(g.Name.Value, t) {
 				return true
 			}
 		}
-		if name == "" {
-			continue
-		}
-		if _, isParam := c.env.ResolveTypeParameter(name); isParam {
-			continue
-		}
-		if t, found := c.env.ResolveType(name); found && c.awaitsCycleImport(name, t) {
-			return true
-		}
 	}
 	return false
+}
+
+// computedFromIncomplete reports whether t, what an alias stands for, takes
+// its members from an interface that is not complete.
+func (c *Checker) computedFromIncomplete(t types.Type, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	switch tt := t.(type) {
+	case *types.GenericType:
+		return c.computedFromIncomplete(tt.Body, depth+1)
+	case *types.MappedType:
+		return c.computedFromIncomplete(tt.ConstraintType, depth+1) || c.computedFromIncomplete(tt.NameType, depth+1)
+	case *types.ConditionalType:
+		for _, part := range []types.Type{tt.CheckType, tt.ExtendsType, tt.TrueType, tt.FalseType} {
+			if c.computedFromIncomplete(part, depth+1) {
+				return true
+			}
+		}
+		return false
+	case *types.IntersectionType:
+		return slices.ContainsFunc(tt.Types, func(m types.Type) bool { return c.computedFromIncomplete(m, depth+1) })
+	}
+	return c.mentionsUndeclared(t, 0)
 }
 
 // qualifierRoot is the leftmost name of a qualified type reference (N in
@@ -174,14 +226,21 @@ func leftmostIdentifier(expr parser.Expression) *parser.Identifier {
 	}
 }
 
-// resolveDeferredHeritages gives each queued interface what its base
-// brings: the members it does not declare itself, the base's call, construct
-// and index signatures, and the TS2430 check against it.
-func (c *Checker) resolveDeferredHeritages() {
+// SettleHeritages gives the queued interfaces what their bases bring: the
+// members they do not declare themselves, the base's call, construct and index
+// signatures, and the TS2430 check against it. A base that waits for one of
+// its own goes first, so an interface inherits from a complete one (ZString
+// extends ZType<string> extends Base<string>, declared bottom up); so does
+// what the base's type arguments name, which it may be computed from
+// (`extends Partial<Options>`). It reports whether any was resolved: one in
+// another module of an import cycle may have waited for it. How much of what
+// still waits is resolved nevertheless is up to force.
+func (c *Checker) SettleHeritages(force modules.HeritageForce) (progress bool) {
+	progress = c.settleCycleClassBases(force == modules.ForceAll)
 	pending := c.deferredHeritages
 	c.deferredHeritages = nil
 	if len(pending) == 0 {
-		return
+		return progress
 	}
 	savedEnv, savedThis := c.env, c.currentThisType
 	c.resolvingDeferredHeritage = true
@@ -189,65 +248,68 @@ func (c *Checker) resolveDeferredHeritages() {
 		c.env, c.currentThisType = savedEnv, savedThis
 		c.resolvingDeferredHeritage = false
 	}()
-	// A base that is itself waiting for a base of its own goes first, so an
-	// interface copies its base's members once they are all there
-	// (ZString extends ZType<string> extends Base<string>, declared bottom
-	// up). A base waiting for an import cycle keeps what extends it waiting.
-	waiting := make(map[*types.ObjectType]bool, len(pending))
-	for _, d := range pending {
-		waiting[d.target] = true
-	}
-	order := make([]deferredHeritage, 0, len(pending))
-	held := map[*types.ObjectType]bool{}
-	done := make([]bool, len(pending))
-	for progress := true; progress; {
-		progress = false
-		for i, d := range pending {
-			if done[i] {
-				continue
-			}
+	for again := true; again; {
+		again = false
+		waiting := pending[:0]
+		for _, d := range pending {
 			c.env = d.env
-			expr := d.node.Extends[d.index]
-			if base := c.heritageBaseObject(expr); base != nil && base != d.target && waiting[base] && !held[base] {
+			if c.heritageWaits(d, force) {
+				waiting = append(waiting, d)
 				continue
 			}
-			done[i], progress = true, true
-			if c.baseNotDeclaredYet(expr) && c.basesAwaitCycle(expr) || c.heritageHeld(expr, held) || c.baseArgsAwaitCycle(expr, 0) {
-				// Declared by a module in an import cycle that has not got
-				// to it yet: resolved once this module's imports are (see
-				// refreshEarlyImports).
-				held[d.target] = true
-				c.deferredHeritages = append(c.deferredHeritages, d)
-				continue
+			c.currentThisType = thisInDeclaration(d.target)
+			c.inheritFromExpression(d)
+			c.heritageResolved(d)
+			again, progress = true, true
+		}
+		pending = waiting
+	}
+	c.deferredHeritages = pending
+	return progress
+}
+
+// heritageWaits reports whether the base d names has to wait: it is not
+// declared yet in another module of an import cycle, or it or what its type
+// arguments name waits for a base itself.
+func (c *Checker) heritageWaits(d deferredHeritage, force modules.HeritageForce) bool {
+	if force == modules.ForceAll {
+		return false
+	}
+	expr := d.node.Extends[d.index]
+	if base := c.heritageBaseObject(expr); base != nil && base != d.target && base.Incomplete() {
+		return true
+	}
+	if c.basesAwaitCycle(expr) && c.baseNotDeclaredYet(expr) {
+		return true
+	}
+	return force == modules.ForceNone && c.baseArgsAwait(expr, d.target, 0)
+}
+
+// settleOwnHeritages is SettleHeritages for what waited for this module alone.
+// A clause whose type arguments still wait may wait for another module.
+func (c *Checker) settleOwnHeritages() {
+	c.SettleHeritages(modules.ForceNone)
+}
+
+// inheritFromExpression resolves the base d waited for and inherits from it.
+func (c *Checker) inheritFromExpression(d deferredHeritage) {
+	expr := d.node.Extends[d.index]
+	resolved := c.resolveTypeAnnotation(expr)
+	if resolved == nil {
+		return
+	}
+	base, ok := c.resolveExtendedInterfaceObjectType(resolved)
+	if !ok || base == nil {
+		if bases, valid := c.interfaceBaseObjects(resolved); valid {
+			for _, b := range bases {
+				c.inheritDeferredBase(d, b)
 			}
-			order = append(order, d)
-			waiting[d.target] = false
+		} else {
+			c.reportInvalidInterfaceBase(expr, resolved)
 		}
+		return
 	}
-	for i, d := range pending {
-		if !done[i] {
-			order = append(order, d) // bases extending each other: as written
-		}
-	}
-	for _, d := range order {
-		c.env, c.currentThisType = d.env, thisInDeclaration(d.target)
-		expr := d.node.Extends[d.index]
-		resolved := c.resolveTypeAnnotation(expr)
-		if resolved == nil {
-			continue
-		}
-		base, ok := c.resolveExtendedInterfaceObjectType(resolved)
-		if !ok || base == nil {
-			if _, isAny := resolved.(*types.Primitive); !isAny {
-				c.reportInvalidInterfaceBase(expr, resolved)
-			}
-			continue
-		}
-		c.inheritDeferredBase(d, base)
-		if d.generic != nil {
-			c.refillInstances(d.generic)
-		}
-	}
+	c.inheritDeferredBase(d, base)
 }
 
 func (c *Checker) inheritDeferredBase(d deferredHeritage, base *types.ObjectType) {
@@ -315,7 +377,19 @@ func (c *Checker) basesAwaitCycle(expr parser.Expression) bool {
 // heritageBaseObject is the interface (or generic interface's body) the base
 // expr names, or nil.
 func (c *Checker) heritageBaseObject(expr parser.Expression) *types.ObjectType {
-	var t types.Type
+	switch tt := c.baseType(expr).(type) {
+	case *types.GenericType:
+		obj, _ := tt.Body.(*types.ObjectType)
+		return obj
+	case *types.ObjectType:
+		return tt
+	}
+	return nil
+}
+
+// baseType is what the name in the base expr stands for, type arguments left
+// out, or nil.
+func (c *Checker) baseType(expr parser.Expression) (t types.Type) {
 	switch e := expr.(type) {
 	case *parser.Identifier:
 		t, _ = c.env.ResolveType(e.Value)
@@ -328,37 +402,5 @@ func (c *Checker) heritageBaseObject(expr parser.Expression) *types.ObjectType {
 			t, _ = c.env.ResolveType(e.Name.Value)
 		}
 	}
-	switch tt := t.(type) {
-	case *types.GenericType:
-		obj, _ := tt.Body.(*types.ObjectType)
-		return obj
-	case *types.ObjectType:
-		return tt
-	}
-	return nil
-}
-
-// heritageHeld reports whether the base expr names is held back for an
-// import cycle.
-func (c *Checker) heritageHeld(expr parser.Expression, held map[*types.ObjectType]bool) bool {
-	base := c.heritageBaseObject(expr)
-	return base != nil && held[base]
-}
-
-// baseAwaitsDeferred reports whether the base expr names is itself still
-// waiting for a base of its own: copying its members now would miss those.
-func (c *Checker) baseAwaitsDeferred(expr parser.Expression) bool {
-	if len(c.deferredHeritages) == 0 {
-		return false
-	}
-	base := c.heritageBaseObject(expr)
-	if base == nil {
-		return false
-	}
-	for _, d := range c.deferredHeritages {
-		if d.target == base {
-			return true
-		}
-	}
-	return false
+	return t
 }

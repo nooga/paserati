@@ -360,6 +360,7 @@ func substituteTypeMemo(t Type, substitutions map[*TypeParameter]Type, memo map[
 			ExtendsType: substituteTypeMemo(t.ExtendsType, substitutions, memo),
 			TrueType:    substituteTypeMemo(t.TrueType, substitutions, memo),
 			FalseType:   substituteTypeMemo(t.FalseType, substitutions, memo),
+			Distributed: t.substituteDistribution(substitutions, memo),
 		}
 	case *IndexedAccessType:
 		return &IndexedAccessType{

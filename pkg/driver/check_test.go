@@ -746,3 +746,73 @@ func TestCheckInterfacesInImportCycle(t *testing.T) {
 		t.Errorf("not checked: %v", want)
 	}
 }
+
+// TestCheckImportCycles checks the programs in testdata/tsc_cycles, modules
+// that import each other, against the errors tsc reports for them ("file line
+// code" in the directory's errors file), started from every module: which one
+// is checked first decides what the others can see of it.
+func TestCheckImportCycles(t *testing.T) {
+	dirs, err := filepath.Glob("testdata/tsc_cycles/*")
+	if err != nil || len(dirs) == 0 {
+		t.Fatal("no programs", err)
+	}
+	for _, dir := range dirs {
+		files, err := filepath.Glob(filepath.Join(dir, "*.ts"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "errors"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := strings.TrimSpace(string(data))
+		for _, order := range checkOrders(files) {
+			names := make([]string, len(order))
+			for i, f := range order {
+				names[i] = filepath.Base(f)
+			}
+			t.Run(filepath.Base(dir)+"/"+strings.Join(names, ","), func(t *testing.T) {
+				var got []string
+				for _, r := range NewPaserati().CheckFiles(order) {
+					if r.LoadError != nil {
+						t.Fatal(r.LoadError)
+					}
+					for _, d := range r.Diagnostics {
+						got = append(got, fmt.Sprintf("%s %d %s", filepath.Base(r.Path), d.Pos().Line, d.Code()))
+					}
+				}
+				wanted := strings.Split(want, "\n")
+				slices.Sort(got)
+				slices.Sort(wanted)
+				if got = slices.Compact(got); !slices.Equal(got, wanted) {
+					t.Errorf("errors:\n%s\ntsc reports:\n%s", strings.Join(got, "\n"), strings.Join(wanted, "\n"))
+				}
+			})
+		}
+	}
+}
+
+// checkOrders is every order of up to three files; of more, the given one,
+// its reverse, and each file moved to the front.
+func checkOrders(files []string) [][]string {
+	if len(files) <= 1 {
+		return [][]string{files}
+	}
+	var orders [][]string
+	for i := range files {
+		rest := slices.Delete(slices.Clone(files), i, i+1)
+		if len(files) > 3 {
+			orders = append(orders, append([]string{files[i]}, rest...))
+			continue
+		}
+		for _, tail := range checkOrders(rest) {
+			orders = append(orders, append([]string{files[i]}, tail...))
+		}
+	}
+	if len(files) > 3 {
+		reversed := slices.Clone(files)
+		slices.Reverse(reversed)
+		orders = append(orders, reversed)
+	}
+	return orders
+}

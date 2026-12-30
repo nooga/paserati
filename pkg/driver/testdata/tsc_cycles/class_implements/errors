@@ -1,0 +1,5 @@
+a.ts 5 TS2322
+b.ts 5 TS2420
+b.ts 6 TS2416
+b.ts 8 TS2416
+b.ts 9 TS2741
