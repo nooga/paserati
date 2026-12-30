@@ -159,6 +159,12 @@ func functionSignatureName(stmt parser.Statement) string {
 		stmt = exp.Declaration
 	}
 	switch s := stmt.(type) {
+	case *parser.ExportDefaultDeclaration:
+		if s != nil {
+			if sig, ok := s.Declaration.(*parser.FunctionSignature); ok && sig != nil && sig.Name != nil {
+				return sig.Name.Value
+			}
+		}
 	case *parser.FunctionSignature:
 		if s != nil && s.Name != nil {
 			return s.Name.Value

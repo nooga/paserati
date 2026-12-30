@@ -143,8 +143,8 @@ func (c *Checker) earlyExportIndex() map[string]earlyExport {
 				index[exported] = entry
 			}
 		case *parser.ExportDefaultDeclaration:
-			if id, ok := s.Declaration.(*parser.Identifier); ok {
-				index["default"] = earlyExport{local: id.Value}
+			if name := defaultExportedName(s); name != "" {
+				index["default"] = earlyExport{local: name}
 			}
 		case *parser.ExportAllDeclaration:
 			if s.Exported != nil && s.Source != nil {
