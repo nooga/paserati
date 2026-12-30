@@ -1,0 +1,5 @@
+child1.ts 13 TS2322
+child1.ts 8 TS2322
+child1.ts 9 TS2322
+parent.ts 6 TS2322
+parent.ts 7 TS2322

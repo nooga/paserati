@@ -80,6 +80,14 @@ func (g *GlobalDeclarations) AmbientExports(specifier string) map[string]types.T
 	return m.exports()
 }
 
+// onlyPatternDeclares reports whether specifier names an ambient module that a
+// pattern declares, and no declaration of its own.
+func (g *GlobalDeclarations) onlyPatternDeclares(specifier string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ambient[specifier] == nil && g.patternAmbientModule(specifier) != nil
+}
+
 // patternAmbientModule is the module of the pattern ambient module
 // declaration (`declare module "*.css"`, one "*") specifier matches, the one
 // with the longest prefix as in tsc's findBestPatternMatch. Called with g.mu

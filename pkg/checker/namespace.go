@@ -69,6 +69,7 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 	//    type env: a NamespaceType always lives there.
 	var nsType *types.NamespaceType
 	var ambientMod *ambientModule
+	augments := false
 	if node.AmbientModule {
 		// `declare module "m"` / `declare global`: check the body, bind no name.
 		switch {
@@ -76,6 +77,7 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 			nsType = types.NewNamespaceType(name)
 			nsType.Declare = true
 			c.augmentations = append(c.augmentations, moduleAugmentation{specifier: name, ns: nsType})
+			augments = true
 		case name != "global" && c.sharedGlobals != nil && c.namespaceBodyDepth == 0:
 			// An ambient module declaration in a script file declares the
 			// module "m", merged with its other declarations.
@@ -217,6 +219,10 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 			}
 			bodyEnv.seededNamespaces[childName] = true
 		}
+	}
+
+	if augments {
+		c.bindAugmentedModule(node, bodyEnv)
 	}
 
 	// 3. Walk each body statement and dispatch. We deliberately use a single-
@@ -432,8 +438,9 @@ func (c *Checker) preprocessNamespaceTypes(body *parser.BlockStatement, nsType *
 		}
 	}
 	var steps []func()
+	implicit := c.inAmbientNamespace && !hasExportClause(body)
 	for _, stmt := range body.Statements {
-		inner, exported := stmt, c.inAmbientNamespace
+		inner, exported := stmt, implicit
 		if exp, ok := stmt.(*parser.ExportNamedDeclaration); ok {
 			inner, exported = exp.Declaration, true
 		}
@@ -546,6 +553,23 @@ func (c *Checker) hoistNamespaceFunctions(body *parser.BlockStatement, env *Envi
 			hoistFunc(funcLit, true)
 		}
 	}
+}
+
+// hasExportClause reports whether body has an export list, an `export *` or an
+// export assignment. The declarations of an ambient body are exported without
+// `export` only where it has none (tsc's setExportContextFlag).
+func hasExportClause(body *parser.BlockStatement) bool {
+	for _, stmt := range body.Statements {
+		switch s := stmt.(type) {
+		case *parser.ExportNamedDeclaration:
+			if s.Declaration == nil {
+				return true
+			}
+		case *parser.ExportAllDeclaration, *parser.ExportAssignment:
+			return true
+		}
+	}
+	return false
 }
 
 // checkNamespaceBodyStatement processes a single statement inside a namespace body.
