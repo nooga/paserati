@@ -417,6 +417,17 @@ func (c *Checker) preprocessNamespaceTypes(body *parser.BlockStatement, nsType *
 			inner, exported = exp.Declaration, true
 		}
 		run := func() { process(inner, exported) }
+		class := c.defaultExportedClass(stmt)
+		if class != nil {
+			inner = class
+		}
+		if iface, ok := stmt.(*parser.ExportNamedDeclaration); class != nil || ok && iface.IsDefault {
+			// A default export is not one under its own name.
+			run = func() {
+				process(inner, false)
+				c.publishDefault(nsType, defaultExportedName(stmt))
+			}
+		}
 		switch s := inner.(type) {
 		case *parser.ExpressionStatement:
 			enum := enumOf(s)
@@ -501,6 +512,10 @@ func (c *Checker) hoistNamespaceFunctions(body *parser.BlockStatement, env *Envi
 // into nsType.
 func (c *Checker) checkNamespaceBodyStatement(stmt parser.Statement, nsType *types.NamespaceType) {
 	if m := c.currentAmbientModule; m != nil && m.ns == nsType && c.checkAmbientModuleStatement(stmt, m) {
+		return
+	}
+	if exp, ok := stmt.(*parser.ExportDefaultDeclaration); ok && c.inAmbientNamespace {
+		c.checkAmbientDefaultExport(exp, nsType)
 		return
 	}
 	exported := c.inAmbientNamespace

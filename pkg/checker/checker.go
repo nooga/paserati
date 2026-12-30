@@ -294,6 +294,8 @@ type Checker struct {
 	jsLiteralThis map[*parser.ObjectLiteral]types.Type
 	// literalCtx is the context of the object literal about to be checked.
 	literalCtx literalContext
+	// defaultClasses are the declarations of default-exported classes.
+	defaultClasses map[*parser.ExportDefaultDeclaration]*parser.ClassDeclaration
 	// thisReaders caches readsOwnThis.
 	thisReaders map[parser.Expression]bool
 	// jsCtorBodies maps a JS constructor function's body to it; jsCtorActive
@@ -1848,6 +1850,8 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		decl := parser.Node(stmt)
 		if exp, ok := stmt.(*parser.ExportNamedDeclaration); ok && exp.Declaration != nil {
 			decl = exp.Declaration
+		} else if class := c.defaultExportedClass(stmt); class != nil {
+			decl = class
 		}
 		switch d := decl.(type) {
 		case *parser.InterfaceDeclaration:
@@ -1893,8 +1897,14 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 					debugPrintf("// [Checker Pass 0] Pre-registered type alias '%s'\n", aliasStmt.Name.Value)
 				}
 			}
+		} else if classDecl := c.defaultExportedClass(stmt); classDecl != nil {
+			if _, exists := c.env.ResolveTypeLocal(classDecl.Name.Value); !exists && len(classDecl.TypeParameters) == 0 {
+				placeholderType := types.NewObjectType()
+				c.env.DefineTypeAlias(classDecl.Name.Value, placeholderType)
+				c.markClassPlaceholder(placeholderType)
+			}
 		} else if classStmt, ok := stmt.(*parser.ClassDeclaration); ok {
-			if info := c.declareBlockScoped(c.env, classStmt.Name.Value, classStmt.Name.Token, bsClass); info != nil && classStmt.Declare {
+			if info :=c.declareBlockScoped(c.env, classStmt.Name.Value, classStmt.Name.Token, bsClass); info != nil && classStmt.Declare {
 				info.ambient = true
 			}
 			// Pre-register class names so they can be used as types before
@@ -2078,6 +2088,9 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 					nodesProcessedPass2[exportStmt] = true
 				}
 			}
+		} else if classDecl := c.defaultExportedClass(stmt); classDecl != nil {
+			// Pass 5 registers the export.
+			c.checkDefaultExportedClass(stmt, classDecl)
 		} else if exprStmt, ok := stmt.(*parser.ExpressionStatement); ok {
 			// Check if this is a class or enum expression wrapped in an expression statement
 			if enumDecl, isEnumDecl := exprStmt.Expression.(*parser.EnumDeclaration); isEnumDecl && enumDecl.Name != nil {
@@ -6796,7 +6809,7 @@ func (c *Checker) checkExportDefaultDeclaration(node *parser.ExportDefaultDeclar
 		c.typeOnlyUseAllowed = true
 		c.visit(node.Declaration)
 		c.typeOnlyUseAllowed = saved
-	} else {
+	} else if c.defaultClasses[node] == nil || node.Declaration.GetComputedType() == nil {
 		c.visit(node.Declaration)
 	}
 
