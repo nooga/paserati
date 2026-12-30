@@ -598,6 +598,10 @@ func isAmbientDeclaration(decl parser.Statement) bool {
 		return d.Declare
 	case *parser.FunctionSignature:
 		return true
+	case *parser.ExpressionStatement:
+		if enum, ok := d.Expression.(*parser.EnumDeclaration); ok {
+			return isAmbientEnum(enum)
+		}
 	}
 	return false
 }

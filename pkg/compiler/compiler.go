@@ -2447,6 +2447,9 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 		return c.compileClassDeclaration(node, hint)
 
 	case *parser.EnumDeclaration:
+		if isAmbientEnum(node) {
+			return BadRegister, nil
+		}
 		return c.compileEnumDeclaration(node, hint)
 
 	case *parser.NamespaceDeclaration:
