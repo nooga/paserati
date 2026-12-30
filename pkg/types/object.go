@@ -612,6 +612,18 @@ func (ot *ObjectType) equalsIn(other Type, s *equalsState) bool {
 		return true
 	}
 
+	if ot.GenericName != "" && ot.GenericName == otherOt.GenericName && len(ot.GenericArgs) == len(otherOt.GenericArgs) {
+		// Instantiations of an open generic can differ in more than their
+		// arguments (what `this` was bound to), so equal arguments prove
+		// nothing, but with different ones they are different types. Asking
+		// their members walked zod's whole graph to find out.
+		for i, a := range ot.GenericArgs {
+			if b := otherOt.GenericArgs[i]; a != b && a != nil && b != nil && !equalsIn(a, b, s) {
+				return false
+			}
+		}
+	}
+
 	pairKey := objectPair{ot, otherOt}
 	if s != nil && s.proved[pairKey] {
 		return true
