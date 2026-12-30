@@ -512,6 +512,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		switch key := prop.Key.(type) {
 		case *parser.Identifier:
 			keyName = key.Value
+	spreadsAny := false             // `{ ...anyValue }` is any
 		case *parser.StringLiteral:
 			keyName = key.Value
 		case *parser.NumberLiteral:
@@ -529,9 +530,13 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 				genericSpreads = append(genericSpreads, argType)
 				continue
 			}
-			c.mergeSpreadOperand(fields, spreadOptional, c.apparentType(c.rel.GetWidenedType(argType)))
+			c.mergeSpreadOperand(fields, spreadOptional, widenedType)
 			continue
 		case *parser.ComputedPropertyName:
+			widenedType := c.apparentType(c.rel.GetWidenedType(argType))
+			if widenedType == types.Any {
+				spreadsAny = true
+			}
 			c.markContextualYield(key.Expr)
 			c.visitComputedName(key.Expr)
 			if literal, ok := key.Expr.(*parser.StringLiteral); ok {
@@ -633,6 +638,11 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		}
 		node.SetComputedType(types.NewIntersectionType(genericSpreads...))
 		return
+	if spreadsAny {
+		node.SetComputedType(types.Any)
+		return
+	}
+
 	}
 	node.SetComputedType(resultType)
 	if checkerDebug {
