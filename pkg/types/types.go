@@ -75,7 +75,7 @@ func (frt *ForwardReferenceType) typeNode() {}
 type ObjectTypeMarker struct{}
 
 func (o *ObjectTypeMarker) String() string { return "object-types" }
-func (o *ObjectTypeMarker) Equals(other Type) bool {
+func (o *ObjectTypeMarker) Equals(other Type) bool { 
 	_, ok := other.(*ObjectTypeMarker)
 	return ok
 }
@@ -87,10 +87,10 @@ type PropertyExistenceMarker struct {
 	PropertyName string
 }
 
-func (p *PropertyExistenceMarker) String() string {
-	return fmt.Sprintf("has-property-%s", p.PropertyName)
+func (p *PropertyExistenceMarker) String() string { 
+	return fmt.Sprintf("has-property-%s", p.PropertyName) 
 }
-func (p *PropertyExistenceMarker) Equals(other Type) bool {
+func (p *PropertyExistenceMarker) Equals(other Type) bool { 
 	if o, ok := other.(*PropertyExistenceMarker); ok {
 		return p.PropertyName == o.PropertyName
 	}
@@ -177,6 +177,10 @@ type MappedType struct {
 	ConstraintType Type   // The type being iterated over (e.g., K in [P in K])
 	ValueType      Type   // The resulting value type for each property
 
+	// NameType renames or drops keys (N in [P in K as N]); nil without `as`.
+	NameType Type
+
+
 	// Modifiers for the mapped type
 	ReadonlyModifier string // "+", "-", or "" (for readonly modifier)
 	OptionalModifier string // "+", "-", or "" (for optional modifier)
@@ -224,6 +228,9 @@ func (mt *MappedType) String() string {
 		valueStr = mt.ValueType.String()
 	}
 
+	if mt.NameType != nil {
+		constraintStr += " as " + mt.NameType.String()
+	}
 	return fmt.Sprintf("{ %s[%s in %s]%s: %s }", modifierStr, mt.TypeParameter, constraintStr, optionalMark, valueStr)
 }
 
@@ -248,6 +255,10 @@ func (mt *MappedType) equalsIn(other Type, s *equalsState) bool {
 	}
 
 	if !equalsIn(mt.ConstraintType, otherMt.ConstraintType, s) {
+		return false
+	}
+
+	if (mt.NameType == nil) != (otherMt.NameType == nil) || mt.NameType != nil && !equalsIn(mt.NameType, otherMt.NameType, s) {
 		return false
 	}
 

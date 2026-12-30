@@ -12,7 +12,7 @@ import (
 // reverseMappedConstraint infers T from argType when pType maps over keyof T.
 func (c *Checker) reverseMappedConstraint(pType *types.MappedType, argType types.Type) (TypeParameterConstraint, bool) {
 	keyof, ok := pType.ConstraintType.(*types.KeyofType)
-	if !ok {
+	if !ok || pType.NameType != nil {
 		return TypeParameterConstraint{}, false
 	}
 	tp, ok := keyof.OperandType.(*types.TypeParameterType)
@@ -219,7 +219,7 @@ func (c *Checker) replaceInSignature(sig *types.Signature, rec func(types.Type) 
 // is the mapping of that constraint, an array or tuple itself.
 func (c *Checker) apparentMappedType(mt *types.MappedType) types.Type {
 	keyof, ok := mt.ConstraintType.(*types.KeyofType)
-	if !ok {
+	if !ok || mt.NameType != nil {
 		return nil
 	}
 	tp, ok := keyof.OperandType.(*types.TypeParameterType)
@@ -278,6 +278,17 @@ func (c *Checker) mapHomomorphicOverArray(mt *types.MappedType, substitution map
 	switch repl.(type) {
 	case *types.ArrayType, *types.TupleType:
 	default:
+		return nil
+	}
+	if mt.NameType != nil {
+		// Under an `as` clause the members of the array are mapped, not its
+		// elements (tsc's instantiateMappedType). `[K in keyof T as K]: T[K]`
+		// has each of them as it is.
+		name, isParam := mt.NameType.(*types.TypeParameterType)
+		if isParam && name.Parameter != nil && name.Parameter.Name == mt.TypeParameter &&
+			mt.OptionalModifier == "" && mt.ReadonlyModifier == "" && c.isMappedIndexedAccess(mt.ValueType, mt, tp) {
+			return substitution[replacedBy]
+		}
 		return nil
 	}
 	keySub := make(map[string]types.Type, len(substitution)+1)

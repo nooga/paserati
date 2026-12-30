@@ -149,6 +149,10 @@ func (c *Checker) extractTypeParametersFromSignature(sig *types.Signature) []*ty
 			if typ.ConstraintType != nil {
 				extractFromType(typ.ConstraintType)
 			}
+			if typ.NameType != nil {
+				extractFromType(typ.NameType)
+			}
+
 			// Extract from value type (e.g., V in { [P in K]: V })
 			if typ.ValueType != nil {
 				extractFromType(typ.ValueType)

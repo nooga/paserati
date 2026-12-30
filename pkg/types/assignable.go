@@ -229,6 +229,7 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 			sm.OptionalModifier == tm.OptionalModifier && sm.ReadonlyModifier == tm.ReadonlyModifier &&
 			sm.ConstraintType != nil && tm.ConstraintType != nil && sm.ValueType != nil && tm.ValueType != nil &&
 			(tm.ConstraintType.Equals(sm.ConstraintType) || r.isAssignable(tm.ConstraintType, sm.ConstraintType)) &&
+			(sm.NameType == nil) == (tm.NameType == nil) && (sm.NameType == nil || sm.NameType.Equals(tm.NameType)) &&
 			r.isAssignable(sm.ValueType, tm.ValueType) {
 			return true
 		}
@@ -2259,6 +2260,9 @@ func mappedModifiersType(mt *MappedType) Type {
 // are each never or M[P]).
 func mappedRoot(mt *MappedType) (root *TypeParameterType, narrowed bool, ok bool) {
 	for depth := 0; depth < 8; depth++ {
+		if mt.NameType != nil {
+			return nil, false, false
+		}
 		m := mappedModifiersType(mt)
 		if m == nil {
 			return nil, false, false

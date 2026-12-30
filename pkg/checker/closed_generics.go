@@ -114,7 +114,7 @@ func (w *closedWalk) foreign(t types.Type, names []string) bool {
 		return w.foreign(tt.ObjectType, names) || w.foreign(tt.IndexType, names)
 	case *types.MappedType:
 		inner := append(names[:len(names):len(names)], tt.TypeParameter)
-		return w.foreign(tt.ConstraintType, names) || w.foreign(tt.ValueType, inner)
+		return w.foreign(tt.ConstraintType, names) || w.foreign(tt.ValueType, inner) || w.foreign(tt.NameType, inner)
 	case *types.ConditionalType:
 		inner := names[:len(names):len(names)]
 		collectInferTypeNames(tt.ExtendsType, &inner, map[types.Type]bool{})
