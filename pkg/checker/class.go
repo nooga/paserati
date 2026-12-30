@@ -1473,7 +1473,7 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 	c.setClassContext(className, types.AccessContextInstanceMethod)
 	for _, prop := range body.Properties {
 		late := c.lateInitializers[prop]
-		if prop == nil || prop.IsStatic || prop.Value == nil || !late && !initializerReadsThis(prop.Value) {
+		if prop == nil || prop.IsStatic || prop.Value == nil || !late && !readsThis(prop.Value) {
 			continue
 		}
 		c.deferredContextDepth++
@@ -1493,9 +1493,9 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 	}
 }
 
-// initializerReadsThis reports whether an expression reads `this` outside
+// readsThis reports whether a node reads `this` outside
 // any nested function or class (an arrow function shares it).
-func initializerReadsThis(e parser.Expression) bool {
+func readsThis(e parser.Node) bool {
 	found := false
 	var walk func(n parser.Node)
 	walk = func(n parser.Node) {

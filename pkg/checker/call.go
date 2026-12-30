@@ -996,7 +996,7 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 	var argTypes []types.Type
 	sensitive := make(map[int]bool)
 	for i, argNode := range node.Arguments {
-		if isContextSensitiveArg(argNode) {
+		if c.isContextSensitiveArg(argNode) {
 			sensitive[i] = true
 			c.speculate(func() { c.visit(argNode) })
 		} else {
@@ -1359,7 +1359,7 @@ func (c *Checker) isLikelyFunctionArgument(argNode parser.Expression) bool {
 		// defers context-sensitive arguments.
 		// FIXME: tsc still infers from the literal's other properties in
 		// its first pass; here the whole literal waits.
-		return isContextSensitive(arg, 0)
+		return c.isContextSensitive(arg, 0)
 	}
 	return false
 }
@@ -1367,27 +1367,27 @@ func (c *Checker) isLikelyFunctionArgument(argNode parser.Expression) bool {
 // isContextSensitive reports whether expr is a context-sensitive function or
 // an object or array literal holding one, at any depth, as tsc's
 // isContextSensitive does (`{ transformer: { serialize: (v) => v } }`).
-func isContextSensitive(expr parser.Expression, depth int) bool {
+func (c *Checker) isContextSensitive(expr parser.Expression, depth int) bool {
 	if depth > 8 {
 		return false
 	}
 	switch e := expr.(type) {
 	case *parser.ObjectLiteral:
 		for _, prop := range e.Properties {
-			if prop != nil && isContextSensitive(prop.Value, depth+1) {
+			if prop != nil && c.isContextSensitive(prop.Value, depth+1) {
 				return true
 			}
 		}
 		return false
 	case *parser.ArrayLiteral:
 		for _, el := range e.Elements {
-			if isContextSensitive(el, depth+1) {
+			if c.isContextSensitive(el, depth+1) {
 				return true
 			}
 		}
 		return false
 	}
-	return hasUnannotatedParams(expr)
+	return c.isContextSensitiveFunction(expr)
 }
 
 // partialObjectLiteralType types an object literal argument without its
@@ -1396,7 +1396,7 @@ func isContextSensitive(expr parser.Expression, depth int) bool {
 func (c *Checker) partialObjectLiteralType(obj *parser.ObjectLiteral) types.Type {
 	partial := &parser.ObjectLiteral{BaseExpression: obj.BaseExpression, Token: obj.Token}
 	for _, prop := range obj.Properties {
-		if prop == nil || isContextSensitive(prop.Value, 0) {
+		if prop == nil || c.isContextSensitive(prop.Value, 0) {
 			continue
 		}
 		if _, computed := prop.Key.(*parser.ComputedPropertyName); computed {
@@ -1689,7 +1689,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 	// members of deferred object literals that are not context-sensitive.
 	// The written parameter types of a function count as well when a
 	// context-sensitive argument is waiting for what they infer.
-	sensitive := slices.ContainsFunc(callNode.Arguments, func(arg parser.Expression) bool { return isContextSensitive(arg, 0) })
+	sensitive := slices.ContainsFunc(callNode.Arguments, func(arg parser.Expression) bool { return c.isContextSensitive(arg, 0) })
 	phase1Types := slices.Clone(argTypes)
 	for i, argNode := range callNode.Arguments {
 		if argTypes[i] != nil {
@@ -1737,10 +1737,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 						debugPrintf("// [Checker Inference] Phase 2: Re-visiting function argument %d with context: %s\n", i, paramType.String())
 					}
 					argContexts[argNode] = paramType
-					c.visitWithContext(argNode, &ContextualType{
-						ExpectedType: paramType,
-						IsContextual: true,
-					})
+					c.visitInferredArgument(argNode, paramType, genericSig.TypeParameters)
 				} else {
 					argContexts[argNode] = nil
 					c.visit(argNode)
@@ -1818,10 +1815,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 					paramType = objCtxParams[i]
 				}
 				argContexts[argNode] = paramType
-				c.visitWithContext(argNode, &ContextualType{
-					ExpectedType: paramType,
-					IsContextual: true,
-				})
+				c.visitInferredArgument(argNode, paramType, genericSig.TypeParameters)
 			} else {
 				argContexts[argNode] = nil
 				c.visit(argNode)
@@ -2991,15 +2985,15 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 				return resolved
 			}
 			return &types.ConditionalType{CheckType: check, ExtendsType: ext, TrueType: trueT, FalseType: falseT}
-			if settled := c.settleNoInfer(ref); settled != types.Type(ref) {
-				return settled
-			}
 		case *types.GenericTypeAliasForwardReference:
 			args := make([]types.Type, len(typ.TypeArguments))
 			for i, a := range typ.TypeArguments {
 				args[i] = substitute(a)
 			}
 			ref := &types.GenericTypeAliasForwardReference{AliasName: typ.AliasName, TypeArguments: args, Scope: typ.Scope}
+			if settled := c.settleNoInfer(ref); settled != types.Type(ref) {
+				return settled
+			}
 			if awaitsInference(ref) {
 				return ref
 			}
@@ -3929,19 +3923,19 @@ func (c *Checker) isUntypedCallTarget(t types.Type) bool {
 // isContextSensitiveArg reports whether arg takes types from its contextual
 // type: a function with an untyped parameter, alone or in an object or
 // array literal.
-func isContextSensitiveArg(arg parser.Expression) bool {
+func (c *Checker) isContextSensitiveArg(arg parser.Expression) bool {
 	switch a := arg.(type) {
 	case *parser.ArrowFunctionLiteral, *parser.FunctionLiteral, *parser.ShorthandMethod, *parser.MethodDefinition:
-		return hasUnannotatedParams(arg)
+		return c.isContextSensitiveFunction(arg)
 	case *parser.ObjectLiteral:
 		for _, prop := range a.Properties {
-			if prop != nil && prop.Value != nil && isContextSensitiveArg(prop.Value) {
+			if prop != nil && prop.Value != nil && c.isContextSensitiveArg(prop.Value) {
 				return true
 			}
 		}
 	case *parser.ArrayLiteral:
 		for _, el := range a.Elements {
-			if el != nil && isContextSensitiveArg(el) {
+			if el != nil && c.isContextSensitiveArg(el) {
 				return true
 			}
 		}
