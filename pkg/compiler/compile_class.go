@@ -331,6 +331,19 @@ func (c *Compiler) compileClassDeclaration(node *parser.ClassDeclaration, hint R
 							superConstructorReg = c.regAlloc.Alloc()
 							needToFreeSuperReg = true
 							c.emitGetGlobal(superConstructorReg, symbol.GlobalIndex, node.Token.Line)
+						} else if symbol.IsNamespaceProperty {
+							// A class the enclosing namespace exports lives on the
+							// namespace object.
+							superConstructorReg = c.regAlloc.Alloc()
+							needToFreeSuperReg = true
+							base := &parser.Identifier{Token: node.Token, Value: superClassName}
+							if _, err := c.compileNode(base, superConstructorReg); err != nil {
+								if prevSymbolTable != nil {
+									c.currentSymbolTable = prevSymbolTable
+								}
+								c.regAlloc.Free(superConstructorReg)
+								return BadRegister, err
+							}
 						} else if symbol.IsSpilled {
 							// Spilled variable - load from spill slot
 							superConstructorReg = c.regAlloc.Alloc()

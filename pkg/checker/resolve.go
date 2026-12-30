@@ -46,6 +46,9 @@ func (c *Checker) checkTypeRefDefined(node parser.Expression) {
 			"null", "undefined", "object", "symbol", "bigint":
 			return
 		}
+		if c.declaredTypeNames[n.Value] {
+			return // declared further down (see resolveTypeAnnotation)
+		}
 		c.addCannotFindTypeNameError(n, c.env, n.Value)
 	case *parser.GenericTypeRef:
 		// Check the base name. A qualified one (`core.T<X>`) names a member

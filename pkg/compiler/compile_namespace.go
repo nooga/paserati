@@ -114,7 +114,11 @@ func (c *Compiler) compileNamespaceDeclaration(node *parser.NamespaceDeclaration
 	// Predeclare exports as NamespaceProperty bindings BEFORE compiling any
 	// body statement, so forward references inside (e.g. function bodies that
 	// reference a later-declared exported variable) resolve correctly.
-	c.predeclareNamespaceExports(node.Body, accessExpr)
+	// The exports of the namespace's other bodies are in scope too.
+	for _, other := range c.mergedNamespaces[node.Body] {
+		c.predeclareNamespaceExports(other, accessExpr, namespaceLocalNames(node.Body))
+	}
+	c.predeclareNamespaceExports(node.Body, accessExpr, nil)
 
 	// Hoist function declarations: emit their property assignments before any
 	// other body statements so forward references like `const r = f(3)` see f.
@@ -157,7 +161,13 @@ func isNamespaceFunctionDeclaration(stmt parser.Statement) bool {
 // predeclareNamespaceExports walks the body and binds every exported
 // value-name as a NamespaceProperty symbol in the current scope. This must run
 // before the compile pass so that references inside function bodies resolve.
-func (c *Compiler) predeclareNamespaceExports(body *parser.BlockStatement, accessExpr parser.Expression) {
+// The names in hidden are left alone.
+func (c *Compiler) predeclareNamespaceExports(body *parser.BlockStatement, accessExpr parser.Expression, hidden map[string]bool) {
+	define := func(name string) {
+		if !hidden[name] {
+			c.currentSymbolTable.DefineNamespaceProperty(name, accessExpr)
+		}
+	}
 	for _, stmt := range body.Statements {
 		exp, ok := stmt.(*parser.ExportNamedDeclaration)
 		if !ok || exp.Declaration == nil || isAmbientDeclaration(exp.Declaration) {
@@ -169,21 +179,21 @@ func (c *Compiler) predeclareNamespaceExports(body *parser.BlockStatement, acces
 			// Every declarator of the clause, and every name a destructuring
 			// pattern binds.
 			for _, name := range parser.DeclaredNames(exp.Declaration) {
-				c.currentSymbolTable.DefineNamespaceProperty(name, accessExpr)
+				define(name)
 			}
 		case *parser.ClassDeclaration:
 			if d.Name != nil {
-				c.currentSymbolTable.DefineNamespaceProperty(d.Name.Value, accessExpr)
+				define(d.Name.Value)
 			}
 		case *parser.NamespaceDeclaration:
 			if d.Name != nil {
-				c.currentSymbolTable.DefineNamespaceProperty(d.Name.Value, accessExpr)
+				define(d.Name.Value)
 			}
 		case *parser.ExpressionStatement:
 			if fn, ok := d.Expression.(*parser.FunctionLiteral); ok && fn.Name != nil {
-				c.currentSymbolTable.DefineNamespaceProperty(fn.Name.Value, accessExpr)
+				define(fn.Name.Value)
 			} else if en, ok := d.Expression.(*parser.EnumDeclaration); ok && en.Name != nil {
-				c.currentSymbolTable.DefineNamespaceProperty(en.Name.Value, accessExpr)
+				define(en.Name.Value)
 			}
 		}
 	}
