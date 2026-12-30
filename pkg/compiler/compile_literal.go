@@ -146,6 +146,9 @@ func (c *Compiler) compileArrowFunctionLiteral(node *parser.ArrowFunctionLiteral
 				debugPrintf("// [Compiler] Rest parameter '%s' defined in R%d\n", restParamName, restParamReg)
 			}
 		}
+		if node.RestParameter.Pattern != nil {
+			funcCompiler.compileRestPattern(node.RestParameter, restParamReg, node.Token.Line)
+		}
 	}
 
 	// 5. Compile the function body
@@ -404,6 +407,9 @@ func (c *Compiler) compileArrowFunctionWithName(node *parser.ArrowFunctionLitera
 			}
 		}
 		// Rest parameter collection is handled at runtime during function call
+		if node.RestParameter.Pattern != nil {
+			funcCompiler.compileRestPattern(node.RestParameter, restParamReg, node.Token.Line)
+		}
 	}
 
 	// Compile body - handle block vs expression bodies differently
@@ -1808,23 +1814,7 @@ func (c *Compiler) compileFunctionLiteralWithOptions(node *parser.FunctionLitera
 	// 4.6. Generate destructuring code for rest parameter pattern (if needed)
 	// This must happen BEFORE compiling the function body so the destructured variables are available
 	if restParamPattern != nil {
-		// Generate destructuring code based on pattern type
-		switch pattern := restParamPattern.(type) {
-		case *parser.ArrayParameterPattern:
-			// Convert to destructuring and compile it
-			err := functionCompiler.compileNestedArrayParameterPattern(pattern, restParamReg, false, false, node.Token.Line)
-			if err != nil {
-				functionCompiler.addError(node.RestParameter, fmt.Sprintf("error compiling rest parameter destructuring: %v", err))
-			}
-		case *parser.ObjectParameterPattern:
-			// Convert to destructuring and compile it
-			err := functionCompiler.compileNestedObjectParameterPattern(pattern, restParamReg, false, false, node.Token.Line)
-			if err != nil {
-				functionCompiler.addError(node.RestParameter, fmt.Sprintf("error compiling rest parameter destructuring: %v", err))
-			}
-		default:
-			functionCompiler.addError(node.RestParameter, "unsupported rest parameter pattern type")
-		}
+		functionCompiler.compileRestPattern(node.RestParameter, restParamReg, node.Token.Line)
 	}
 
 	functionCompiler.setupEvalEnv(node.Body, node.Token.Line)
