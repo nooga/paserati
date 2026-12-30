@@ -203,7 +203,7 @@ func runMultiJob(conformanceDir string, req workerReq, source string, resp *work
 		NoNodeCondition:    moduleResolutionKind(opts) == "bundler",
 		Conditions:         customConditions(opts),
 	}))
-	if strings.EqualFold(strings.TrimSpace(opts["moduleresolution"]), "classic") {
+	if moduleResolutionKind(opts) == "classic" {
 		pas.AddResolver(&classicResolver{root: root, fs: modules.NewOSFileSystemResolver(root)})
 	}
 	pas.AddResolver(&rootedResolver{root: root, fs: modules.NewOSFileSystemResolver(root)})
