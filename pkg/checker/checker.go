@@ -475,6 +475,12 @@ type Checker struct {
 
 	// Names of the program's top-level var and function declarations.
 	programHoistedNames map[string]bool
+
+	// usedLaterValue is set when a name declaredLater was used; the types of
+	// the class fields initialized with one (lateInitializers) are inferred
+	// again once it is defined.
+	usedLaterValue   bool
+	lateInitializers map[*parser.PropertyDefinition]bool
 	// unassignedReads holds the reads definite assignment may report as
 	// used before being assigned (collectUnassignedReads).
 	unassignedReads map[*parser.Identifier]*parser.VarDeclarator
@@ -1796,6 +1802,9 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		c.programHoistedNames[name] = true
 	}
 	for _, stmt := range program.Statements {
+		if name := functionSignatureName(stmt); name != "" {
+			c.programHoistedNames[name] = true
+		}
 		if e, ok := stmt.(*parser.ExportNamedDeclaration); ok && e != nil && e.Declaration != nil {
 			stmt = e.Declaration
 		}

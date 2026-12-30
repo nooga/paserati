@@ -125,3 +125,67 @@ func (c *Checker) deferTopLevelEnums(stmts []parser.Statement) map[*parser.EnumD
 	}
 	return enums
 }
+
+// declareLater names the functions and variables a namespace body declares:
+// its classes are checked before those are defined.
+func (e *Environment) declareLater(stmts []parser.Statement) {
+	e.laterValues = map[string]bool{}
+	for _, stmt := range stmts {
+		if name := functionSignatureName(stmt); name != "" {
+			e.laterValues[name] = true
+		}
+		if exp, ok := stmt.(*parser.ExportNamedDeclaration); ok && exp != nil {
+			stmt = exp.Declaration
+		}
+		if stmt == nil {
+			continue
+		}
+		if es, ok := stmt.(*parser.ExpressionStatement); ok && es != nil {
+			if fn, ok := es.Expression.(*parser.FunctionLiteral); ok && fn != nil && fn.Name != nil {
+				e.laterValues[fn.Name.Value] = true
+			}
+			continue
+		}
+		for _, name := range parser.DeclaredNames(stmt) {
+			e.laterValues[name] = true
+		}
+	}
+}
+
+// functionSignatureName is the name of the function a statement declares
+// without a body, with or without `export`.
+func functionSignatureName(stmt parser.Statement) string {
+	if exp, ok := stmt.(*parser.ExportNamedDeclaration); ok && exp != nil {
+		stmt = exp.Declaration
+	}
+	switch s := stmt.(type) {
+	case *parser.FunctionSignature:
+		if s != nil && s.Name != nil {
+			return s.Name.Value
+		}
+	case *parser.ExpressionStatement:
+		if s != nil {
+			if sig, ok := s.Expression.(*parser.FunctionSignature); ok && sig != nil && sig.Name != nil {
+				return sig.Name.Value
+			}
+		}
+	}
+	return ""
+}
+
+// declaredLater reports whether name, which did not resolve, is a function or
+// variable whose declaration a later pass defines. It notes that whatever is
+// being checked used one.
+func (c *Checker) declaredLater(name string) bool {
+	if c.deferMethodBodies && c.programHoistedNames[name] {
+		c.usedLaterValue = true
+		return true
+	}
+	for e := c.env; e != nil; e = e.outer {
+		if e.laterValues[name] {
+			c.usedLaterValue = true
+			return true
+		}
+	}
+	return false
+}

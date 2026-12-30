@@ -143,6 +143,7 @@ func (c *Checker) reportUnresolvedOrTDZ(node *parser.Identifier) {
 	}
 	if info := c.blockScopedInfoFor(node.Value); info != nil && node.Token != nil {
 		if c.deferringFunctions() > info.fnDepth || c.deferredContextDepth > 0 {
+			c.usedLaterValue = true
 			return // used inside a function that runs later: the declaration will be there
 		}
 		if node.Token.StartPos < info.pos || info.initializing || info.inPattern {
@@ -151,11 +152,12 @@ func (c *Checker) reportUnresolvedOrTDZ(node *parser.Identifier) {
 		}
 		// Declared earlier in this scope but not defined yet: an early pass
 		// (class members, enums) is looking at it before Pass 2 hoists it.
+		c.usedLaterValue = true
 		return
 	}
 	// Top-level var and function declarations are hoisted by Pass 2; class
 	// members, enums and namespace bodies are checked in Pass 1, before that.
-	if c.deferMethodBodies && c.programHoistedNames[node.Value] {
+	if c.declaredLater(node.Value) {
 		return
 	}
 	if c.reportMissingMemberPrefix(node) {

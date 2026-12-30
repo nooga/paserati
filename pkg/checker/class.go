@@ -1472,7 +1472,8 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 	}
 	c.setClassContext(className, types.AccessContextInstanceMethod)
 	for _, prop := range body.Properties {
-		if prop == nil || prop.IsStatic || prop.Value == nil || !initializerReadsThis(prop.Value) {
+		late := c.lateInitializers[prop]
+		if prop == nil || prop.IsStatic || prop.Value == nil || !late && !initializerReadsThis(prop.Value) {
 			continue
 		}
 		c.deferredContextDepth++
@@ -1484,6 +1485,9 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 			}
 		} else {
 			c.visit(prop.Value)
+			if name, ok := getMethodKeyString(prop.Key); ok && late {
+				instanceType.SetProperty(name, c.initializedPropertyType(prop))
+			}
 		}
 		c.deferredContextDepth--
 	}
@@ -2119,25 +2123,22 @@ func (c *Checker) inferPropertyType(prop *parser.PropertyDefinition) types.Type 
 		// class is defined; `this` there is the instance, whose type is still
 		// being assembled here, so treat it as any.
 		if !prop.IsStatic {
-			prevThis := c.currentThisType
-			c.currentThisType = types.Any
+			prevThis, prevLater := c.currentThisType, c.usedLaterValue
+			c.currentThisType, c.usedLaterValue = types.Any, false
 			c.deferredContextDepth++
 			c.visit(prop.Value)
 			c.deferredContextDepth--
-			c.currentThisType = prevThis
+			if c.usedLaterValue {
+				if c.lateInitializers == nil {
+					c.lateInitializers = map[*parser.PropertyDefinition]bool{}
+				}
+				c.lateInitializers[prop] = true
+			}
+			c.currentThisType, c.usedLaterValue = prevThis, prevLater
 		} else {
 			c.visit(prop.Value)
 		}
-		if initType := prop.Value.GetComputedType(); initType != nil {
-			propType = initType
-			// A mutable property takes the widened type of its initializer
-			// (`foo = 1` is a number); readonly properties keep the literal.
-			if !prop.Readonly && isWideningInitializer(prop.Value) {
-				propType = c.rel.DeeplyWidenType(initType)
-			}
-		} else {
-			propType = types.Any
-		}
+		propType = c.initializedPropertyType(prop)
 	} else {
 		// Property without initializer or type annotation gets 'any' type for now
 		propType = types.Any
@@ -2147,6 +2148,20 @@ func (c *Checker) inferPropertyType(prop *parser.PropertyDefinition) types.Type 
 	// member (recorded in ClassMeta), not of the value - `readonly tags:
 	// string[]` holds a mutable array.
 	return propType
+}
+
+// initializedPropertyType is the type a property without an annotation takes
+// from its checked initializer. A mutable property takes the widened type
+// (`foo = 1` is a number); a readonly one keeps the literal.
+func (c *Checker) initializedPropertyType(prop *parser.PropertyDefinition) types.Type {
+	initType := prop.Value.GetComputedType()
+	if initType == nil {
+		return types.Any
+	}
+	if !prop.Readonly && isWideningInitializer(prop.Value) {
+		return c.rel.DeeplyWidenType(initType)
+	}
+	return initType
 }
 
 // getAccessLevel determines the access level from boolean flags

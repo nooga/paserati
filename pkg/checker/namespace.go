@@ -227,6 +227,7 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 			slot = len(c.deferredMethodBodies)
 			c.deferredMethodBodies = append(c.deferredMethodBodies, deferredMethodBodyCheck{})
 		}
+		bodyEnv.declareLater(node.Body.Statements)
 		c.preprocessNamespaceTypes(node.Body, nsType)
 		if slot >= 0 {
 			slot = c.moveClassBodiesBeforeSlot(slot)

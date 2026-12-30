@@ -51,6 +51,9 @@ type Environment struct {
 	// not checked yet (see declareOnDemand).
 	pending        map[string][]func()
 	pendingClasses map[string]func()
+	// laterValues names the functions and variables of a namespace body (see
+	// declareLater).
+	laterValues map[string]bool
 
 	// inferPending, set on a module's top-level scope while the module is
 	// paused for an import cycle (see Check's declaredHook), infers a
