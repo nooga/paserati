@@ -285,17 +285,11 @@ func (c *Checker) earlyExportFrom(specifier, name string) (types.Type, bool) {
 		return nil, false
 	}
 	if name == "*" {
-		exports := map[string]types.Type{}
-		if rec.Exports != nil {
-			exports = rec.Exports
-		} else if rec.EarlyExport != nil {
-			for _, n := range rec.EarlyExportNames() {
-				if t, ok := rec.EarlyExport(n); ok {
-					exports[n] = t
-				}
-			}
+		exports := rec.Exports
+		if exports == nil {
+			exports = c.moduleEnv.earlyExportsOf(rec)
 		}
-		return c.moduleEnv.createNamespaceType(exports), true
+		return moduleNamespace(specifier, exports), true
 	}
 	if rec.Exports != nil {
 		t, ok := rec.Exports[name]
@@ -363,6 +357,21 @@ func (me *ModuleEnvironment) declareEarly(rec *modules.ModuleRecord) bool {
 	return rec.EarlyExport != nil
 }
 
+// earlyExportsOf are the exports of rec, a module still being checked, as far
+// as its declarations tell; nil when it cannot answer yet.
+func (me *ModuleEnvironment) earlyExportsOf(rec *modules.ModuleRecord) map[string]types.Type {
+	if rec.EarlyExport == nil {
+		return nil
+	}
+	exports := map[string]types.Type{}
+	for _, n := range rec.EarlyExportNames() {
+		if t, ok := rec.EarlyExport(n); ok {
+			exports[n] = t
+		}
+	}
+	return exports
+}
+
 // earlyImport resolves binding from rec, a module still being checked.
 func (me *ModuleEnvironment) earlyImport(rec *modules.ModuleRecord, binding *ImportBinding) (types.Type, bool) {
 	if !me.declareEarly(rec) {
@@ -370,13 +379,7 @@ func (me *ModuleEnvironment) earlyImport(rec *modules.ModuleRecord, binding *Imp
 	}
 	binding.Early = true
 	if binding.ImportType == ImportNamespace {
-		exports := map[string]types.Type{}
-		for _, n := range rec.EarlyExportNames() {
-			if t, ok := rec.EarlyExport(n); ok {
-				exports[n] = t
-			}
-		}
-		return me.createNamespaceType(exports), true
+		return me.createNamespaceType(me.earlyExportsOf(rec)), true
 	}
 	return rec.EarlyExport(binding.SourceName)
 }

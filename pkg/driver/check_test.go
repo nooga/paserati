@@ -634,3 +634,57 @@ func TestCheckFilesMergedNamespaceExports(t *testing.T) {
 		t.Errorf("diagnostics = %q, want %q", got, want)
 	}
 }
+
+// `export * as N from "./m"` names m's types too, wherever N is imported or
+// exported again, and merges with a type exported as N.
+func TestCheckFilesExportStarAs(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"util.ts": "export type Flat<T> = { [K in keyof T]: T[K] };\n" +
+			"export interface Box<T> { value: T; self(): this }\n" +
+			"export const one = 1;\n",
+		"consts.ts": "export const TEA = 0;\nexport const COFFEE = 1;\n",
+		"lib.ts": "export * as util from './util';\n" +
+			"export type Drink = 0 | 1;\n" +
+			"export * as Drink from './consts';\n",
+		"again.ts": "export { util as u } from './lib';\nexport * as all from './lib';\n",
+		"main.ts": "import { util, Drink } from './lib';\n" +
+			"import * as L from './lib';\n" +
+			"import { u, all } from './again';\n" +
+			"interface Named extends util.Box<number> { name: string }\n" +
+			"declare const n: Named;\n" +
+			"const ok: [util.Flat<{ a: 1 }>, L.util.Box<string>['value'], u.Box<1>['value'], all.util.Box<2>['value'], Drink, number] =\n" +
+			"  [{ a: 1 }, '', 1, 2, Drink.TEA, util.one];\n" +
+			"const name: string = n.self().name;\n" +
+			"const a: util.Flat<{ a: 1 }> = { a: 2 };\n" +
+			"const b: L.util.Box<string>['value'] = 1;\n" +
+			"const c: util.Nope = 1;\n" +
+			"const d: Drink = 5;\n" +
+			"n.self().nope;\n" +
+			"util.two;\n" +
+			"const e: all.util.Box<2>['value'] = 3;\n",
+	}
+	for p, content := range files {
+		if err := os.WriteFile(filepath.Join(root, p), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range NewPaserati().CheckFiles([]string{"main.ts"}) {
+		for _, d := range r.Diagnostics {
+			got = append(got, fmt.Sprintf("%d %s", d.Pos().Line, d.Code()))
+		}
+	}
+	want := "9 TS2322, 10 TS2322, 11 TS2694, 12 TS2322, 13 TS2339, 14 TS2339, 15 TS2322"
+	if strings.Join(got, ", ") != want {
+		t.Errorf("diagnostics = %q, want %q", got, want)
+	}
+}

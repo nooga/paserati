@@ -25,6 +25,9 @@ type ModuleEnvironment struct {
 	ImportedNames map[string]*ImportBinding // local_name -> import info
 	ExportedNames map[string]*ExportBinding // export_name -> export info
 	DefaultExport *ExportBinding            // Default export info
+	// starNamespaces are the names given by `export * as N from "m"`, which
+	// may merge with a type exported as N.
+	starNamespaces map[string]*ExportBinding
 
 	// Module dependencies (for circular dependency detection)
 	Dependencies map[string]bool // Set of module paths this module depends on
@@ -178,6 +181,15 @@ func (me *ModuleEnvironment) DefineReExport(exportName, sourceModule, sourceName
 		IsTypeOnly:   isTypeOnly, // Set the type-only flag
 	}
 
+	if sourceName == "*" {
+		if me.starNamespaces == nil {
+			me.starNamespaces = map[string]*ExportBinding{}
+		}
+		me.starNamespaces[exportName] = binding
+		if prev := me.ExportedNames[exportName]; prev != nil && !prev.IsReExport {
+			return // merged in withMergedNamespace
+		}
+	}
 	me.ExportedNames[exportName] = binding
 	me.Dependencies[sourceModule] = true
 }
@@ -339,6 +351,18 @@ func (me *ModuleEnvironment) resolveReExportType(binding *ExportBinding) types.T
 		return nil
 	}
 
+	if binding.LocalName == "*" {
+		// `export * as util from "./util"`: its namespace, whose types
+		// util.T names wherever util is imported.
+		exports := sourceModule.Exports
+		if exports == nil {
+			if exports = me.earlyExportsOf(sourceModule); exports == nil {
+				return nil
+			}
+		}
+		return moduleNamespace(binding.ExportName, exports)
+	}
+
 	// Look up the exported type from the source module
 	if exportType, exists := sourceModule.Exports[binding.LocalName]; exists {
 		if checkerDebug {
@@ -356,6 +380,12 @@ func (me *ModuleEnvironment) resolveReExportType(binding *ExportBinding) types.T
 // that declaration's type.
 func (me *ModuleEnvironment) withMergedNamespace(binding *ExportBinding) types.Type {
 	t := binding.ExportedType
+	if star := me.starNamespaces[binding.ExportName]; star != nil && star != binding && t != nil && t != types.Any {
+		// `export type Drink = 0 | 1; export * as Drink from "./constants"`.
+		if ns, ok := me.resolveReExportType(star).(*types.NamespaceType); ok {
+			return &types.ExportPair{Value: ns.ValueShape, Type: importedTypeAlias(t), Namespace: ns}
+		}
+	}
 	if t == nil || t == types.Any || binding.IsReExport || me.fileScope == nil {
 		return t // a re-export is taken from its module as it is there
 	}
