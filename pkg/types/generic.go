@@ -317,6 +317,7 @@ func substituteTypeMemo(t Type, substitutions map[*TypeParameter]Type, memo map[
 		cp := *t
 		cp.ConstraintType = substituteTypeMemo(t.ConstraintType, substitutions, memo)
 		cp.ValueType = substituteTypeMemo(t.ValueType, substitutions, memo)
+		cp.NameType = substituteTypeMemo(t.NameType, substitutions, memo)
 		return &cp
 	case *ConditionalType:
 		return &ConditionalType{
@@ -788,7 +789,7 @@ func (w *mentionWalker) mentions(t Type) bool {
 		}
 		return w.mentions(tt.RestElementType)
 	case *MappedType:
-		return w.mentions(tt.ConstraintType) || w.mentions(tt.ValueType)
+		return w.mentions(tt.ConstraintType) || w.mentions(tt.ValueType) || w.mentions(tt.NameType)
 	case *ConditionalType:
 		return w.mentions(tt.CheckType) || w.mentions(tt.ExtendsType) || w.mentions(tt.TrueType) || w.mentions(tt.FalseType)
 	case *IndexedAccessType:

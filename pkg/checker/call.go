@@ -2404,6 +2404,10 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 				}
 			}
 		}
+		if pType.NameType != nil {
+			break // renamed keys do not tell what K is
+		}
+
 		// Handle mapped types like { [P in K]: V } (e.g., Record<K, V>)
 		// When matching against an object literal, infer K from keys and V from values
 		if aType, isObject := argType.(*types.ObjectType); isObject {
@@ -2934,6 +2938,10 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 				ReadonlyModifier: typ.ReadonlyModifier,
 				OptionalModifier: typ.OptionalModifier,
 			}
+			if typ.NameType != nil {
+				substitutedMapped.NameType = substitute(typ.NameType)
+			}
+
 			if typ.ModifiersType != nil {
 				substitutedMapped.ModifiersType = substitute(typ.ModifiersType)
 			}

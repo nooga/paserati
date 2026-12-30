@@ -2389,18 +2389,27 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 		// substituted type that mentions a parameter of the key's name would
 		// be captured by it (Readonly<P> in React's Component<P>: T := P
 		// makes `T[P]` read `P[P]`), so the key is renamed first.
-		keyName, valueType := typ.TypeParameter, typ.ValueType
-		if mappedKeyCaptures(substitution, keyName, valueType) {
+		keyName, valueType, nameType := typ.TypeParameter, typ.ValueType, typ.NameType
+		if mappedKeyCaptures(substitution, keyName, valueType) || nameType != nil && mappedKeyCaptures(substitution, keyName, nameType) {
 			fresh := fmt.Sprintf("%s_%d", keyName, len(substitution))
 			renamed := &types.TypeParameterType{Parameter: &types.TypeParameter{Name: fresh, Constraint: types.Any}}
 			valueType = c.substituteTypesWithVisited(valueType, map[string]types.Type{keyName: renamed}, make(map[types.Type]types.Type))
+			if nameType != nil {
+				nameType = c.substituteTypesWithVisited(nameType, map[string]types.Type{keyName: renamed}, make(map[types.Type]types.Type))
+			}
 			keyName = fresh
 		}
 		newValueType := valueType
 		if unshadowed, shadows := unshadowedNames(substitution, []*types.TypeParameter{{Name: keyName}}); !shadows {
 			newValueType = c.substituteTypesWithVisited(valueType, substitution, visited)
+			if nameType != nil {
+				nameType = c.substituteTypesWithVisited(nameType, substitution, visited)
+			}
 		} else if len(unshadowed) > 0 {
 			newValueType = c.substituteTypesWithVisited(valueType, unshadowed, make(map[types.Type]types.Type))
+			if nameType != nil {
+				nameType = c.substituteTypesWithVisited(nameType, unshadowed, make(map[types.Type]types.Type))
+			}
 		}
 
 		var newModifiers types.Type
@@ -2411,6 +2420,7 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 			TypeParameter:    keyName,
 			ConstraintType:   newConstraintType,
 			ValueType:        newValueType,
+			NameType:         nameType,
 			OptionalModifier: typ.OptionalModifier,
 			ReadonlyModifier: typ.ReadonlyModifier,
 			ModifiersType:    newModifiers,
@@ -2869,7 +2879,7 @@ func (c *Checker) computeKeyofType(operandType types.Type) types.Type {
 				return c.computeKeyofType(obj)
 			}
 		}
-		if typ.ConstraintType != nil {
+		if typ.ConstraintType != nil && typ.NameType == nil {
 			return typ.ConstraintType
 		}
 		return &types.KeyofType{OperandType: operandType}
@@ -3023,6 +3033,10 @@ func (c *Checker) resolveMappedTypeExpression(node *parser.MappedTypeExpression)
 
 	// Switch to the temporary environment for resolving the value type
 	c.env = tempEnv
+	var nameType types.Type
+	if node.NameType != nil {
+		nameType = c.resolveTypeAnnotation(node.NameType)
+	}
 	valueType := c.resolveTypeAnnotation(node.ValueType)
 	c.env = originalEnv // Restore original environment
 
@@ -3056,6 +3070,7 @@ func (c *Checker) resolveMappedTypeExpression(node *parser.MappedTypeExpression)
 		TypeParameter:    node.TypeParameter.Value,
 		ConstraintType:   mappedConstraint,
 		ValueType:        valueType,
+		NameType:         nameType,
 		ReadonlyModifier: node.ReadonlyModifier,
 		OptionalModifier: node.OptionalModifier,
 		ModifiersType:    modifiers,
@@ -3214,7 +3229,7 @@ func (c *Checker) indexedMappedConstraint(t types.Type) types.Type {
 		return t
 	}
 	mt, ok := ia.ObjectType.(*types.MappedType)
-	if !ok || mt.ConstraintType == nil || !mt.ConstraintType.Equals(ia.IndexType) {
+	if !ok || mt.NameType != nil || mt.ConstraintType == nil || !mt.ConstraintType.Equals(ia.IndexType) {
 		return t
 	}
 	value := c.substituteTypes(mt.ValueType, map[string]types.Type{mt.TypeParameter: ia.IndexType})
@@ -3628,6 +3643,10 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 		return nil
 	}
 
+	if mappedType.NameType != nil {
+		return c.expandRemappedType(mappedType)
+	}
+
 	// Get the constraint type (what we're iterating over)
 	constraintType := mappedType.ConstraintType
 	if constraintType == nil {
@@ -3803,8 +3822,7 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 	optionalProperties := make(map[string]bool)
 
 	readOnlyProperties := make(map[string]bool)
-	// The object types without the key parameter in them, which are the same
-	// for every key: finding that out walks all they lead to.
+	// See substituteMappedKey.
 	keyless := map[*types.ObjectType]*types.ObjectType{}
 	// For each key in the iteration, compute the resulting property
 	for _, keyType := range iterationKeys {
@@ -3825,18 +3843,7 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 
 		// Compute the value type for this property
 		// We need to substitute P with the current key in the value type
-		memo := maps.Clone(keyless)
-		valueType := c.substituteTypeParameterInTypeMemo(
-			mappedType.ValueType,
-			mappedType.TypeParameter,
-			keyType,
-			memo,
-		)
-		for obj, substituted := range memo {
-			if obj == substituted {
-				keyless[obj] = obj
-			}
-		}
+		valueType := c.substituteMappedKey(mappedType.ValueType, mappedType.TypeParameter, keyType, keyless)
 
 		if valueType != nil {
 			types.SetOrdered(properties, &propertyOrder, keyName, valueType)
@@ -3971,6 +3978,20 @@ func (c *Checker) mappedIndexSignatures(mt *types.MappedType, source *types.Obje
 	return sigs
 }
 
+// substituteMappedKey is t, a part of a mapped type, for one key. keyless
+// holds the object types known not to mention the key parameter, which are
+// the same for every key: finding that out walks all they lead to.
+func (c *Checker) substituteMappedKey(t types.Type, paramName string, key types.Type, keyless map[*types.ObjectType]*types.ObjectType) types.Type {
+	memo := maps.Clone(keyless)
+	result := c.substituteTypeParameterInTypeMemo(t, paramName, key, memo)
+	for obj, substituted := range memo {
+		if obj == substituted {
+			keyless[obj] = obj
+		}
+	}
+	return result
+}
+
 // substituteTypeParameterInType substitutes a type parameter with a concrete type
 // This is used when expanding mapped types to replace P with specific literal types
 func (c *Checker) substituteTypeParameterInType(targetType types.Type, paramName string, replacement types.Type) types.Type {
@@ -4072,7 +4093,8 @@ func (c *Checker) substituteTypeParameterInTypeMemo(targetType types.Type, param
 		}
 		return c.substituteTypes(targetType, map[string]types.Type{paramName: replacement})
 
-	case *types.ConditionalType, *types.GenericTypeAliasForwardReference, *types.ReadonlyType, *types.IntersectionType, *types.KeyofType:
+	case *types.ConditionalType, *types.GenericTypeAliasForwardReference, *types.ReadonlyType, *types.IntersectionType, *types.KeyofType,
+		*types.TemplateLiteralType, *types.InstantiatedType, *types.ParameterizedForwardReferenceType, *types.TypePredicateType:
 		// Composite types the cases above don't walk: the general name-based
 		// substitution does, evaluating a conditional once its parts are
 		// concrete (`T[K] extends object ? DeepReadonly<T[K]> : T[K]`, #613).
@@ -4966,6 +4988,11 @@ func (c *Checker) substituteMappedType(mappedType *types.MappedType, typeParams 
 	// Substitute in value type
 	substitutedValue := c.substituteInType(mappedType.ValueType, substitutions)
 
+	var substitutedName types.Type
+	if mappedType.NameType != nil {
+		substitutedName = c.substituteInType(mappedType.NameType, substitutions)
+	}
+
 	var substitutedModifiers types.Type
 	if mappedType.ModifiersType != nil {
 		substitutedModifiers = c.substituteInType(mappedType.ModifiersType, substitutions)
@@ -4975,6 +5002,7 @@ func (c *Checker) substituteMappedType(mappedType *types.MappedType, typeParams 
 		TypeParameter:    mappedType.TypeParameter,
 		ConstraintType:   substitutedConstraint,
 		ValueType:        substitutedValue,
+		NameType:         substitutedName,
 		ReadonlyModifier: mappedType.ReadonlyModifier,
 		OptionalModifier: mappedType.OptionalModifier,
 		ModifiersType:    substitutedModifiers,
@@ -5937,7 +5965,8 @@ func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visit
 		if unshadowed, shadows := unshadowedNames(names, []*types.TypeParameter{{Name: tt.TypeParameter}}); shadows {
 			valueNames, valueVisited = unshadowed, shadowedVisited(shadowed, unshadowed)
 		}
-		return mayMentionTypeParamNamesAt(tt.ValueType, valueNames, valueVisited, shadowed, depth+1)
+		return mayMentionTypeParamNamesAt(tt.ValueType, valueNames, valueVisited, shadowed, depth+1) ||
+			tt.NameType != nil && mayMentionTypeParamNamesAt(tt.NameType, valueNames, valueVisited, shadowed, depth+1)
 	case *types.KeyofType:
 		return mayMentionTypeParamNamesAt(tt.OperandType, names, visited, shadowed, depth+1)
 	case *types.IndexedAccessType:
