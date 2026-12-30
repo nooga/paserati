@@ -213,6 +213,7 @@ func substituteMembersMemo(t, newObj *ObjectType, substitutions map[*TypeParamet
 			ValueType:  substituteTypeMemo(indexSig.ValueType, substitutions, memo),
 			Readonly:   indexSig.Readonly,
 			Synthetic:  indexSig.Synthetic,
+			SymbolName: indexSig.SymbolName,
 			Permissive: indexSig.Permissive,
 		})
 	}
@@ -969,7 +970,7 @@ func (w *mentionWalker) objectMembers(tt *ObjectType) bool {
 			return false
 		}
 	}
-	if tt.ClosedInstance {
+	if tt.OnlyArgumentsMention() {
 		for _, a := range tt.GenericArgs {
 			if w.mentions(a) {
 				return true

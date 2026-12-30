@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nooga/paserati/pkg/errors"
 	"github.com/nooga/paserati/pkg/lexer"
@@ -1540,9 +1541,10 @@ func (c *Checker) resolveObjectTypeSignature(node *parser.ObjectTypeExpression) 
 					keyType = types.Symbol
 				}
 				indexSignature := &types.IndexSignature{
-					KeyType:   keyType,
-					Synthetic: true,
-					ValueType: propType,
+					KeyType:    keyType,
+					Synthetic:  true,
+					ValueType:  propType,
+					SymbolName: symbolMemberName(prop.ComputedName, prop.Optional),
 				}
 				indexSignatures = append(indexSignatures, indexSignature)
 			}
@@ -4128,6 +4130,15 @@ func (c *Checker) substituteTypeParameterInTypeMemo(targetType types.Type, param
 			memo[typ] = typ
 			return typ
 		}
+		if substitution := map[string]types.Type{paramName: replacement}; c.closedInstantiation(typ, substitution) {
+			// ZodOptional<S[k]> for one k is another ZodOptional, not a copy
+			// of its members.
+			result, ok := c.substituteTypes(typ, substitution).(*types.ObjectType)
+			if ok {
+				memo[typ] = result
+				return result
+			}
+		}
 		return cloneObjectTypeWithTypesNotify(typ, recur, func(clone *types.ObjectType) { memo[typ] = clone })
 
 	case *types.IndexedAccessType:
@@ -4238,6 +4249,8 @@ func cloneObjectTypeWithTypesNotify(obj *types.ObjectType, rewrite func(types.Ty
 				IsMapped:       sig.IsMapped,
 				TypeParameter:  sig.TypeParameter,
 				ConstraintType: rewrite(sig.ConstraintType),
+				Synthetic:      sig.Synthetic,
+				SymbolName:     sig.SymbolName,
 			}
 		}
 	}
@@ -5005,7 +5018,7 @@ func inferNamesNear(t types.Type, depth int, names []string, first bool) []strin
 			next(a)
 		}
 	case *types.ObjectType:
-		if tt.ClosedInstance {
+		if tt.OnlyArgumentsMention() {
 			for _, a := range tt.GenericArgs {
 				next(a)
 			}
@@ -5105,8 +5118,8 @@ func (c *Checker) substituteMappedType(mappedType *types.MappedType, typeParams 
 // for one, so that no conditional checking it can be decided yet.
 // genericParamsOf names the type parameters the sides of a conditional hold
 // in their structure: tuple and array elements, union and intersection
-// members, and the members of object type literals (not of classes or
-// interfaces, which a conditional compares by their own declarations).
+// members, the members of object type literals, and the type arguments of
+// interfaces.
 func genericParamsOf(sides ...types.Type) map[string]bool {
 	params := map[string]bool{}
 	seen := map[types.Type]bool{}
@@ -5145,6 +5158,13 @@ func genericParamsOf(sides ...types.Type) map[string]bool {
 				walk(m, depth+1)
 			}
 		case *types.ObjectType:
+			typeWalkVisits.Add(1)
+			if tt.OnlyArgumentsMention() {
+				for _, a := range tt.GenericArgs {
+					walk(a, depth+1)
+				}
+				return
+			}
 			if _, _, lazy := tt.LazySource(); tt.ClassMeta != nil || lazy || len(tt.Bases()) > 0 {
 				return
 			}
@@ -5227,6 +5247,10 @@ func waitsForTypeParameter(t types.Type, depth int) bool {
 	case *types.ConditionalType:
 		for _, side := range []types.Type{tt.CheckType, tt.ExtendsType} {
 			if _, isParam := side.(*types.TypeParameterType); isParam || waitsForTypeParameter(side, depth+1) {
+				return true
+			}
+			// `S[k] extends { … }` waits for k: NoUndefined<output<S[k]>>.
+			if ia, ok := side.(*types.IndexedAccessType); ok && indexedAccessWaits(ia) {
 				return true
 			}
 			// expect-type's IsAny<Actual> is `[Actual] extends [Secret]`.
@@ -5969,6 +5993,10 @@ func mayMentionTypeParamNames(t types.Type, names map[string]types.Type, visited
 // level, which visited cannot catch. Past it the answer is "may mention".
 const maxMentionDepth = 64
 
+// typeWalkVisits counts the objects walks looking for type parameters enter: a
+// test holds the work per declaration down with it (type_walk_test.go).
+var typeWalkVisits atomic.Int64
+
 func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visited map[types.Type]bool, shadowed map[string]map[types.Type]bool, depth int) bool {
 	if depth > maxMentionDepth {
 		return true
@@ -6104,7 +6132,8 @@ func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visit
 			return false
 		}
 		visited[t] = true
-		if _, this := names["this"]; tt.ClosedInstance || this && len(names) == 1 && tt.OwnsThis() {
+		typeWalkVisits.Add(1)
+		if _, this := names["this"]; tt.OnlyArgumentsMention() || this && len(names) == 1 && tt.OwnsThis() {
 			for _, a := range tt.GenericArgs {
 				if mayMentionTypeParamNamesAt(a, names, visited, shadowed, depth+1) {
 					return true
@@ -6367,6 +6396,8 @@ func (c *Checker) substituteMembers(typ, result *types.ObjectType, substitution 
 				TypeParameter:  sig.TypeParameter,
 				ConstraintType: sub(sig.ConstraintType),
 				MentionsThis:   sig.MentionsThis,
+				Synthetic:      sig.Synthetic,
+				SymbolName:     sig.SymbolName,
 			}
 		}
 		result.IndexSignatures = index

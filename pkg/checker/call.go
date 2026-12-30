@@ -3163,6 +3163,8 @@ func (c *Checker) fillSubstitutedMembers(typ, newObj *types.ObjectType, solution
 			IsMapped:       indexSig.IsMapped,
 			TypeParameter:  indexSig.TypeParameter,
 			ConstraintType: substitute(indexSig.ConstraintType),
+			Synthetic:      indexSig.Synthetic,
+			SymbolName:     indexSig.SymbolName,
 		})
 	}
 	for _, sig := range typ.CallSigs() {
@@ -3365,8 +3367,13 @@ func hasPrimitiveConstraint(constraint types.Type) bool {
 	switch t := constraint.(type) {
 	case nil:
 		return false
-	case *types.KeyofType, *types.LiteralType, *types.TemplateLiteralType:
+	case *types.KeyofType, *types.LiteralType, *types.TemplateLiteralType, *types.StringMappingType:
 		return true
+	case *types.ConditionalType:
+		// Its default constraint: either branch. The checked type in the true
+		// branch is what it extends too (`Extract<X, string>`).
+		return hasPrimitiveConstraint(t.TrueType) || hasPrimitiveConstraint(t.FalseType) ||
+			t.TrueType != nil && t.CheckType != nil && t.TrueType.Equals(t.CheckType) && hasPrimitiveConstraint(t.ExtendsType)
 	case *types.UnionType:
 		for _, m := range t.Types {
 			if hasPrimitiveConstraint(m) {

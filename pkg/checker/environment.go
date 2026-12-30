@@ -772,6 +772,16 @@ func (e *Environment) IsTypeParameterInScope(name string) bool {
 	return found
 }
 
+// InGenericScope reports whether any type parameter is in scope.
+func (e *Environment) InGenericScope() bool {
+	for ; e != nil; e = e.outer {
+		if len(e.typeParameters) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // GetCurrentScopeTypeParameters returns all type parameters defined in the current scope.
 // This is useful for creating generic function types.
 func (e *Environment) GetCurrentScopeTypeParameters() map[string]*types.TypeParameter {
