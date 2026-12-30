@@ -447,6 +447,9 @@ type Compiler struct {
 	// namespace declarations to chain off the parent.
 	currentNamespaceAccess parser.Expression
 
+	// mergedNamespaces maps a namespace body to the namespace's other bodies.
+	mergedNamespaces map[*parser.BlockStatement][]*parser.BlockStatement
+
 	// --- Phase 4a: Finally Context Tracking ---
 	inFinallyBlock  bool // Track if we're compiling inside finally block
 	tryFinallyDepth int  // Number of enclosing try-with-finally blocks
@@ -1811,6 +1814,7 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 	switch node := node.(type) {
 	case *parser.Program:
 		debugPrintf("// DEBUG Program: Starting statement loop.\n") // <<< ADDED
+		c.mergedNamespaces = mergedNamespaceBodies(node.Statements)
 		hasResult := false                                          // Track whether any statement produced a value
 		for i, stmt := range node.Statements {
 			debugPrintf("// DEBUG Program: Before compiling statement %d (%T).\n", i, stmt) // <<< ADDED
@@ -6188,6 +6192,19 @@ func (c *Compiler) compileClassExpression(node *parser.ClassDeclaration, hint Re
 							superConstructorReg = c.regAlloc.Alloc()
 							needToFreeSuperReg = true
 							c.emitGetGlobal(superConstructorReg, symbol.GlobalIndex, node.Token.Line)
+						} else if symbol.IsNamespaceProperty {
+							// A class the enclosing namespace exports lives on the
+							// namespace object.
+							superConstructorReg = c.regAlloc.Alloc()
+							needToFreeSuperReg = true
+							base := &parser.Identifier{Token: node.Token, Value: superClassName}
+							if _, err := c.compileNode(base, superConstructorReg); err != nil {
+								if prevSymbolTable != nil {
+									c.currentSymbolTable = prevSymbolTable
+								}
+								c.regAlloc.Free(superConstructorReg)
+								return BadRegister, err
+							}
 						} else if !c.isInCurrentScopeChain(defTable) && c.enclosing != nil {
 							// Symbol from enclosing function's scope - compile as expression
 							// for proper upvalue access through the closure mechanism.

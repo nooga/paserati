@@ -2470,6 +2470,13 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 	if ident, ok := superClassExpr.(*parser.Identifier); ok {
 		debugPrintf("// [Checker Class] Superclass is simple identifier: %s\n", ident.Value)
 		constructorType, _, exists = c.env.Resolve(ident.Value)
+		if !exists && c.settlePendingClass(ident.Value) {
+			if !c.inAmbientNamespace && !c.inDeclarationFile() {
+				c.addErrorWithCode(ident, tsClassUsedBefore, fmt.Sprintf("Class '%s' used before its declaration.", ident.Value))
+			}
+			constructorType, _, exists = c.env.Resolve(ident.Value)
+			errorsBefore = len(c.errors)
+		}
 		if !exists {
 			// A class/let/const declared later in the file is reported by
 			// reportMissingSuperclass (TS2449/TS2448), even though its type

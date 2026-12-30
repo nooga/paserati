@@ -162,6 +162,8 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 		// (`type _Request = ...; declare global { interface Request extends
 		// _Request {} }`, as @types/node writes) are visible in it.
 		bodyEnv = newGlobalAugmentationEnvironment(c.globalScope, outerEnv)
+	} else if !node.AmbientModule {
+		bodyEnv.namespace = nsType
 	}
 	c.env = bodyEnv
 
@@ -231,7 +233,7 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 		}
 		// Names the body's var statements declare must exist while the
 		// function signatures are hoisted (`typeof a` in a parameter type).
-		c.hoistAnnotatedNamespaceVars(node.Body, bodyEnv)
+		c.hoistAnnotatedNamespaceVars(node.Body, bodyEnv, nsType)
 		c.hoistVarNames(bodyEnv, node.Body.Statements)
 		c.hoistNamespaceFunctions(node.Body, bodyEnv, nsType)
 
@@ -407,16 +409,36 @@ func (c *Checker) preprocessNamespaceTypes(body *parser.BlockStatement, nsType *
 			}
 		}
 	}
+	var steps []func()
 	for _, stmt := range body.Statements {
-		switch s := stmt.(type) {
-		case *parser.InterfaceDeclaration, *parser.TypeAliasStatement, *parser.ClassDeclaration, *parser.NamespaceDeclaration, *parser.ExpressionStatement,
-			*parser.ImportEqualsDeclaration:
-			process(s, c.inAmbientNamespace)
-		case *parser.ExportNamedDeclaration:
-			if s.Declaration != nil {
-				process(s.Declaration, true)
-			}
+		inner, exported := stmt, c.inAmbientNamespace
+		if exp, ok := stmt.(*parser.ExportNamedDeclaration); ok {
+			inner, exported = exp.Declaration, true
 		}
+		run := func() { process(inner, exported) }
+		switch s := inner.(type) {
+		case *parser.ExpressionStatement:
+			enum := enumOf(s)
+			if enum == nil {
+				continue
+			}
+			run = c.declareOnDemand(enum.Name.Value, run)
+		case *parser.ImportEqualsDeclaration:
+			if s.Name != nil && s.Entity != nil {
+				run = c.declareOnDemand(s.Name.Value, run)
+			}
+		case *parser.ClassDeclaration:
+			if s.Name != nil {
+				run = c.declareClassOnDemand(s.Name.Value, run)
+			}
+		case *parser.InterfaceDeclaration, *parser.TypeAliasStatement, *parser.NamespaceDeclaration:
+		default:
+			continue
+		}
+		steps = append(steps, run)
+	}
+	for _, run := range steps {
+		run()
 	}
 }
 
@@ -588,10 +610,26 @@ func (c *Checker) checkNamespaceOverloads(node *parser.NamespaceDeclaration, bod
 // hoistAnnotatedNamespaceVars declares the annotated top-level `var`s of a
 // namespace body with their declared types before function signatures are
 // hoisted, so `typeof a` in a parameter type sees `a`'s annotation.
-func (c *Checker) hoistAnnotatedNamespaceVars(body *parser.BlockStatement, env *Environment) {
+//
+// The exported ones, let and const too, are published on the namespace: a
+// function of an earlier body may name them.
+func (c *Checker) hoistAnnotatedNamespaceVars(body *parser.BlockStatement, env *Environment, nsType *types.NamespaceType) {
 	for _, stmt := range body.Statements {
+		exported := c.inAmbientNamespace
 		if exp, ok := stmt.(*parser.ExportNamedDeclaration); ok && exp.Declaration != nil {
 			stmt = exp.Declaration
+			exported = true
+		}
+		publish := func(d *parser.VarDeclarator) {
+			if !exported || d == nil || d.Name == nil || d.TypeAnnotation == nil {
+				return
+			}
+			if _, known := nsType.ValueShape.Props()[d.Name.Value]; known {
+				return
+			}
+			if t := c.resolveTypeAnnotation(d.TypeAnnotation); t != nil {
+				nsType.ValueShape.SetProperty(d.Name.Value, t)
+			}
 		}
 		var decls []*parser.VarDeclarator
 		switch vs := stmt.(type) {
@@ -607,6 +645,7 @@ func (c *Checker) hoistAnnotatedNamespaceVars(body *parser.BlockStatement, env *
 				decls = vs.(*parser.LetStatement).Declarations
 			}
 			for _, d := range decls {
+				publish(d)
 				if d != nil && d.Name != nil && d.TypeAnnotation != nil && namespaceValueOnly(env, d.Name.Value) {
 					delete(env.symbols, d.Name.Value)
 				}
@@ -619,6 +658,7 @@ func (c *Checker) hoistAnnotatedNamespaceVars(body *parser.BlockStatement, env *
 			if d == nil || d.Name == nil || d.TypeAnnotation == nil {
 				continue
 			}
+			publish(d)
 			if _, found := env.symbols[d.Name.Value]; found {
 				if !namespaceValueOnly(env, d.Name.Value) {
 					continue

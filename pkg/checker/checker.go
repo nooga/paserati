@@ -1988,6 +1988,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	// so that hoisted functions (including type predicate functions) are available
 	c.deferMethodBodies = true
 	c.deferredMethodBodies = nil
+	enums := c.deferTopLevelEnums(program.Statements)
 	debugPrintf("\n// --- Checker - Pass 1: Defining Type Aliases, Interfaces, Classes, and Processing Imports ---\n")
 	for _, stmt := range program.Statements {
 		debugPrintf("// [Checker Pass 1] Examining statement type: %T\n", stmt)
@@ -2060,13 +2061,20 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 					nodesProcessedPass2[nsStmt] = true
 					nodesProcessedPass1[exportStmt] = true
 					nodesProcessedPass2[exportStmt] = true
+				} else if enumDecl := enumOf(exportStmt); enumDecl != nil {
+					enums[enumDecl]()
+					c.processExportDeclaration(exportStmt.Declaration)
+					nodesProcessedPass1[exportStmt.Declaration] = true
+					nodesProcessedPass2[exportStmt.Declaration] = true
+					nodesProcessedPass1[exportStmt] = true
+					nodesProcessedPass2[exportStmt] = true
 				}
 			}
 		} else if exprStmt, ok := stmt.(*parser.ExpressionStatement); ok {
 			// Check if this is a class or enum expression wrapped in an expression statement
 			if enumDecl, isEnumDecl := exprStmt.Expression.(*parser.EnumDeclaration); isEnumDecl && enumDecl.Name != nil {
 				debugPrintf("// [Checker Pass 1] Processing Enum Declaration: %s\n", enumDecl.Name.Value)
-				c.checkEnumDeclaration(enumDecl)
+				enums[enumDecl]()
 				nodesProcessedPass1[exprStmt] = true
 				nodesProcessedPass2[exprStmt] = true // Also mark for Pass 2 skip
 			} else if classExpr, isClassExpr := exprStmt.Expression.(*parser.ClassExpression); isClassExpr && classExpr.Name != nil && !c.env.HasLocalSymbol(classExpr.Name.Value) {

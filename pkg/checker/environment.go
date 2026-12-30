@@ -43,6 +43,15 @@ type Environment struct {
 	// `namespace Stream { class Readable ... }`).
 	mergedNamespaces map[string]*types.NamespaceType
 
+	// namespace, set on a namespace body's scope, is the namespace: what its
+	// other bodies export is in scope too, after the body's own names.
+	namespace *types.NamespaceType
+
+	// pending and pendingClasses hold the declarations of this scope that are
+	// not checked yet (see declareOnDemand).
+	pending        map[string][]func()
+	pendingClasses map[string]func()
+
 	// inferPending, set on a module's top-level scope while the module is
 	// paused for an import cycle (see Check's declaredHook), infers a
 	// binding's pending initializer for a module that reads it meanwhile.
@@ -428,6 +437,13 @@ func (e *Environment) Resolve(name string) (typ types.Type, isConst bool, found 
 		return info.Type, info.IsConst, true // Return type, const status, and found=true
 	}
 
+	if e.settlePending(name) {
+		return e.Resolve(name)
+	}
+	if t, ok := e.exportedValue(name); ok {
+		return t, false, true
+	}
+
 	// If not found and there's an outer scope, check there recursively
 	if e.outer != nil {
 		debugPrintf("// [Env Resolve] '%s' not in env %p, checking outer %p...\n", name, e, e.outer) // DEBUG
@@ -504,6 +520,13 @@ func (e *Environment) ResolveType(name string) (types.Type, bool) {
 	typ, ok := e.typeAliases[name]
 	if ok {
 		return typ, true
+	}
+
+	if e.settlePending(name) {
+		return e.ResolveType(name)
+	}
+	if t, ok := e.exportedType(name); ok {
+		return t, true
 	}
 
 	// 2. If not found in current aliases, check outer scopes recursively

@@ -152,6 +152,9 @@ func (c *Checker) resolveQualifiedTypeQuietly(e *parser.MemberExpression) types.
 	case *parser.MemberExpression:
 		container = c.resolveQualifiedTypeQuietly(obj)
 	}
+	if container == types.Any {
+		return container
+	}
 	if ns, ok := container.(*types.NamespaceType); ok {
 		if m := ns.LookupTypeMember(prop.Value); m != nil {
 			return m
@@ -180,8 +183,13 @@ func (c *Checker) resolveQualifiedValueQuietly(e *parser.MemberExpression) types
 	case *parser.MemberExpression:
 		container = c.resolveQualifiedValueQuietly(obj)
 	}
-	if container == nil {
-		return nil
+	if container == nil || container == types.Any {
+		return container // of an unresolved module, reported where it is imported
+	}
+	if obj, ok := container.(*types.ObjectType); ok {
+		if t := obj.GetEffectiveProperties()[prop.Value]; t != nil {
+			return t
+		}
 	}
 	if t := c.rel.GetPropertyType(container, prop.Value, false); t != nil && t != types.Any {
 		return t
