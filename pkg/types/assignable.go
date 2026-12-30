@@ -1998,7 +1998,11 @@ func (r *Relation) apparentMembersAssignable(source Type, tgt *ObjectType) bool 
 	if kind == "" {
 		return false
 	}
-	members := r.PrimitivePrototypeMembers(kind)
+	var element Type
+	if arr, ok := source.(*ArrayType); ok {
+		element = arr.ElementType
+	}
+	members := r.PrimitivePrototypeMembers(kind, element)
 	if members == nil {
 		return false
 	}
