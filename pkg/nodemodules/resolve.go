@@ -422,6 +422,13 @@ func tryFileOpt(c *fsCache, pkgDir, rel string, mode Mode, exact exactMode) (str
 	if mode == Types {
 		if isDeclarationOrTS(rel) {
 			candidates = append(candidates, rel)
+			// A declaration file naming its sources (`export * from
+			// "./add.ts"`) stands beside their declarations.
+			for _, m := range [][2]string{{".ts", ".d.ts"}, {".tsx", ".d.ts"}, {".mts", ".d.mts"}, {".cts", ".d.cts"}} {
+				if base, ok := strings.CutSuffix(rel, m[0]); ok && !strings.HasSuffix(rel, m[1]) {
+					candidates = append(candidates, base+m[1])
+				}
+			}
 		} else if dts, ok := declarationFor(rel); ok {
 			base := strings.TrimSuffix(rel, filepath.Ext(rel))
 			src := ".ts"
