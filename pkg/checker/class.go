@@ -820,7 +820,7 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 			c.checkTypeRefDefined(param.Constraint)
 			c.typeRefSelfName = ""
 			if constraintType := c.resolveTypeAnnotation(param.Constraint); constraintType != nil {
-				typeParam.Constraint = constraintType
+				typeParam.SetConstraint(constraintType)
 			}
 		}
 
@@ -1391,17 +1391,15 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 		c.checkMethodBodiesInInstance(className, body, instanceType)
 	}
 
-	// VALIDATE INTERFACES: Now that all properties and methods are added, validate interface implementations
-	for _, interfaceName := range interfaceNames {
-		c.validateInterfaceImplementationDeferred(instanceType, interfaceName, classNameNode)
-	}
-
 	// Members must be assignable to the same members of the base class (TS2416).
 	c.recordClassMemberKinds(body, instanceType)
 	c.deferRelationCheck(func() {
 		c.checkClassMembersAgainstBase(className, body, instanceType)
 		c.checkClassIndexAgainstBase(classNameNode, body, instanceType)
 		c.checkMemberKindOverrides(className, instanceType)
+		for _, interfaceName := range interfaceNames {
+			c.checkImplementsClause(body, instanceType, interfaceName, classNameNode)
+		}
 	})
 
 	return instanceType
@@ -2828,8 +2826,7 @@ func (c *Checker) registerInterfaceImplementation(instanceType *types.ObjectType
 	}
 
 	// Verify interfaceType is an interface (ObjectType without constructor signatures)
-	interfaceObjType, ok := interfaceType.(*types.ObjectType)
-	if !ok {
+	if _, ok := interfaceType.(*types.ObjectType); !ok {
 		return // a generic or merged interface: not modelled here
 	}
 
@@ -2838,17 +2835,17 @@ func (c *Checker) registerInterfaceImplementation(instanceType *types.ObjectType
 		instanceType.ClassMeta.AddImplementedInterface(interfaceName)
 	}
 
-	// Add interface to BaseTypes for structural inheritance
-	instanceType.Materialize()
-	instanceType.BaseTypes = append(instanceType.Bases(), interfaceObjType)
+	// An implemented interface is no base type: the class does not get its
+	// members (it has to declare them), and an interface may extend the very
+	// class that implements it, which as a base would be a cycle.
 
 	if checkerDebug {
 		debugPrintf("// [Checker Class] Successfully registered interface implementation: %s implements %s\n", instanceType.GetClassName(), interfaceName)
 	}
 }
 
-// validateInterfaceImplementationDeferred validates interface implementation after class is fully built
-func (c *Checker) validateInterfaceImplementationDeferred(instanceType *types.ObjectType, interfaceName string, errNode parser.Node) {
+// checkImplementsClause checks a class against one interface it implements.
+func (c *Checker) checkImplementsClause(body *parser.ClassBody, instanceType *types.ObjectType, interfaceName string, errNode parser.Node) {
 	if checkerDebug {
 		debugPrintf("// [Checker Class] Validating deferred interface implementation: %s implements %s\n", instanceType.GetClassName(), interfaceName)
 	}
@@ -2873,7 +2870,7 @@ func (c *Checker) validateInterfaceImplementationDeferred(instanceType *types.Ob
 	}
 
 	// Now validate that the class actually implements the interface
-	c.validateInterfaceImplementation(instanceType, interfaceObjType, interfaceName, errNode)
+	c.validateInterfaceImplementation(body, instanceType, interfaceObjType, interfaceName, errNode)
 
 	if checkerDebug {
 		debugPrintf("// [Checker Class] Successfully validated interface implementation: %s implements %s\n", instanceType.GetClassName(), interfaceName)
@@ -2988,13 +2985,19 @@ func (c *Checker) checkSuperExpression(node *parser.SuperExpression) {
 	}
 }
 
-// validateInterfaceImplementation checks that a class properly implements an interface
-func (c *Checker) validateInterfaceImplementation(classType *types.ObjectType, interfaceType *types.ObjectType, interfaceName string, errNode parser.Node) {
+// validateInterfaceImplementation checks that a class properly implements an
+// interface. Like tsc's issueMemberSpecificError, a failure is reported on each
+// member of the class that does not fit (TS2416), and on the class (TS2420) only
+// when no member explains it.
+func (c *Checker) validateInterfaceImplementation(body *parser.ClassBody, classType *types.ObjectType, interfaceType *types.ObjectType, interfaceName string, errNode parser.Node) {
 	className := classType.GetClassName()
 	debugPrintf("// [Checker Class] Validating interface implementation: %s implements %s\n", className, interfaceName)
 
 	head := fmt.Sprintf("Class '%s' incorrectly implements interface '%s'.", className, interfaceName)
 	report := func(detail string) {
+		if c.reportMembersNotAssignable(className, interfaceName, body, classType, interfaceType, c.isCompatibleWithInterfaceProperty) {
+			return
+		}
 		msg := head + "\n  " + detail
 		if errNode != nil {
 			c.addErrorWithCode(errNode, errors.TS2420, msg)
@@ -3004,8 +3007,7 @@ func (c *Checker) validateInterfaceImplementation(classType *types.ObjectType, i
 	}
 
 	// Check that all interface properties are implemented
-	// The class's own members and its superclasses'. Its base types also list
-	// the interfaces it implements, whose members it must not get credit for.
+	// The class's own members and its superclasses'.
 	classProps := make(map[string]types.Type, len(classType.Props()))
 	for _, base := range classType.Bases() {
 		if baseObj, ok := c.resolveStructural(base).(*types.ObjectType); ok && baseObj.IsClassInstance() {

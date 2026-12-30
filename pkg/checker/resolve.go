@@ -1242,7 +1242,7 @@ func (c *Checker) resolveGenericFunctionType(node *parser.FunctionTypeExpression
 		if paramNode.Constraint != nil {
 			constraint := c.resolveTypeAnnotation(paramNode.Constraint)
 			if constraint != nil {
-				typeParam.Constraint = constraint
+				typeParam.SetConstraint(constraint)
 			}
 		}
 	}
@@ -1606,7 +1606,7 @@ func (c *Checker) resolveConstructorTypeSignature(node *parser.ConstructorTypeEx
 			if paramNode.Constraint != nil {
 				c.checkTypeRefDefined(paramNode.Constraint)
 				if constraint := c.resolveTypeAnnotation(paramNode.Constraint); constraint != nil {
-					typeParams[i].Constraint = constraint
+					typeParams[i].SetConstraint(constraint)
 				}
 			}
 			if paramNode.DefaultType != nil {
@@ -1697,7 +1697,7 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 		for i, paramNode := range node.TypeParameters {
 			if paramNode.Constraint != nil {
 				if constraint := c.resolveTypeAnnotation(paramNode.Constraint); constraint != nil {
-					typeParams[i].Constraint = constraint
+					typeParams[i].SetConstraint(constraint)
 				}
 			}
 			if paramNode.DefaultType != nil {

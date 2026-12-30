@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -169,6 +170,41 @@ func substituteType(t Type, substitutions map[*TypeParameter]Type) Type {
 	return substituteTypeMemo(t, substitutions, make(map[*ObjectType]*ObjectType))
 }
 
+// substituteMembersMemo fills in newObj's members: t's, substituted.
+func substituteMembersMemo(t, newObj *ObjectType, substitutions map[*TypeParameter]Type, memo map[*ObjectType]*ObjectType) {
+	newObj.Properties = make(map[string]Type, len(t.Props()))
+	newObj.OptionalProperties = make(map[string]bool, len(t.OptionalProps()))
+	for _, name := range t.PropertyNames() {
+		newObj.SetProperty(name, substituteTypeMemo(t.Props()[name], substitutions, memo))
+	}
+	maps.Copy(newObj.OptionalProperties, t.OptionalProps())
+	if len(t.ReadOnlyProps()) > 0 {
+		newObj.ReadOnlyProperties = maps.Clone(t.ReadOnlyProps())
+	}
+	if len(t.Bases()) > 0 {
+		newObj.BaseTypes = make([]Type, len(t.Bases()))
+		for i, base := range t.Bases() {
+			newObj.BaseTypes[i] = substituteTypeMemo(base, substitutions, memo)
+		}
+	}
+	for _, sig := range t.CallSigs() {
+		newObj.CallSignatures = append(newObj.CallSignatures, substituteMemberSignature(sig, substitutions, memo))
+	}
+	for _, sig := range t.ConstructSigs() {
+		newObj.ConstructSignatures = append(newObj.ConstructSignatures, substituteMemberSignature(sig, substitutions, memo))
+	}
+	for _, indexSig := range t.IndexSigs() {
+		newObj.IndexSignatures = append(newObj.IndexSignatures, &IndexSignature{
+			ParamName:  indexSig.ParamName,
+			KeyType:    substituteTypeMemo(indexSig.KeyType, substitutions, memo),
+			ValueType:  substituteTypeMemo(indexSig.ValueType, substitutions, memo),
+			Readonly:   indexSig.Readonly,
+			Synthetic:  indexSig.Synthetic,
+			Permissive: indexSig.Permissive,
+		})
+	}
+}
+
 // substituteTypeMemo is substituteType with a table of the object types
 // already being copied, so a type that refers back to itself (a class whose
 // method returns the class) terminates by reusing the copy under construction.
@@ -210,59 +246,26 @@ func substituteTypeMemo(t Type, substitutions map[*TypeParameter]Type, memo map[
 		newObj.Doc = t.Doc
 		t.CopyDisplay(newObj, func(a Type) Type { return substituteTypeMemo(a, substitutions, memo) })
 		memo[t] = newObj
-		for _, name := range t.PropertyNames() {
-			propType := t.Props()[name]
-			newObj.SetProperty(name, substituteTypeMemo(propType, substitutions, memo))
-		}
-		// Copy optional properties
-		for name, isOptional := range t.OptionalProps() {
-			newObj.OptionalProps()[name] = isOptional
-		}
-		if len(t.ReadOnlyProps()) > 0 {
-			newObj.Materialize()
-			newObj.ReadOnlyProperties = make(map[string]bool, len(t.ReadOnlyProps()))
-			for name, ro := range t.ReadOnlyProps() {
-				newObj.ReadOnlyProps()[name] = ro
-			}
-		}
-		if len(t.Bases()) > 0 {
-			newObj.Materialize()
-			newObj.BaseTypes = make([]Type, len(t.Bases()))
-			for i, base := range t.Bases() {
-				newObj.Bases()[i] = substituteTypeMemo(base, substitutions, memo)
-			}
-		}
 		newObj.ClassMeta = t.ClassMeta
 		newObj.IsInterface = t.IsInterface
-
-		// Handle call signatures
-		for _, sig := range t.CallSigs() {
-			newSig := substituteMemberSignature(sig, substitutions, memo)
-			newObj.Materialize()
-			newObj.CallSignatures = append(newObj.CallSigs(), newSig)
-		}
-
-		// Handle constructor signatures
-		for _, sig := range t.ConstructSigs() {
-			newSig := substituteMemberSignature(sig, substitutions, memo)
-			newObj.Materialize()
-			newObj.ConstructSignatures = append(newObj.ConstructSigs(), newSig)
-		}
-
-		// Copy index signatures
-		for _, indexSig := range t.IndexSigs() {
-			newIndexSig := &IndexSignature{
-				ParamName:  indexSig.ParamName,
-				KeyType:    substituteTypeMemo(indexSig.KeyType, substitutions, memo),
-				ValueType:  substituteTypeMemo(indexSig.ValueType, substitutions, memo),
-				Readonly:   indexSig.Readonly,
-				Synthetic:  indexSig.Synthetic,
-				Permissive: indexSig.Permissive,
+		if source, inner, lazy := t.LazySource(); lazy {
+			// t's own members are still to be filled in, so the copy's are
+			// too: reading them here would go on without end through generics
+			// that refer to each other (Foo<T> takes a Bar<T>, Bar<T> a Foo<T>).
+			composed := make(map[string]Type, len(inner)+len(substitutions))
+			for p, arg := range substitutions {
+				composed[p.Name] = arg
 			}
-			newObj.Materialize()
-			newObj.IndexSignatures = append(newObj.IndexSigs(), newIndexSig)
+			for name, arg := range inner {
+				composed[name] = substituteTypeMemo(arg, substitutions, memo)
+			}
+			later := maps.Clone(substitutions)
+			newObj.SetLazyMembers(source, composed, func(filled *ObjectType) {
+				substituteMembersMemo(t, filled, later, memo)
+			})
+			return newObj
 		}
-
+		substituteMembersMemo(t, newObj, substitutions, memo)
 		return newObj
 
 	case *UnionType:
@@ -846,6 +849,37 @@ func (w *mentionWalker) objectInComponent(o *ObjectType) bool {
 	return false
 }
 
+// lazyMembers is objectMembers for an object whose members are not filled in
+// yet: they will be source's with substitution applied, so a parameter comes
+// from what the substitution puts in, or from source unless the substitution
+// replaces it. Filling them in to look would make the next lazy object, on and
+// on through generics that refer to each other.
+func (w *mentionWalker) lazyMembers(tt, source *ObjectType, substitution map[string]Type) bool {
+	for _, a := range tt.GenericArgs {
+		if w.mentions(a) {
+			return true
+		}
+	}
+	for _, name := range SortedPropertyNames(substitution) {
+		if w.mentions(substitution[name]) {
+			return true
+		}
+	}
+	left := make(map[*TypeParameter]Type, len(w.params))
+	for p, t := range w.params {
+		if _, replaced := substitution[p.Name]; !replaced {
+			left[p] = t
+		}
+	}
+	switch len(left) {
+	case 0:
+		return false
+	case len(w.params):
+		return w.mentions(source)
+	}
+	return mentionsTypeParameter(source, left, map[Type]bool{}, nil, nil)
+}
+
 func (w *mentionWalker) objectMembers(tt *ObjectType) bool {
 	if tt.ClosedInstance {
 		for _, a := range tt.GenericArgs {
@@ -854,6 +888,9 @@ func (w *mentionWalker) objectMembers(tt *ObjectType) bool {
 			}
 		}
 		return false
+	}
+	if source, substitution, lazy := tt.LazySource(); lazy && w.target == nil {
+		return w.lazyMembers(tt, source, substitution)
 	}
 	for _, p := range tt.Props() {
 		if w.mentions(p) {

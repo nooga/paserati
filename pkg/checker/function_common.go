@@ -127,10 +127,18 @@ func (c *Checker) getAwaitedType(t types.Type) types.Type {
 					if callbackFuncType, ok := callback.(*types.ObjectType); ok && len(callbackFuncType.CallSigs()) > 0 {
 						callbackSig := callbackFuncType.CallSigs()[0]
 						if len(callbackSig.ParameterTypes) > 0 {
-							if value := callbackSig.ParameterTypes[0]; value != t {
-								return c.getAwaitedType(value)
+							value := callbackSig.ParameterTypes[0]
+							if value == t {
+								return value
 							}
-							return callbackSig.ParameterTypes[0]
+							// A thenable that fulfils with itself through others
+							// (tsc's awaitedTypeStack) has no awaited type.
+							if slices.Contains(c.awaitingThenables, t) || len(c.awaitingThenables) > 50 {
+								return types.Any
+							}
+							c.awaitingThenables = append(c.awaitingThenables, t)
+							defer func() { c.awaitingThenables = c.awaitingThenables[:len(c.awaitingThenables)-1] }()
+							return c.getAwaitedType(value)
 						}
 					}
 				}
@@ -254,7 +262,7 @@ func (c *Checker) resolveFunctionParameters(ctx *FunctionCheckContext) (*types.S
 				}
 			}
 
-			typeParam.Constraint = constraintType
+			typeParam.SetConstraint(constraintType)
 			typeParam.Default = defaultType
 
 			if checkerDebug {
