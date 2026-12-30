@@ -3099,6 +3099,7 @@ func (c *Checker) fillSubstitutedMembers(typ, newObj *types.ObjectType, solution
 	for _, name := range typ.PropertyNames() {
 		newObj.SetProperty(name, substitute(typ.Props()[name]))
 	}
+	typ.CopyWriteTypes(newObj, substitute)
 	for _, indexSig := range typ.IndexSigs() {
 		if indexSig == nil {
 			continue

@@ -383,6 +383,10 @@ type ObjectType struct {
 	OptionalProperties map[string]bool // Tracks which properties are optional
 	ReadOnlyProperties map[string]bool // Tracks which properties are readonly
 
+	// WriteTypes holds what may be assigned to an own property whose setter
+	// takes another type than its getter returns; Properties has the latter.
+	WriteTypes map[string]Type
+
 	// PropertyOrder records the order own properties were first added in.
 	// Write through SetProperty to keep it in step with Properties; code
 	// that fills the map directly still works, those names are listed last.

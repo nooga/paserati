@@ -55,6 +55,10 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 			contextType = declared
 		}
 	}
+	writeType := c.assignmentWriteType(node.Left)
+	if writeType != nil {
+		contextType = writeType
+	}
 	if expando != nil {
 		contextType = nil
 	}
@@ -195,6 +199,10 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 			}
 		}
 
+		if writeType != nil {
+			targetType = writeType
+		}
+
 		// A property declared `Required<T>`/`Partial<T>` is still a mapped type here.
 		targetType = c.expandIfMappedType(targetType)
 
@@ -275,6 +283,17 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 				key := expressionToNarrowingKey(memberLHS)
 				if key != "" {
 					widenedRhs := c.assignedWidened(rhsType)
+					if writeType != nil {
+						// What the getter returns next need not be the
+						// assigned value: the property reads as declared.
+						declared := c.resolveMemberExpressionOriginalType(key)
+						if declared == nil {
+							declared = lhsType
+						}
+						if !c.rel.IsAssignable(widenedRhs, declared) {
+							widenedRhs = declared
+						}
+					}
 					if c.hasNarrowingInChain(key) {
 						if declared := c.resolveMemberExpressionOriginalType(key); declared != nil {
 							if reduced := c.assignmentReducedType(declared, widenedRhs); reduced != nil {
