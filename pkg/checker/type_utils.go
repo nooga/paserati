@@ -177,13 +177,37 @@ func objectLikeUnionMembers(union *types.UnionType) (members []*types.ObjectType
 // when t is an intersection or a mapped type (`MergeC<A, B> = A & B`), a
 // union of such members each so flattened, and t otherwise.
 func (c *Checker) destructurableObject(t types.Type) types.Type {
+	if tp, ok := t.(*types.TypeParameterType); ok && tp.Parameter != nil {
+		// A type parameter is read through its constraint.
+		if constraint := c.constraintOf(tp.Parameter); constraint != nil {
+			return c.destructurableObject(constraint)
+		}
+	}
 	if eff := c.resolveStructural(types.GetEffectiveType(t)); eff != nil {
 		if _, ok := eff.(*types.IntersectionType); ok {
 			t = eff
 		}
 	}
 	switch tt := t.(type) {
-	case *types.IntersectionType, *types.MappedType:
+	case *types.IntersectionType:
+		parts := make([]types.Type, len(tt.Types))
+		viaConstraint := false
+		for i, part := range tt.Types {
+			parts[i] = part
+			if tp, ok := part.(*types.TypeParameterType); ok && tp.Parameter != nil {
+				if constraint := c.constraintOf(tp.Parameter); constraint != nil {
+					parts[i] = constraint
+					viaConstraint = true
+				}
+			}
+		}
+		if viaConstraint {
+			return c.destructurableObject(types.NewIntersectionType(parts...))
+		}
+		if obj, ok := c.structuralObject(t); ok {
+			return obj
+		}
+	case *types.MappedType:
 		if obj, ok := c.structuralObject(t); ok {
 			return obj
 		}
@@ -431,4 +455,9 @@ func primitiveApparentName(t types.Type) string {
 		return "BigInt"
 	}
 	return "Number"
+}
+
+func isMappedType(t types.Type) bool {
+	_, ok := t.(*types.MappedType)
+	return ok
 }

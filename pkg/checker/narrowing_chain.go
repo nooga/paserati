@@ -22,12 +22,12 @@ func discriminantAccess(expr parser.Expression) (object parser.Expression, prop 
 		}
 		object, key, chained = e.Object, e.Property, true
 	case *parser.IndexExpression:
-		if lit, isLit := e.Index.(*parser.StringLiteral); isLit {
-			return e.Left, lit.Value, false, true
+		if name, isLit := staticStringLiteralValue(e.Index); isLit {
+			return e.Left, name, false, true
 		}
 	case *parser.OptionalIndexExpression:
-		if lit, isLit := e.Index.(*parser.StringLiteral); isLit && e.Continuation == nil {
-			return e.Object, lit.Value, true, true
+		if name, isLit := staticStringLiteralValue(e.Index); isLit && e.Continuation == nil {
+			return e.Object, name, true, true
 		}
 	}
 	if id, isIdent := key.(*parser.Identifier); isIdent && object != nil {
@@ -84,7 +84,7 @@ func (c *Checker) discriminantKeeps(member types.Type, guard *TypeGuard, holds b
 	}
 	// Only a property that can be nothing but the value rules a member out.
 	for _, p := range unionMembers(propType) {
-		if !isUnitType(p) || !c.canHoldValue(guard.DiscriminantValue, p) {
+		if !isUnitType(p) || !c.canHoldValue(guard.DiscriminantValue, p) && !(isUnitType(guard.DiscriminantValue) && c.canHoldValue(p, guard.DiscriminantValue)) {
 			return true
 		}
 	}
@@ -323,4 +323,70 @@ func (c *Checker) discriminantTruthEnv(truthy bool, access parser.Expression) *E
 		return nil
 	}
 	return env
+}
+
+// withMemberValue lets a discriminant guard on x (`x.p === "A"`) narrow the
+// reference x.p too: p of the members of x left can still be a union.
+func (c *Checker) withMemberValue(guard *TypeGuard) *TypeGuard {
+	if union, ok := c.memberRefType(guard.VariableName).(*types.UnionType); ok && isUnitType(guard.DiscriminantValue) &&
+		slices.ContainsFunc(union.Types, func(m types.Type) bool {
+			t, optional, _ := c.discriminantProperty(m, guard.DiscriminantProp)
+			_, isUnion := t.(*types.UnionType)
+			return isUnion || optional
+		}) {
+		guard.Also = memberValueGuard(guard)
+	}
+	return guard
+}
+
+// constraintAlternatives is T & A | T & B for a type parameter T extends
+// A | B, so that a discriminant tells its alternatives apart (tsc narrows the
+// constraint, and only where the reference is read through it); T otherwise.
+func constraintAlternatives(tp *types.TypeParameterType) types.Type {
+	if tp.Parameter == nil {
+		return tp
+	}
+	union, ok := tp.Parameter.Constraint.(*types.UnionType)
+	if !ok {
+		return tp
+	}
+	members := make([]types.Type, len(union.Types))
+	for i, m := range union.Types {
+		members[i] = types.NewIntersectionType(tp, m)
+	}
+	return types.NewUnionType(members...)
+}
+
+// memberTypeWithout is the type of a property access from which a guard has
+// ruled out excluded (the else branch of `o.p === undefined`); nil when the
+// property's type is not a union.
+func (c *Checker) memberTypeWithout(node *parser.MemberExpression, excluded types.Type) types.Type {
+	c.visit(node.Object)
+	object := node.Object.GetComputedType()
+	if object == nil {
+		return nil
+	}
+	name := c.extractPropertyName(node.Property)
+	var declared types.Type
+	switch obj := c.rel.GetWidenedType(object).(type) {
+	case *types.ObjectType:
+		if t, found := obj.Props()[name]; found {
+			declared = t
+			if obj.IsPropertyOptional(name) {
+				declared = types.NewUnionType(t, types.Undefined)
+			}
+		} else {
+			declared = stringIndexValueType(obj)
+		}
+	case *types.UnionType, *types.MappedType:
+		declared = c.refPropertyType(obj, name, 0)
+	}
+	remaining, ok := declared.(*types.UnionType)
+	if !ok {
+		return nil
+	}
+	gone := unionMembers(excluded)
+	return types.NewUnionType(slices.DeleteFunc(slices.Clone(remaining.Types), func(m types.Type) bool {
+		return slices.ContainsFunc(gone, m.Equals)
+	})...)
 }
