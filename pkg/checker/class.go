@@ -2161,7 +2161,7 @@ func (c *Checker) initializedPropertyType(prop *parser.PropertyDefinition) types
 	if !prop.Readonly && isWideningInitializer(prop.Value) {
 		return c.rel.DeeplyWidenType(initType)
 	}
-	return initType
+	return c.constLiteralType(prop.Value, initType)
 }
 
 // getAccessLevel determines the access level from boolean flags

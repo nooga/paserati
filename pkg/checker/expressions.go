@@ -81,7 +81,7 @@ func (c *Checker) checkArrayLiteral(node *parser.ArrayLiteral) {
 			}
 		} else {
 			// Regular element
-			generalizedType := c.rel.DeeplyWidenType(elemType)
+			generalizedType := c.widenElement(elemNode, elemType)
 			generalizedElementTypes = append(generalizedElementTypes, generalizedType)
 		}
 	}
@@ -92,7 +92,7 @@ func (c *Checker) checkArrayLiteral(node *parser.ArrayLiteral) {
 		finalElementType = types.Unknown
 	} else {
 		// Use NewUnionType to flatten/uniquify GENERALIZED element types
-		finalElementType = types.NewUnionType(generalizedElementTypes...)
+		finalElementType = types.NewUnionType(c.withoutBasedLiterals(generalizedElementTypes)...)
 		// NewUnionType should simplify if all generalized types are identical
 	}
 
@@ -172,7 +172,10 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 					if et == nil {
 						et = types.Any
 					}
-					elemTypes[i] = c.rel.GetWidenedType(et)
+					if lit, ok := et.(*types.LiteralType); ok {
+						et = c.widenElement(elemNode, lit)
+					}
+					elemTypes[i] = et
 				}
 				node.SetComputedType(&types.TupleType{ElementTypes: elemTypes})
 				return
@@ -261,7 +264,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 					continue
 				}
 				if lit, ok := elemTypes[i].(*types.LiteralType); ok && !literalKeptByContext(lit, ctx) {
-					elemTypes[i] = c.rel.GetWidenedType(lit)
+					elemTypes[i] = c.widenElement(node.Elements[i], lit)
 				}
 			}
 			node.SetComputedType(&types.TupleType{ElementTypes: elemTypes})
@@ -431,7 +434,7 @@ func (c *Checker) checkArrayLiteralInTupleUnion(node *parser.ArrayLiteral, tuple
 			et = types.Any
 		}
 		if lit, ok := et.(*types.LiteralType); ok && !literalKeptByContext(lit, ctx) {
-			et = c.rel.GetWidenedType(lit)
+			et = c.widenElement(node.Elements[i], lit)
 		}
 		elemTypes[i] = et
 	}
@@ -646,6 +649,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 	// Create the result type
 	resultType := &types.ObjectType{Properties: fields, PropertyOrder: objectLiteralKeyOrder(node)}
 	markObjectLiteral(resultType, node)
+	c.keepRegularLiterals(node, resultType.Props())
 	c.noteFlattenedSpread(node)
 	for key := range spreadOptional {
 		if resultType.OptionalProperties == nil {
@@ -1421,6 +1425,7 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 		objType.JSLiteral = true
 	}
 	markObjectLiteral(objType, node)
+	c.keepRegularLiterals(node, objType.Props())
 	node.SetComputedType(objType)
 	if checkerDebug {
 		debugPrintf("// [Checker ObjectLit] Computed type: %s\n", objType.String())

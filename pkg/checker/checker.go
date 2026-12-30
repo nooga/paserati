@@ -1690,7 +1690,7 @@ func (c *Checker) checkVarLikeInitializerAndRefine(varName *parser.Identifier, t
 			finalInferredType = computedInitializerType
 		} else if _, isBareLiteral := computedInitializerType.(*types.LiteralType); isBareLiteral && isConstVarLikeName(varName, globalEnv) {
 			finalInferredType = c.constLiteralType(initializer, computedInitializerType)
-		} else if _, isBareLiteral := computedInitializerType.(*types.LiteralType); isBareLiteral && !isFreshLiteralExpression(initializer) && !c.isWideningLiteral(computedInitializerType) {
+		} else if lit, isBareLiteral := computedInitializerType.(*types.LiteralType); isBareLiteral && !c.literalWidens(initializer, lit) {
 			// A bare literal type computed from something other than literal
 			// syntax (e.g. `a || "foo"` collapsing via subtype reduction) isn't
 			// fresh, so it doesn't widen — see isFreshLiteralExpression.
@@ -3187,7 +3187,7 @@ func (c *Checker) visit(node parser.Node) {
 			} else {
 				// --- No annotation: Infer type ---
 				if computedInitializerType != nil {
-					if _, isLiteral := computedInitializerType.(*types.LiteralType); isLiteral && (isFreshLiteralExpression(declarator.Value) || c.isWideningLiteral(computedInitializerType)) {
+					if lit, isLiteral := computedInitializerType.(*types.LiteralType); isLiteral && c.literalWidens(declarator.Value, lit) {
 						finalVariableType = c.rel.GetWidenedType(computedInitializerType)
 						if checkerDebug {
 							debugPrintf("// [Checker LetStmt] '%s': Inferred final type (widened literal): %s (Go Type: %T)\n", nameValueStr, finalVariableType.String(), finalVariableType)
@@ -3506,7 +3506,7 @@ func (c *Checker) visit(node parser.Node) {
 			} else {
 				// --- No annotation: Infer type ---
 				if computedInitializerType != nil {
-					if _, isLiteral := computedInitializerType.(*types.LiteralType); isLiteral && (isFreshLiteralExpression(declarator.Value) || c.isWideningLiteral(computedInitializerType)) {
+					if lit, isLiteral := computedInitializerType.(*types.LiteralType); isLiteral && c.literalWidens(declarator.Value, lit) {
 						finalVariableType = c.rel.GetWidenedType(computedInitializerType)
 						if checkerDebug {
 							debugPrintf("// [Checker VarStmt] '%s': Inferred final type (widened literal): %s (Go Type: %T)\n", nameValueStr, finalVariableType.String(), finalVariableType)
