@@ -55,6 +55,16 @@ func (p *Parser) parseConstEnumDeclarationStatement(constToken *lexer.Token) *Ex
 	}
 }
 
+// declareEnum marks the enum stmt declares as ambient.
+func declareEnum(stmt Statement) Statement {
+	if es, ok := stmt.(*ExpressionStatement); ok && es != nil {
+		if enum, ok := es.Expression.(*EnumDeclaration); ok && enum != nil {
+			enum.Declare = true
+		}
+	}
+	return stmt
+}
+
 // parseEnumDeclaration parses an enum declaration
 // Syntax: enum Name { Member1, Member2 = value, Member3 }
 func (p *Parser) parseEnumDeclaration(isConst bool) *EnumDeclaration {

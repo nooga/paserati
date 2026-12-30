@@ -91,6 +91,7 @@ func (c *Checker) checkEnumDeclaration(node *parser.EnumDeclaration) {
 		}
 	}
 
+	ambient := node.Declare || c.inAmbientNamespace || c.inDeclarationFile()
 	nextValue := 0.0
 	autoValid := true // false after a computed or string member
 
@@ -141,6 +142,8 @@ func (c *Checker) checkEnumDeclaration(node *parser.EnumDeclaration) {
 					c.env = savedEnv
 					if isConstEnum {
 						c.addErrorWithCode(initializer, "TS2474", "const enum member initializers must be constant expressions.")
+					} else if ambient {
+						c.addErrorWithCode(initializer, "TS1066", "In ambient enum declarations member initializer must be constant expression.")
 					} else if t := initializer.GetComputedType(); t != nil && !c.isAssignableWithExpansion(t, types.Number) {
 						c.addErrorWithCode(initializer, "TS18033", fmt.Sprintf("Type '%s' is not assignable to type 'number' as required for computed enum member values.", t.String()))
 					}
@@ -152,7 +155,9 @@ func (c *Checker) checkEnumDeclaration(node *parser.EnumDeclaration) {
 				}
 			}
 		} else {
-			if !autoValid {
+			if ambient && !node.IsConst {
+				// Such a member has no value here: it is computed.
+			} else if !autoValid {
 				c.addErrorWithCode(member.Name, errors.TS1061, "Enum member must have initializer.")
 			} else {
 				constVal = &parser.EnumConst{Num: nextValue}

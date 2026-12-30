@@ -1701,9 +1701,11 @@ func (p *Parser) parseDeclareStatement() Statement {
 		return p.parseStatement()
 	case lexer.CONST:
 		if p.peekTokenIs(lexer.ENUM) {
-			return p.skipDeclareBody() // declare const enum
+			return declareEnum(p.parseConstStatement())
 		}
 		return p.parseDeclareVarStatement()
+	case lexer.ENUM:
+		return declareEnum(p.parseEnumDeclarationStatement())
 	case lexer.LET:
 		return p.parseDeclareVarStatement()
 	case lexer.VAR:
@@ -1746,7 +1748,7 @@ func (p *Parser) parseDeclareStatement() Statement {
 		}
 	}
 
-	// For all other forms (enum, async, namespace),
+	// For all other forms (async, namespace),
 	// skip tokens with balanced bracket tracking until we find a terminating semicolon
 	// at depth 0, or reach a point where ASI should apply.
 	return p.skipDeclareBody()

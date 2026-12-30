@@ -4126,6 +4126,7 @@ type EnumDeclaration struct {
 	Name    *Identifier   // Enum name
 	Members []*EnumMember // Enum members
 	IsConst bool          // true for const enums
+	Declare bool          // `declare enum`: ambient
 }
 
 func (ed *EnumDeclaration) statementNode()       {}

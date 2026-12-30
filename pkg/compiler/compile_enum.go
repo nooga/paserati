@@ -23,6 +23,13 @@ type enumRegistryKey struct {
 	name  string
 }
 
+// isAmbientEnum reports whether node only says that an enum exists elsewhere.
+// A `declare const enum` has its values here, where tsc writes them into each
+// use, so it is compiled like any other.
+func isAmbientEnum(node *parser.EnumDeclaration) bool {
+	return node.Declare && !node.IsConst
+}
+
 // compileEnumDeclaration compiles an enum declaration to bytecode.
 //
 // Constant members are folded at compile time (literals, operators, and
