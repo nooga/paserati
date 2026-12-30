@@ -123,6 +123,7 @@ func NewIntersectionType(ts ...Type) Type {
 		}
 	}
 
+	uniqueMembers = withoutEmptyLiteral(uniqueMembers)
 	// unknown & T is T.
 	if len(uniqueMembers) > 1 {
 		known := uniqueMembers[:0:0]
@@ -430,4 +431,34 @@ func distributePrimitiveUnions(members []Type) Type {
 		return Never
 	}
 	return NewUnionType(results...)
+}
+
+// withoutEmptyLiteral drops a written `{}` from the members of an
+// intersection that has another object type, as tsc's getIntersectionType
+// does: `{ a: A } & {}` is `{ a: A }`. (With a type parameter or a primitive
+// it stays: `T & {}` excludes null and undefined.)
+func withoutEmptyLiteral(members []Type) []Type {
+	empty, object := false, false
+	for _, m := range members {
+		switch tt := m.(type) {
+		case *ObjectType:
+			if tt.EmptyTypeLiteral {
+				empty = true
+			} else {
+				object = true
+			}
+		case *MappedType, *ArrayType, *TupleType, *ReadonlyType:
+			object = true
+		}
+	}
+	if !empty || !object {
+		return members
+	}
+	kept := make([]Type, 0, len(members)-1)
+	for _, m := range members {
+		if obj, ok := m.(*ObjectType); !ok || !obj.EmptyTypeLiteral {
+			kept = append(kept, m)
+		}
+	}
+	return kept
 }

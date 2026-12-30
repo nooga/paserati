@@ -88,6 +88,24 @@ func (c *Checker) inferPending(p *pendingInit, name string) {
 		return // already refined
 	}
 
+	if c.untypedInits[p] {
+		return
+	}
+	// The bindings the initializer reads are inferred on demand too, each
+	// once: one that stays any is not asked again until this is done.
+	outermost := c.untypedInits == nil
+	if outermost {
+		c.untypedInits = map[*pendingInit]bool{}
+	}
+	eager := c.eagerPendingInits
+	c.eagerPendingInits = true
+	defer func() {
+		c.eagerPendingInits = eager
+		if outermost {
+			c.untypedInits = nil
+		}
+	}()
+
 	p.inProgress = true
 	saved := c.saveFunctionContext()
 	c.env = p.env
@@ -105,6 +123,8 @@ func (c *Checker) inferPending(p *pendingInit, name string) {
 	if inferred != nil && inferred != types.Any {
 		p.env.Update(name, inferred)
 		p.inferred = true
+	} else {
+		c.untypedInits[p] = true
 	}
 }
 

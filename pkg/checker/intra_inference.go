@@ -40,6 +40,30 @@ func (c *Checker) inferred(inf *argInference, t types.Type) types.Type {
 	return sig.ParameterTypes[0]
 }
 
+// fixParameters fixes the type parameters that the parameters of fn, a
+// context-sensitive function of contextual type t, mention and nothing has
+// inferred to their defaults, as tsc does when it assigns fn's parameters
+// their types. One that only the result mentions stays open for it to infer.
+func (c *Checker) fixParameters(inf *argInference, fn parser.Expression, t types.Type) {
+	if inf == nil || t == nil || !c.isContextSensitiveFunction(fn) {
+		return
+	}
+	obj, ok := types.RemoveNullUndefined(t).(*types.ObjectType)
+	if !ok || len(obj.CallSigs()) != 1 {
+		return
+	}
+	sig := obj.CallSigs()[0]
+	params := &types.Signature{ParameterTypes: sig.ParameterTypes, RestParameterType: sig.RestParameterType}
+	mentioned := &types.ObjectType{CallSignatures: []*types.Signature{params}}
+	for _, tp := range inf.params {
+		if _, known := inf.solution[tp]; known || tp.Default == nil ||
+			!types.MentionsAnyTypeParameter(mentioned, map[*types.TypeParameter]types.Type{tp: nil}) {
+			continue
+		}
+		c.applyTypeParameterDefaults(&types.Signature{TypeParameters: []*types.TypeParameter{tp}}, inf.solution)
+	}
+}
+
 // inferFromMember infers from a member of contextual type expected that was
 // found to have type got.
 func (c *Checker) inferFromMember(inf *argInference, expected, got types.Type) {

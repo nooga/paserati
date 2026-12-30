@@ -7,10 +7,6 @@ package types
 // can run on separate goroutines (#606) with their own options. A Relation is
 // used by one goroutine at a time.
 type Relation struct {
-	// weakExempt is the intersection-target member currently being related,
-	// which is exempt from the weak-type check.
-	weakExempt *ObjectType
-
 	// StrictNullChecks mirrors --strictNullChecks. When false null and
 	// undefined are assignable to every type and widen to any, as in
 	// TypeScript without the flag.
@@ -41,15 +37,33 @@ type Relation struct {
 	// tuples is related as its mapping of that constraint (or nil). The
 	// checker supplies it.
 	ApparentMapped func(*MappedType) Type
+
+	// MappedTemplate is the template of a generic mapped type with its key
+	// parameter bound to all its keys, and undefined when it makes members
+	// optional (tsc's getTemplateTypeFromMappedType). The checker supplies it.
+	MappedTemplate func(*MappedType) Type
+
 	// IndexedConstraint is the base constraint of a generic indexed access
 	// (TRouter["_def"]["errorShape"] through TRouter's constraint), or nil:
 	// an indexed access no other rule relates is related through it.
 	IndexedConstraint func(*IndexedAccessType) Type
 
+	// ConstraintsDeferred reports whether IndexedConstraint answers nil for
+	// now. The checker supplies it.
+	ConstraintsDeferred func() bool
+
 	// ConditionalConstraint is what a deferred conditional type is known to
 	// be (tsc's default constraint of a conditional type: its branches'
 	// constraints), or nil when nothing is known. The checker supplies it.
 	ConditionalConstraint func(*ConditionalType) Type
+
+	// Settle evaluates the conditional types and indexed accesses in t that a
+	// substitution decided. The checker supplies it.
+	Settle func(Type) Type
+
+	// GenericComplete reports whether g's declaration has all its members. The
+	// checker supplies it.
+	GenericComplete func(g *GenericType) bool
 
 	// ResolveClassRef resolves a reference a generic class makes to itself
 	// or another class in its own body (List<List<T>>) to the instance type
@@ -70,6 +84,23 @@ type Relation struct {
 	// that member mentions none. The checker supplies it.
 	WithThis func(t, receiver Type, name string) Type
 
+	instances instances
+	variances variances
+
+	// query is the state of the IsAssignable query being answered, and nested
+	// how many others wait for it.
+	query
+	nested int
+}
+
+// query is the state of one IsAssignable query. Evaluating a conditional type
+// while relating two others asks a query of its own: what is assumed about
+// those two must not decide its branch.
+type query struct {
+	// weakExempt is the intersection-target member currently being related,
+	// which is exempt from the weak-type check.
+	weakExempt *ObjectType
+
 	// expandingAliases counts, per alias name, the references being
 	// expanded to relate two different recursive aliases.
 	expandingAliases map[string]int
@@ -82,16 +113,27 @@ type Relation struct {
 	// it, since that may have assumed it; the query's end clears it all.
 	maybe      map[assignPair]int
 	maybeStack []assignPair
-	depth      int
-	// cutOff records that a nesting cut-off (maxRelatedNesting) assumed a
-	// relation inside the pair being related, which is then not kept.
-	cutOff bool
+
+	// failed holds the pairs found unrelated during the outermost
+	// IsAssignable query: assumptions only ever relate more, so a failure is
+	// final wherever the pair is met again.
+	failed map[failedPair]bool
+
+	depth int
 
 	// relatingInstances counts, per generic, the instantiations of it that
 	// objectAssignable is relating (source and target sides together).
 	relatingInstances map[*GenericType]int
 
+	// relatingMethods counts, per generic method (by its first type
+	// parameter), the pairs of its instantiations being related.
+	relatingMethods map[*TypeParameter]int
+
 	// expandingInstances counts, per generic, the lazily instantiated
 	// references to it (InstantiatedType) isAssignable is expanding.
 	expandingInstances map[*GenericType]int
 }
+
+// maxNestedQueries bounds the queries answered while others wait: past it a
+// query shares the assumptions of the one it interrupts, which ends it.
+const maxNestedQueries = 8

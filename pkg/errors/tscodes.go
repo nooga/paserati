@@ -151,6 +151,7 @@ const (
 	TS2571  = "TS2571"  // Object is of type 'unknown'
 	TS2575  = "TS2575"  // No overload expects N arguments, but overloads do exist that expect either A or B arguments
 	TS2588  = "TS2588"  // Cannot assign to 'X' because it is a constant
+	TS2590  = "TS2590"  // Expression produces a union type that is too complex to represent.
 	TS2356  = "TS2356"  // An arithmetic operand must be of type 'any', 'number', 'bigint' or an enum type
 	TS2357  = "TS2357"  // The operand of an increment or decrement operator must be a variable or a property access
 	TS2364  = "TS2364"  // The left-hand side of an assignment expression must be a variable or a property access

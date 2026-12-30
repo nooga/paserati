@@ -441,6 +441,9 @@ type TypeParameter struct {
 	Name           *Identifier  // The type parameter name
 	Constraint     Expression   // Optional constraint (e.g., 'string' in 'T extends string')
 	DefaultType    Expression   // Optional default type (e.g., 'string' in 'T = string')
+	IsConst        bool         // Whether it has the `const` modifier
+	IsIn           bool         // Whether it has the `in` variance annotation
+	IsOut          bool         // Whether it has the `out` variance annotation
 }
 
 func (tp *TypeParameter) expressionNode()      {}
@@ -1860,15 +1863,23 @@ func (ate *ArrayTypeExpression) String() string {
 
 // --- NEW: TupleTypeExpression ---
 
+// TupleElementNode is one element of a tuple type: `A`, `A?` or `...A`.
+type TupleElementNode struct {
+	Type     Expression
+	Optional bool
+	Spread   bool
+}
+
 // TupleTypeExpression represents a tuple type syntax (e.g., [string, number, boolean?]).
 type TupleTypeExpression struct {
-	BaseExpression              // Embed base for ComputedType (types.TupleType)
-	Token          *lexer.Token // The '[' token
-	ElementTypes   []Expression // The type expressions for each element
-	OptionalFlags  []bool       // Which elements are optional (same length as ElementTypes)
-	RestElement    Expression   // Optional rest element type (...T[])
-	RestToken      *lexer.Token // The '...' of the rest element
-	Trailing       []Expression // Elements after the rest: [...A, B, C]
+	BaseExpression                    // Embed base for ComputedType (types.TupleType)
+	Token          *lexer.Token       // The '[' token
+	ElementTypes   []Expression       // The type expressions for each element
+	OptionalFlags  []bool             // Which elements are optional (same length as ElementTypes)
+	RestElement    Expression         // Optional rest element type (...T[])
+	RestToken      *lexer.Token       // The '...' of the rest element
+	Trailing       []Expression       // Elements after the rest: [...A, B, C]
+	Elements       []TupleElementNode // Every element, in the order written
 	// Unmodelled marks a variadic tuple the tuple type cannot express: a
 	// second spread or an optional element after the rest.
 	Unmodelled bool

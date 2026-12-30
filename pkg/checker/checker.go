@@ -271,6 +271,17 @@ type ContextualType struct {
 	// literal could be of (`{} | string[]`): it gives context, but only the
 	// whole literal is checked, against the union.
 	OneOf bool
+
+	// OfParameter marks the constraint of a type parameter the expression is
+	// inferred for: it gives context, but the expression keeps its own type.
+	OfParameter bool
+}
+
+// retyped is the context with another expected type.
+func (ctx *ContextualType) retyped(t types.Type) *ContextualType {
+	cp := *ctx
+	cp.ExpectedType, cp.OneOf = t, false
+	return &cp
 }
 
 // Checker performs static type checking on the AST.
@@ -475,6 +486,8 @@ type Checker struct {
 	// Set by the namespace pre-pass: the nested namespace declaration about to
 	// be checked is exported.
 	nsDeclExported bool
+	// A `typeof` of something not declared yet was deferred.
+	deferredQueries bool
 	// Interface members typed `typeof f` before Pass 2 hoisted f.
 	deferredTypeofMembers []deferredTypeofMember
 	// Top-level namespace declarations Pass 1 has not reached yet, by name,
@@ -538,6 +551,9 @@ type Checker struct {
 	// uncheckedReturns: the current function's returns are contextually
 	// typed but not checked (FunctionCheckContext.InferUnderContext).
 	uncheckedReturns bool
+	// returnsOfParameter: that contextual type is the constraint of a type
+	// parameter (FunctionCheckContext.KeepBodyType).
+	returnsOfParameter bool
 	// funcLitVariables maps a top-level function expression initializer to
 	// the variable it initializes.
 	funcLitVariables map[*parser.FunctionLiteral]string
@@ -836,6 +852,7 @@ type Checker struct {
 	awaitingBase          map[*types.ObjectType]bool
 	postponedMethodBodies []deferredMethodBodyCheck
 	eagerPendingInits     bool
+	untypedInits          map[*pendingInit]bool // see inferPending
 	// Receiver type of the method call being checked (for `this` parameters).
 	callReceiver types.Type
 	// Generic methods whose first check only produced a signature.
@@ -977,7 +994,11 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 	c.rel.ExpandMapped = c.expandIfMappedType
 	c.rel.ConditionalConstraint = func(ct *types.ConditionalType) types.Type { return c.baseConstraint(ct, 0) }
 	c.rel.ApparentMapped = c.apparentMappedType
+	c.rel.MappedTemplate = c.mappedTemplate
+	c.rel.Settle = c.settleType
 	c.rel.IndexedConstraint = c.indexedAccessConstraint
+	c.rel.ConstraintsDeferred = func() bool { return c.inIndexedConstraint }
+	c.rel.GenericComplete = func(g *types.GenericType) bool { return c.instCache.complete[g] }
 	c.rel.ResolveClassRef = c.resolveParameterizedForwardReference
 	c.rel.ResolveAliasRef = c.instantiateAliasReference
 	c.rel.WithThis = c.withThisFor
@@ -2304,6 +2325,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	}
 	debugPrintf("// --- Checker - Pass 2: Complete ---\n")
 	c.resolveDeferredTypeofMembers(false)
+	c.settleHoistedQueries(globalEnv, program.Statements)
 
 	// Var bindings nested in top-level blocks/loops/try are script-scoped too.
 	c.hoistVarNames(globalEnv, program.Statements)
@@ -2464,6 +2486,9 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 					// Fallback: create new one (shouldn't happen if hoisting worked correctly)
 					typeParam = &types.TypeParameter{
 						Name:       typeParamNode.Name.Value,
+						Const:      typeParamNode.IsConst,
+						In:         typeParamNode.IsIn,
+						Out:        typeParamNode.IsOut,
 						Constraint: types.Any,
 						Default:    nil, // Fallback case - no default
 						Index:      i,
@@ -3629,6 +3654,7 @@ func (c *Checker) visit(node parser.Node) {
 				}
 				c.visitWithContext(node.ReturnValue, &ContextualType{
 					ExpectedType: contextType,
+					OfParameter:  c.returnsOfParameter,
 				})
 			} else {
 				c.visit(node.ReturnValue)
@@ -5600,7 +5626,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		if _, isArrayLit := node.(*parser.ArrayLiteral); isArrayLit {
 			switch ro.InnerType.(type) {
 			case *types.ArrayType, *types.TupleType:
-				context = &ContextualType{ExpectedType: ro.InnerType, IsContextual: context.IsContextual, Asserted: context.Asserted}
+				context = context.retyped(ro.InnerType)
 			}
 		}
 	}
@@ -5611,7 +5637,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		switch node.(type) {
 		case *parser.ObjectLiteral, *parser.ArrayLiteral, *parser.ArrowFunctionLiteral, *parser.FunctionLiteral:
 			if body := inst.Substitute(); body != nil {
-				context = &ContextualType{ExpectedType: body, IsContextual: context.IsContextual, Asserted: context.Asserted}
+				context = context.retyped(body)
 			}
 		}
 	}
@@ -5631,7 +5657,8 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 				debugPrintf("// [Checker VisitContext] Narrowed union context to constituent: %s\n", narrowed.String())
 			}
 			_, isArray := node.(*parser.ArrayLiteral)
-			context = &ContextualType{ExpectedType: narrowed, IsContextual: context.IsContextual, Asserted: context.Asserted, OneOf: isArray && arrayFitsAnotherMember(union, narrowed)}
+			context = context.retyped(narrowed)
+			context.OneOf = isArray && arrayFitsAnotherMember(union, narrowed)
 		}
 	}
 
@@ -5646,7 +5673,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 	switch node.(type) {
 	case *parser.ObjectLiteral, *parser.ArrowFunctionLiteral, *parser.FunctionLiteral:
 		if apparent := c.apparentContextualType(context.ExpectedType); apparent != context.ExpectedType {
-			context = &ContextualType{ExpectedType: apparent, IsContextual: context.IsContextual, Asserted: context.Asserted}
+			context = context.retyped(apparent)
 		}
 	case *parser.ArrayLiteral:
 		// A tuple constraint makes the literal a tuple (zod's
@@ -5658,7 +5685,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 				apparent = ro.InnerType
 			}
 			if _, isTuple := apparent.(*types.TupleType); isTuple {
-				context = &ContextualType{ExpectedType: apparent, IsContextual: context.IsContextual, Asserted: context.Asserted}
+				context = context.retyped(apparent)
 			}
 		}
 	}
@@ -6025,6 +6052,11 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 					ctx.InferUnderContext = true
 				}
 			}
+			if _, ofParameter := expectedSig.ReturnType.(*types.TypeParameterType); ofParameter && contextualReturnType != nil && node.ReturnTypeAnnotation == nil {
+				// The constraint only types the body, whose own type is
+				// what the parameter is inferred from, or related to.
+				ctx.InferUnderContext, ctx.KeepBodyType = true, true
+			}
 			finalReturnType := c.checkFunctionBody(ctx, expectedReturnTypeForBodyCheck)
 			// A return type inferred from an async body is the awaited value:
 			// wrap it, as checkArrowFunctionLiteral does. The contextual
@@ -6038,20 +6070,6 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 			}
 			if checkerDebug {
 				debugPrintf("// [Checker ArrowFuncContext] Inferred final return type: %s\n", finalReturnType.String())
-			}
-
-			// Check if we used a type parameter constraint for contextual typing
-			// If so, the final return type should be the original type parameter, not the constraint
-			if expectedSig.ReturnType != nil {
-				if typeParam, isTypeParam := expectedSig.ReturnType.(*types.TypeParameterType); isTypeParam {
-					if typeParam.Parameter != nil && typeParam.Parameter.Constraint != nil && contextualReturnType != nil {
-						// We used the constraint for inference, but the final type should be the type parameter
-						finalReturnType = expectedSig.ReturnType
-						if checkerDebug {
-							debugPrintf("// [Checker ArrowFuncContext] Overriding final return type to type parameter: %s\n", finalReturnType.String())
-						}
-					}
-				}
 			}
 
 			// 4. Create final function type

@@ -116,7 +116,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 	}
 	// ownElements: the literal is typed by its own elements when they don't
 	// fit the context, and whoever uses the literal relates the whole of it.
-	ownElements := context.Asserted || context.OneOf
+	ownElements := context.Asserted || context.OneOf || context.OfParameter
 	if checkerDebug {
 		debugPrintf("// [Checker ArrayLitContext] Expected type: %T (%s)\n", expectedType, expectedType.String())
 	}
@@ -339,6 +339,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 					ExpectedType: arrayType.ElementType,
 					IsContextual: true,
 					Asserted:     context.Asserted,
+					OfParameter:  context.OfParameter,
 				})
 
 				// Validate that the element is assignable to the expected element type
@@ -355,7 +356,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 			}
 		}
 
-		if !fits {
+		if !fits || context.OfParameter && len(node.Elements) > 0 {
 			// An asserted literal keeps the type of its elements, for the
 			// assertion to compare.
 			var elems []types.Type
@@ -603,6 +604,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		// Visit the property value with context if we have an expected type for this property
 		expectedPropType := expectedObjType.Props()[keyName]
 		uninferredPropType := expectedPropType
+		c.fixParameters(literalCtx.inference, prop.Value, expectedPropType)
 		expectedPropType = c.inferred(literalCtx.inference, expectedPropType)
 		c.passLiteralContext(literalCtx, prop.Value)
 		savedThis, savedMethod, savedFn := c.currentThisType, c.inObjectMethod, c.objectLiteralFunction
@@ -844,20 +846,20 @@ func spreadableProps(obj *types.ObjectType) map[string]types.Type {
 		all = inherited
 	}
 	for name, t := range all {
-		if strings.HasPrefix(name, "__get__") || strings.HasPrefix(name, "__set__") {
-			continue // an object literal accessor's implementation
-		}
 		if isSpreadableMember(obj, name) {
 			// A set-only accessor reads as undefined.
-			_, hasSetter := all["__set__"+name]
-			_, hasGetter := all["__get__"+name]
-			if hasSetter && !hasGetter {
+			if obj.WriteOnlyProperties[name] {
 				t = types.Undefined
 			}
 			props[name] = t
 		}
 	}
 	return props
+}
+
+// annotatesParameter reports whether a setter writes the type it takes.
+func annotatesParameter(setter *parser.FunctionLiteral) bool {
+	return setter != nil && len(setter.Parameters) > 0 && setter.Parameters[0].TypeAnnotation != nil
 }
 
 // isSpreadableMember reports whether a spread copies a property: private
@@ -897,7 +899,8 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 	literalCtx := c.takeLiteralContext(node)
 	fields := make(map[string]types.Type)
 	var names objectLiteralNames
-	spreadsAny := false // `{ ...anyValue }` is any, as in tsc
+	getters, setters := map[string]bool{}, map[string]bool{} // the accessors, by name
+	spreadsAny := false                                      // `{ ...anyValue }` is any, as in tsc
 	var genericSpreads []types.Type
 	spreadOptional := map[string]bool{}
 
@@ -1185,16 +1188,9 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 					}
 				}
 
-				// Store with appropriate prefix for the second pass too
 				if methodDef.Kind == "getter" {
-					getterName := "__get__" + keyName
-					preliminaryObjType.SetProperty(getterName, types.NewFunctionType(preliminaryFuncSig))
-					// Also store the property type for type checking
 					preliminaryObjType.SetProperty(keyName, preliminaryFuncSig.ReturnType)
 				} else if methodDef.Kind == "setter" {
-					setterName := "__set__" + keyName
-					preliminaryObjType.SetProperty(setterName, types.NewFunctionType(preliminaryFuncSig))
-					// Also store the property type for type checking
 					if len(preliminaryFuncSig.ParameterTypes) > 0 {
 						preliminaryObjType.SetProperty(keyName, preliminaryFuncSig.ParameterTypes[0])
 					} else {
@@ -1332,35 +1328,26 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 				valueType = types.Any
 			}
 
-			// Store getter/setter with appropriate prefix to match compiler expectations
 			if methodDef.Kind == "getter" {
 				// Check that getter has a return statement (TS2378)
 				if methodDef.Value != nil && methodDef.Value.Body != nil && !bodyContainsReturn(methodDef.Value.Body) && c.endReachable(methodDef.Value.Body) {
 					c.addErrorWithCode(methodDef.Key, errors.TS2378, "A 'get' accessor must return a value.")
 				}
-				// For getters, store both the implementation and the property type
-				getterName := "__get__" + keyName
-				fields[getterName] = valueType // Implementation for compiler
-
-				// Also store the property with its return type for type checking
+				getters[keyName] = true
 				if objType, ok := valueType.(*types.ObjectType); ok && objType.IsCallable() && len(objType.CallSigs()) > 0 {
 					fields[keyName] = objType.CallSigs()[0].ReturnType // Property type for type checker
 				} else {
 					fields[keyName] = types.Any
 				}
-				debugPrintf("// [Checker ObjectLit] Stored getter as '%s' and property as '%s'\n", getterName, keyName)
 			} else if methodDef.Kind == "setter" {
-				// For setters, store both the implementation and make the property writable
-				setterName := "__set__" + keyName
-				fields[setterName] = valueType // Implementation for compiler
-
-				// Also store the property with its parameter type for type checking
-				if objType, ok := valueType.(*types.ObjectType); ok && objType.IsCallable() && len(objType.CallSigs()) > 0 && len(objType.CallSigs()[0].ParameterTypes) > 0 {
+				setters[keyName] = true
+				if getters[keyName] && !annotatesParameter(methodDef.Value) {
+					// Its parameter has the type the getter returns.
+				} else if objType, ok := valueType.(*types.ObjectType); ok && objType.IsCallable() && len(objType.CallSigs()) > 0 && len(objType.CallSigs()[0].ParameterTypes) > 0 {
 					fields[keyName] = objType.CallSigs()[0].ParameterTypes[0] // Property type for type checker
 				} else {
 					fields[keyName] = types.Any
 				}
-				debugPrintf("// [Checker ObjectLit] Stored setter as '%s' and property as '%s'\n", setterName, keyName)
 			} else {
 				// Regular method
 				fields[keyName] = valueType
@@ -1401,11 +1388,17 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 		}
 	}
 	// A getter without a setter is a read-only property.
-	for key := range finalFields {
-		if name, ok := strings.CutPrefix(key, "__get__"); ok {
-			if _, hasSetter := finalFields["__set__"+name]; !hasSetter {
-				setReadonlyProperty(objType, name, true)
+	for name := range getters {
+		if !setters[name] {
+			setReadonlyProperty(objType, name, true)
+		}
+	}
+	for name := range setters {
+		if !getters[name] {
+			if objType.WriteOnlyProperties == nil {
+				objType.WriteOnlyProperties = map[string]bool{}
 			}
+			objType.WriteOnlyProperties[name] = true
 		}
 	}
 
@@ -1428,6 +1421,11 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 				KeyType:   types.String,
 				ValueType: indexValueType,
 			},
+		}
+		if c.onlySymbolKeys(node) {
+			objType.IndexSignatures = append(objType.IndexSignatures, &types.IndexSignature{
+				KeyType: types.Symbol, ValueType: indexValueType, Synthetic: true,
+			})
 		}
 	}
 
@@ -1474,6 +1472,20 @@ func collectDynamicComputedObjectValueTypes(node *parser.ObjectLiteral) []types.
 		valueTypes = append(valueTypes, valueType)
 	}
 	return valueTypes
+}
+
+// onlySymbolKeys reports whether every dynamic computed key of node is a symbol.
+func (c *Checker) onlySymbolKeys(node *parser.ObjectLiteral) bool {
+	for _, prop := range node.Properties {
+		if prop == nil {
+			continue
+		}
+		key, ok := prop.Key.(*parser.ComputedPropertyName)
+		if ok && isDynamicComputedObjectKey(key) && c.rel.GetWidenedType(key.Expr.GetComputedType()) != types.Symbol {
+			return false
+		}
+	}
+	return true
 }
 
 func isDynamicComputedObjectKey(key *parser.ComputedPropertyName) bool {

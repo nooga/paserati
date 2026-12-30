@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -164,6 +165,9 @@ func (c *Checker) settleTypeDepth(t types.Type, depth int) types.Type {
 		}
 		// Stays a keyof, so a mapped type over it remains homomorphic.
 		if operand := c.settleTypeDepth(tt.OperandType, depth+1); operand != tt.OperandType {
+			if depth == 0 && !c.typeContainsTypeParameter(operand) {
+				return c.computeKeyofType(operand) // no mapped type is over it
+			}
 			return &types.KeyofType{OperandType: operand}
 		}
 	case *types.MappedType:
@@ -705,7 +709,10 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 
 	// --- NEW: Handle TupleTypeExpression ---
 	case *parser.TupleTypeExpression:
-		if node.Unmodelled || len(node.Trailing) > 0 && !node.InPattern {
+		if !node.InPattern && (node.Unmodelled || len(node.Trailing) > 0) {
+			return c.variadicTupleType(node)
+		}
+		if node.Unmodelled {
 			return &types.ArrayType{ElementType: types.Any}
 		}
 		var trailing []types.Type
@@ -775,17 +782,20 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 					node.SetComputedType(rt)
 					return rt
 				}
+				if !node.InPattern {
+					return c.spreadLast(elementTypes, node.OptionalFlags, restType)
+				}
 				restElementType = &types.ArrayType{ElementType: types.Any}
 			default:
-				// Variadic tuple elements (a type parameter, a generic
-				// alias) are not modelled; they widen to any[]. tsc only
-				// refuses a rest type that cannot be an array (TS2574).
+				// tsc refuses a rest type that cannot be an array (TS2574).
 				if isConcreteNonArrayType(restType) {
 					var at parser.Node = node.RestElement
 					if node.RestToken != nil {
 						at = &parser.Identifier{Token: node.RestToken}
 					}
 					c.addErrorWithCode(at, errors.TS2574, "A rest element type must be an array type.")
+				} else if !node.InPattern {
+					return c.spreadLast(elementTypes, node.OptionalFlags, restType)
 				}
 				restElementType = &types.ArrayType{ElementType: types.Any}
 			}
@@ -838,7 +848,11 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 
 	// --- NEW: Handle ObjectTypeExpression ---
 	case *parser.ObjectTypeExpression:
-		return c.resolveObjectTypeSignature(node)
+		t := c.resolveObjectTypeSignature(node)
+		if obj, ok := t.(*types.ObjectType); ok && len(node.Properties) == 0 {
+			obj.EmptyTypeLiteral = true
+		}
+		return t
 
 	// --- NEW: Handle GenericTypeRef ---
 	case *parser.GenericTypeRef:
@@ -1259,6 +1273,9 @@ func (c *Checker) resolveGenericFunctionType(node *parser.FunctionTypeExpression
 	for i, paramNode := range node.TypeParameters {
 		typeParam := &types.TypeParameter{
 			Name:       paramNode.Name.Value,
+			Const:      paramNode.IsConst,
+			In:         paramNode.IsIn,
+			Out:        paramNode.IsOut,
 			Constraint: types.Any, // Default constraint
 			Index:      i,
 		}
@@ -1277,6 +1294,11 @@ func (c *Checker) resolveGenericFunctionType(node *parser.FunctionTypeExpression
 			constraint := c.resolveTypeAnnotation(paramNode.Constraint)
 			if constraint != nil {
 				typeParam.SetConstraint(constraint)
+			}
+		}
+		if paramNode.DefaultType != nil {
+			if defaultType := c.resolveTypeAnnotation(paramNode.DefaultType); defaultType != nil {
+				typeParam.Default = defaultType
 			}
 		}
 	}
@@ -1637,6 +1659,9 @@ func (c *Checker) resolveConstructorTypeSignature(node *parser.ConstructorTypeEx
 		for i, paramNode := range node.TypeParameters {
 			typeParam := &types.TypeParameter{
 				Name:       paramNode.Name.Value,
+				Const:      paramNode.IsConst,
+				In:         paramNode.IsIn,
+				Out:        paramNode.IsOut,
 				Constraint: types.Any,
 				Index:      i,
 			}
@@ -1728,6 +1753,9 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 		for i, paramNode := range node.TypeParameters {
 			typeParam := &types.TypeParameter{
 				Name:       paramNode.Name.Value,
+				Const:      paramNode.IsConst,
+				In:         paramNode.IsIn,
+				Out:        paramNode.IsOut,
 				Constraint: types.Any,
 				Index:      i,
 			}
@@ -2360,6 +2388,9 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 		return types.NewIntersectionType(newTypes...)
 
 	case *types.TupleType:
+		if typ.Variadic != nil {
+			return typ.MapVariadic(func(e types.Type) types.Type { return c.substituteTypesWithVisited(e, substitution, visited) }, c.resolveSpread)
+		}
 		// Recursively substitute tuple element types
 		newElementTypes := make([]types.Type, len(typ.ElementTypes))
 		for i, elementType := range typ.ElementTypes {
@@ -2635,12 +2666,14 @@ func (c *Checker) resolveTypeofTypeExpression(node *parser.TypeofTypeExpression)
 			c.unresolvedTypeofNodes = append(c.unresolvedTypeofNodes, node)
 			c.unresolvedTypeofTypeOnly = append(c.unresolvedTypeofTypeOnly, c.isTypeOnlyName(node.Identifier))
 			c.unresolvedTypeofEnvs = append(c.unresolvedTypeofEnvs, c.env)
+			c.deferredQueries = true
 			return &types.TypeofType{Identifier: node.Identifier, Scope: c.env}
 		}
 		// Not declared yet (a hoisted annotation): resolve it later.
 		c.unresolvedTypeofNodes = append(c.unresolvedTypeofNodes, node)
 		c.unresolvedTypeofTypeOnly = append(c.unresolvedTypeofTypeOnly, false)
 		c.unresolvedTypeofEnvs = append(c.unresolvedTypeofEnvs, c.env)
+		c.deferredQueries = true
 		return &types.TypeofType{Identifier: path[0], Path: path, Scope: c.env}
 	}
 
@@ -2742,6 +2775,10 @@ func (c *Checker) settleAliasTypeofs(t types.Type) types.Type {
 					return r
 				}
 			}
+		}
+	case *types.ConditionalType:
+		if c.deferredQueries {
+			return (&querySettler{c: c}).settle(t, 0)
 		}
 	case *types.UnionType:
 		var members []types.Type
@@ -3393,6 +3430,7 @@ func (c *Checker) computeConditionalType(checkType, extendsType, trueType, false
 	// Check if we have unresolved TypeofType that we should defer
 	if c.containsUnresolvedTypeofType(checkType) || c.containsUnresolvedTypeofType(extendsType) {
 		debugPrintf("// [ConditionalType] Contains unresolved TypeofType, deferring evaluation\n")
+		c.deferredQueries = true
 		// Return the conditional type as-is to be resolved later
 		return &types.ConditionalType{
 			CheckType:   checkType,
@@ -3566,6 +3604,14 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 	elementsOf := c.resolveTypeofTypeIfNeeded(objectType)
 	if ro, ok := elementsOf.(*types.ReadonlyType); ok {
 		elementsOf = ro.InnerType
+	}
+	if lit, ok := indexType.(*types.LiteralType); ok && lit.Value.Type() == vm.TypeString {
+		// An element of a tuple by its name, `T["0"]`.
+		if _, isTuple := elementsOf.(*types.TupleType); isTuple {
+			if i, err := strconv.Atoi(lit.Value.AsString()); err == nil && i >= 0 && strconv.Itoa(i) == lit.Value.AsString() {
+				indexType = &types.LiteralType{Value: vm.Number(float64(i))}
+			}
+		}
 	}
 	if isNumericIndexType(indexType) {
 		switch ot := elementsOf.(type) {
@@ -4055,6 +4101,9 @@ func (c *Checker) substituteTypeParameterInTypeMemo(targetType types.Type, param
 		}
 
 	case *types.TupleType:
+		if typ.Variadic != nil {
+			return typ.MapVariadic(recur, c.resolveSpread)
+		}
 		elementTypes := make([]types.Type, len(typ.ElementTypes))
 		for i, elementType := range typ.ElementTypes {
 			elementTypes[i] = recur(elementType)
@@ -4579,6 +4628,16 @@ func (c *Checker) tryInferTypes(checkType, extendsType types.Type, inferences ma
 	case *types.TupleType:
 		return c.tryInferTuple(checkType, et, inferences)
 
+	case *types.ReadonlyType:
+		// A mutable array or tuple matches a readonly pattern too.
+		if !types.IsReadonlyArrayLike(et) {
+			return c.rel.IsAssignable(checkType, extendsType)
+		}
+		if ro, ok := checkType.(*types.ReadonlyType); ok {
+			checkType = ro.InnerType
+		}
+		return c.tryInferTypes(checkType, et.InnerType, inferences)
+
 	default:
 		// For other types, check if they're structurally compatible
 		return c.rel.IsAssignable(checkType, extendsType)
@@ -4926,6 +4985,9 @@ func inferNamesNear(t types.Type, depth int, names []string, first bool) []strin
 			next(m)
 		}
 		next(tt.RestElementType)
+		for _, m := range tt.VariadicTypes() {
+			next(m)
+		}
 		for _, m := range tt.Trailing {
 			next(m)
 		}
@@ -5064,6 +5126,9 @@ func genericParamsOf(sides ...types.Type) map[string]bool {
 				walk(e, depth+1)
 			}
 			walk(tt.RestElementType, depth+1)
+			for _, e := range tt.VariadicTypes() {
+				walk(e, depth+1)
+			}
 			for _, e := range tt.Trailing {
 				walk(e, depth+1)
 			}
@@ -5243,6 +5308,9 @@ func (c *Checker) substituteInType(typ types.Type, substitutions map[string]type
 		}
 
 	case *types.TupleType:
+		if t.Variadic != nil {
+			return t.MapVariadic(func(e types.Type) types.Type { return c.substituteInType(e, substitutions) }, c.resolveSpread)
+		}
 		elementTypes := make([]types.Type, len(t.ElementTypes))
 		for i, elementType := range t.ElementTypes {
 			elementTypes[i] = c.substituteInType(elementType, substitutions)
@@ -6011,6 +6079,11 @@ func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visit
 				return true
 			}
 		}
+		for _, e := range tt.VariadicTypes() {
+			if mayMentionTypeParamNamesAt(e, names, visited, shadowed, depth+1) {
+				return true
+			}
+		}
 		for _, e := range tt.Trailing {
 			if mayMentionTypeParamNamesAt(e, names, visited, shadowed, depth+1) {
 				return true
@@ -6182,7 +6255,7 @@ func mappedKeyCaptures(substitution map[string]types.Type, name string, value ty
 		}
 		// The value is usually small (`T[P]`) and t may be a whole library
 		// graph, so the value is asked first.
-		if !mayMentionTypeParamNames(value, map[string]types.Type{param: t}, map[types.Type]bool{}, map[string]map[types.Type]bool{}) {
+		if !typeMayMentionName(value, param, map[string]types.Type{param: nil}) {
 			continue
 		}
 		if typeMayMentionName(t, name, key) {
@@ -6328,7 +6401,7 @@ func (c *Checker) substituteSignatures(sigs []*types.Signature, substitution map
 		outer := sig.OuterSubstitution
 		for _, tp := range sig.TypeParameters {
 			if tp != nil && tp.Constraint != nil {
-				outer = mergeOuterSubstitution(sig.OuterSubstitution, sigSubstitution)
+				outer = c.mergeOuterSubstitution(sig.OuterSubstitution, sigSubstitution)
 				break
 			}
 		}
@@ -6354,13 +6427,17 @@ func (c *Checker) substituteSignatures(sigs []*types.Signature, substitution map
 	return out
 }
 
-// mergeOuterSubstitution adds a later substitution's entries (a `this`
-// binding) to an earlier outer substitution, whose own entries stay.
-func mergeOuterSubstitution(earlier, later map[string]types.Type) map[string]types.Type {
+// mergeOuterSubstitution is the outer substitution earlier followed by a
+// later one: what earlier replaced a parameter by is substituted too (an
+// interface inherits `this` as its own `this`, bound later).
+func (c *Checker) mergeOuterSubstitution(earlier, later map[string]types.Type) map[string]types.Type {
 	if len(earlier) == 0 {
 		return later
 	}
-	merged := maps.Clone(earlier)
+	merged := make(map[string]types.Type, len(earlier)+len(later))
+	for name, t := range earlier {
+		merged[name] = c.substituteTypes(t, later)
+	}
 	for name, t := range later {
 		if _, ok := merged[name]; !ok {
 			merged[name] = t

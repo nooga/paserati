@@ -789,6 +789,9 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 		} else {
 			typeParams[i] = &types.TypeParameter{
 				Name:       param.Name.Value,
+				Const:      param.IsConst,
+				In:         param.IsIn,
+				Out:        param.IsOut,
 				Constraint: types.Any,
 				Index:      i,
 			}
@@ -2363,6 +2366,9 @@ func (c *Checker) extractParameterTypes(fn *parser.FunctionLiteral) []types.Type
 			// Create the type parameter
 			typeParam := &types.TypeParameter{
 				Name:       typeParamNode.Name.Value,
+				Const:      typeParamNode.IsConst,
+				In:         typeParamNode.IsIn,
+				Out:        typeParamNode.IsOut,
 				Constraint: types.Any, // Simple constraint for now
 				Default:    defaultType,
 				Index:      i,
@@ -2443,6 +2449,9 @@ func (c *Checker) extractRestParameterType(fn *parser.FunctionLiteral) types.Typ
 				// Create the type parameter
 				typeParam := &types.TypeParameter{
 					Name:       typeParamNode.Name.Value,
+					Const:      typeParamNode.IsConst,
+					In:         typeParamNode.IsIn,
+					Out:        typeParamNode.IsOut,
 					Constraint: types.Any, // Simple constraint for now
 					Default:    defaultType,
 					Index:      i,
@@ -3184,6 +3193,9 @@ func (c *Checker) inferReturnType(fn *parser.FunctionLiteral) types.Type {
 				// Create the type parameter
 				typeParam := &types.TypeParameter{
 					Name:       typeParamNode.Name.Value,
+					Const:      typeParamNode.IsConst,
+					In:         typeParamNode.IsIn,
+					Out:        typeParamNode.IsOut,
 					Constraint: types.Any, // Simple constraint for now
 					Default:    defaultType,
 					Index:      i,
