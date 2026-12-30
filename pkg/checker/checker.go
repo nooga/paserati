@@ -262,6 +262,11 @@ type ContextualType struct {
 	// Asserted marks the operand of a type assertion: the type gives it
 	// context, but only the assertion as a whole is checked against it.
 	Asserted bool
+
+	// OneOf marks a member picked from a union with other members that a
+	// literal could be of (`{} | string[]`): it gives context, but only the
+	// whole literal is checked, against the union.
+	OneOf bool
 }
 
 // Checker performs static type checking on the AST.
@@ -5593,7 +5598,8 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 			if checkerDebug {
 				debugPrintf("// [Checker VisitContext] Narrowed union context to constituent: %s\n", narrowed.String())
 			}
-			context = &ContextualType{ExpectedType: narrowed, IsContextual: context.IsContextual, Asserted: context.Asserted}
+			_, isArray := node.(*parser.ArrayLiteral)
+			context = &ContextualType{ExpectedType: narrowed, IsContextual: context.IsContextual, Asserted: context.Asserted, OneOf: isArray && arrayFitsAnotherMember(union, narrowed)}
 		}
 	}
 

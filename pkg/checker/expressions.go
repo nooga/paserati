@@ -114,6 +114,9 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 		// `ReadonlyArray<T> | null = []`: the array member is the context.
 		expectedType = only
 	}
+	// ownElements: the literal is typed by its own elements when they don't
+	// fit the context, and whoever uses the literal relates the whole of it.
+	ownElements := context.Asserted || context.OneOf
 	if checkerDebug {
 		debugPrintf("// [Checker ArrayLitContext] Expected type: %T (%s)\n", expectedType, expectedType.String())
 	}
@@ -312,7 +315,9 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 				spreadType = stripReadonlyArrays(spreadType)
 
 				// Validate that the spread array's element type is assignable to expected element type
-				if spreadArrayType, isArray := spreadType.(*types.ArrayType); isArray {
+				if context.OneOf {
+					fits = fits && c.rel.IsAssignable(c.getSpreadElementType(spreadType), arrayType.ElementType)
+				} else if spreadArrayType, isArray := spreadType.(*types.ArrayType); isArray {
 					if !c.rel.IsAssignable(spreadArrayType.ElementType, arrayType.ElementType) {
 						c.addErrorAtStart(elemNode, errors.TS2322, fmt.Sprintf("Type '%s' is not assignable to type '%s'.",
 							spreadArrayType.ElementType.String(), arrayType.ElementType.String()))
@@ -342,7 +347,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 					actualElemType = types.Any
 				}
 
-				if context.Asserted {
+				if ownElements {
 					fits = fits && c.rel.IsAssignable(actualElemType, arrayType.ElementType)
 				} else if !c.assignableToFresh(elemNode, actualElemType, arrayType.ElementType) {
 					c.reportNotAssignable(elemNode, elemNode, actualElemType, arrayType.ElementType, headAssign)
@@ -467,6 +472,25 @@ func soleArrayMember(t types.Type) *types.ArrayType {
 		}
 	}
 	return found
+}
+
+// arrayFitsAnotherMember reports whether a union an array literal is typed by
+// has members besides picked that some array is assignable to.
+func arrayFitsAnotherMember(u *types.UnionType, picked types.Type) bool {
+	for _, m := range u.Types {
+		switch m.(type) {
+		case *types.Primitive:
+			if m == types.NonPrimitive {
+				return true
+			}
+		case *types.LiteralType:
+		default:
+			if m != picked {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkObjectLiteralWithContext handles contextual typing for object literals
