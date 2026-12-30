@@ -81,7 +81,7 @@ type closedWalk struct {
 // are bound by name. Kinds it does not know count as foreign.
 func (w *closedWalk) foreign(t types.Type, names []string) bool {
 	switch tt := t.(type) {
-	case nil, *types.Primitive, *types.LiteralType, *types.ForwardReferenceType, *types.TypeAliasForwardReference, *types.TypeofType:
+	case nil, *types.Primitive, *types.LiteralType, *types.EnumType, *types.EnumMemberType, *types.ForwardReferenceType, *types.TypeAliasForwardReference, *types.TypeofType:
 		return false
 	case *types.TypeParameterType:
 		if tt.Parameter == nil {
@@ -287,4 +287,14 @@ func collectInferTypeNames(t types.Type, names *[]string, seen map[types.Type]bo
 			}
 		}
 	}
+}
+
+// mentionsParameter reports whether t may mention a type parameter that
+// nothing inside t binds. The polymorphic this does not count.
+func mentionsParameter(t types.Type) bool {
+	w := closedWalk{
+		params:  map[*types.TypeParameter]bool{types.PolymorphicThis: true},
+		visited: map[types.Type]bool{},
+	}
+	return w.foreign(t, nil)
 }
