@@ -532,6 +532,8 @@ func (c *Checker) setupFunctionEnvironment(ctx *FunctionCheckContext, paramTypes
 		if checkerDebug {
 			debugPrintf("// [Checker Function Common] Defined rest parameter '%s' with type: %s\n", restParameterName.Value, restParameterType.String())
 		}
+	} else if ctx.RestParameter != nil && ctx.RestParameter.Pattern != nil && restParameterType != nil {
+		c.bindRestPattern(ctx.RestParameter, restParameterType)
 	}
 
 	// Define function itself for recursion if allowed and named
@@ -546,6 +548,30 @@ func (c *Checker) setupFunctionEnvironment(ctx *FunctionCheckContext, paramTypes
 	c.checkParameterDefaults(ctx, paramTypes)
 
 	return originalEnv
+}
+
+// restPatternSource names the value a destructured rest parameter takes apart.
+// It is not a name a program can write.
+const restPatternSource = "...rest"
+
+// bindRestPattern declares the names a destructured rest parameter
+// (`...[a, b]: [number, string]`, `...{ length }: T[]`) binds, in the current
+// scope: a declaration of the pattern from a value of the parameter's type, as
+// the parser writes the other destructured parameters.
+func (c *Checker) bindRestPattern(rest *parser.RestParameter, restType types.Type) {
+	if arr, ok := restType.(*types.ArrayType); ok && rest.TypeAnnotation == nil && arr.ElementType == types.Any {
+		// Neither annotated nor contextually typed: the pattern itself gives
+		// the type, with every name any (tsc's getTypeFromBindingPattern).
+		restType = types.Any
+	}
+	c.env.Define(restPatternSource, restType, true)
+	source := &parser.Identifier{Token: rest.Token, Value: restPatternSource}
+	switch pattern := rest.Pattern.(type) {
+	case *parser.ArrayParameterPattern:
+		c.visit(&parser.ArrayDestructuringDeclaration{Token: pattern.Token, Elements: pattern.Elements, Value: source})
+	case *parser.ObjectParameterPattern:
+		c.visit(&parser.ObjectDestructuringDeclaration{Token: pattern.Token, Properties: pattern.Properties, RestProperty: pattern.RestProperty, Value: source})
+	}
 }
 
 // checkParameterDefaults checks the default value of each annotated parameter

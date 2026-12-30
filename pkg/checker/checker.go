@@ -2455,46 +2455,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				}
 			} else if funcLit.RestParameter.Pattern != nil {
 				// Destructuring rest parameter like ...[x, y] or ...{a, b}
-				// Extract element type from the rest array type (which is an array of T)
-				var elementType types.Type = types.Any
-				if arrayType, ok := funcSignature.RestParameterType.(*types.ArrayType); ok {
-					elementType = arrayType.ElementType
-				}
-
-				// Define the pattern variables with the element type
-				switch pattern := funcLit.RestParameter.Pattern.(type) {
-				case *parser.ArrayParameterPattern:
-					// Define each element in the array pattern
-					for _, elem := range pattern.Elements {
-						if elem != nil && elem.Target != nil {
-							if ident, ok := elem.Target.(*parser.Identifier); ok {
-								if !funcEnv.Define(ident.Value, elementType, false) {
-									c.redeclarationReportedByBinder()
-								}
-								if checkerDebug {
-									debugPrintf("// [Checker Pass 3] Defined rest destructured param '%s' with type: %s\n", ident.Value, elementType.String())
-								}
-							}
-						}
-					}
-				case *parser.ObjectParameterPattern:
-					// Define each property in the object pattern
-					for _, prop := range pattern.Properties {
-						if prop != nil && prop.Key != nil {
-							if ident, ok := prop.Key.(*parser.Identifier); ok {
-								if !funcEnv.Define(ident.Value, elementType, false) {
-									c.redeclarationReportedByBinder()
-								}
-								if checkerDebug {
-									debugPrintf("// [Checker Pass 3] Defined rest destructured prop '%s' with type: %s\n", ident.Value, elementType.String())
-								}
-							}
-						}
-					}
-				}
-				if checkerDebug {
-					debugPrintf("// [Checker Pass 3] Rest parameter with destructuring pattern (type: %s)\n", funcSignature.RestParameterType.String())
-				}
+				c.bindRestPattern(funcLit.RestParameter, funcSignature.RestParameterType)
 			}
 			// Set computed type on the RestParameter node itself
 			funcLit.RestParameter.ComputedType = funcSignature.RestParameterType

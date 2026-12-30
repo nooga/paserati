@@ -574,6 +574,24 @@ func (c *Compiler) compileConditionalAssignmentForDeclaration(target parser.Expr
 	return nil
 }
 
+// compileRestPattern binds the names of a destructured rest parameter
+// (`...[x, y]`, `...{ length }`) from the collected arguments in restReg. It
+// runs before the function body, which sees them.
+func (c *Compiler) compileRestPattern(rest *parser.RestParameter, restReg Register, line int) {
+	var err errors.PaseratiError
+	switch pattern := rest.Pattern.(type) {
+	case *parser.ArrayParameterPattern:
+		err = c.compileNestedArrayParameterPattern(pattern, restReg, false, false, line)
+	case *parser.ObjectParameterPattern:
+		err = c.compileNestedObjectParameterPattern(pattern, restReg, false, false, line)
+	default:
+		c.addError(rest, "unsupported rest parameter pattern type")
+	}
+	if err != nil {
+		c.addError(rest, fmt.Sprintf("error compiling rest parameter destructuring: %v", err))
+	}
+}
+
 // compileNestedArrayParameterPattern handles nested array parameter patterns from function parameters
 func (c *Compiler) compileNestedArrayParameterPattern(pattern *parser.ArrayParameterPattern, valueReg Register, isConst bool, isVar bool, line int) errors.PaseratiError {
 	// ArrayParameterPattern already has Elements as []*DestructuringElement
