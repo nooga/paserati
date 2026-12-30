@@ -352,13 +352,32 @@ func isConstVarLikeName(name *parser.Identifier, env *Environment) bool {
 	return false
 }
 
+// ecmaScriptGlobals are the variables tsc's lib.es*.d.ts and lib.esnext*.d.ts
+// declare.
+var ecmaScriptGlobals = map[string]bool{
+	"AggregateError": true, "Array": true, "ArrayBuffer": true, "AsyncDisposableStack": true, "Atomics": true,
+	"BigInt": true, "BigInt64Array": true, "BigUint64Array": true, "Boolean": true, "DataView": true, "Date": true,
+	"DisposableStack": true, "Error": true, "EvalError": true, "FinalizationRegistry": true, "Float16Array": true,
+	"Float32Array": true, "Float64Array": true, "Function": true, "Infinity": true, "Int16Array": true,
+	"Int32Array": true, "Int8Array": true, "Iterator": true, "JSON": true, "Map": true, "Math": true, "NaN": true, "Number": true,
+	"Object": true, "Promise": true, "Proxy": true, "RangeError": true, "ReferenceError": true, "RegExp": true,
+	"Set": true, "SharedArrayBuffer": true, "String": true, "SuppressedError": true, "Symbol": true,
+	"SyntaxError": true, "TypeError": true, "URIError": true, "Uint16Array": true, "Uint32Array": true,
+	"Uint8Array": true, "Uint8ClampedArray": true, "WeakMap": true, "WeakRef": true, "WeakSet": true,
+}
+
 // reportBuiltinRedeclaration reports TS2403 when a program's `var` redeclares a
 // lib global (`var Symbol: any`) with a clearly different type. Only structural
 // annotations are compared (a primitive keyword or an object type literal): a
 // named type such as SymbolConstructor may be the lib's own interface, merged
 // with the program's, which we cannot tell from here.
+//
+// Only the globals of ECMAScript itself take part. A host global (console,
+// setTimeout, performance) is declared by the host's own lib, which a program
+// need not have: one that declares it (`declare var console: { log(): void }`)
+// says what its host provides, and its declaration is the first.
 func (c *Checker) reportBuiltinRedeclaration(name *parser.Identifier, annotation parser.Expression, builtinType, declared types.Type) {
-	if name == nil || annotation == nil || declared == nil || builtinType == nil || builtinType == types.Any {
+	if name == nil || annotation == nil || declared == nil || builtinType == nil || builtinType == types.Any || !ecmaScriptGlobals[name.Value] {
 		return
 	}
 	switch a := annotation.(type) {
