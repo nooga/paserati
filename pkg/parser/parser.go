@@ -140,6 +140,11 @@ type Parser struct {
 	// detects (and undoes) by return value; error recovery must stay off there,
 	// since "recovering" would turn the failure into a bogus success.
 	speculating int
+	// notParenthesizedArrow holds the start offsets of '(' tokens an arrow
+	// function was tried at and ruled out (tsc's set of that name). Without it
+	// every '(' nested in a tried parameter list is parsed twice at each level,
+	// which is exponential in the nesting depth.
+	notParenthesizedArrow map[int]bool
 	// stepBackPos/stepBackCount bound repeated missing-expression step-backs at
 	// one token so a caller that retries cannot loop forever.
 	stepBackPos   int
@@ -4348,16 +4353,20 @@ func (p *Parser) parseRestParameter() *RestParameter {
 	// Check if it's a destructuring pattern
 	if p.curTokenIs(lexer.LBRACKET) {
 		// Array destructuring: ...[x, y]
-		restParam.Pattern = p.parseArrayParameterPattern()
-		if restParam.Pattern == nil {
+		// Checked before it is stored: a nil *ArrayParameterPattern in the
+		// interface field would not compare equal to nil.
+		pattern := p.parseArrayParameterPattern()
+		if pattern == nil {
 			return nil
 		}
+		restParam.Pattern = pattern
 	} else if p.curTokenIs(lexer.LBRACE) {
 		// Object destructuring: ...{x, y}
-		restParam.Pattern = p.parseObjectParameterPattern()
-		if restParam.Pattern == nil {
+		pattern := p.parseObjectParameterPattern()
+		if pattern == nil {
 			return nil
 		}
+		restParam.Pattern = pattern
 	} else {
 		// Regular identifier
 		restParam.Name = &Identifier{Token: p.curToken, Value: p.curToken.Literal}
@@ -4567,18 +4576,20 @@ func (p *Parser) parseParameterDestructuringElement() *DestructuringElement {
 		// Nested array destructuring: function f([a, [b, c]]) or function f([...[x, y]])
 		// IMPORTANT: Must use parseArrayParameterPattern, not parseArrayLiteral
 		// because nested patterns can have defaults: [[x] = [99]]
-		element.Target = p.parseArrayParameterPattern()
-		if element.Target == nil {
+		pattern := p.parseArrayParameterPattern()
+		if pattern == nil {
 			return nil
 		}
+		element.Target = pattern
 	} else if p.curTokenIs(lexer.LBRACE) {
 		// Nested object destructuring: function f({user: {name, age}}) or function f([...{a, b}])
 		// IMPORTANT: Must use parseObjectParameterPattern, not parseObjectLiteral
 		// because nested patterns can have defaults: [{x} = {}]
-		element.Target = p.parseObjectParameterPattern()
-		if element.Target == nil {
+		pattern := p.parseObjectParameterPattern()
+		if pattern == nil {
 			return nil
 		}
+		element.Target = pattern
 	} else {
 		p.addError(p.curToken, "parameter destructuring target must be an identifier or nested pattern")
 		return nil
@@ -6216,7 +6227,7 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 	debugPrint("parseGroupedExpression: Starting at pos %d, cur='%s', peek='%s'", startState.Position, startCur.Literal, startPeek.Literal)
 
 	// --- Attempt to parse as Arrow Function Parameters ---
-	if p.curTokenIs(lexer.LPAREN) {
+	if p.curTokenIs(lexer.LPAREN) && !p.notParenthesizedArrow[startCur.StartPos] {
 		debugPrint("parseGroupedExpression: Attempting arrow param parse...")
 		var params []*Parameter
 		var restParam *RestParameter
@@ -6320,6 +6331,10 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 		} else {
 			// Not an arrow function (or parseParameterList failed), backtrack.
 			debugPrint("parseGroupedExpression: Failed arrow param parse (params=%v, cur='%s', peek='%s') or no '=>' or ':', backtracking...", params, p.curToken.Literal, p.peekToken.Type)
+			if p.notParenthesizedArrow == nil {
+				p.notParenthesizedArrow = make(map[int]bool)
+			}
+			p.notParenthesizedArrow[startCur.StartPos] = true
 			// --- PRECISE BACKTRACK WITH STATE RESTORATION ---
 			p.l.RestoreState(startState) // Restore complete lexer state (including template literal state)
 			p.curToken = startCur        // Restore original curToken
