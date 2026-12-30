@@ -162,6 +162,7 @@ func (ot *ObjectType) UnboundView() *ObjectType {
 	}
 	view.OptionalProperties = ot.OptionalProps()
 	view.ReadOnlyProperties = ot.ReadOnlyProps()
+	view.StringKeys = ot.StringKeyNames()
 	view.WriteTypes = ot.PropWriteTypes()
 	view.BaseTypes = ot.Bases()
 	view.CallSignatures = unboundSignatures(ot.CallSigs(), ot.This.Signatures)

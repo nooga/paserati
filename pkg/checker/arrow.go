@@ -43,7 +43,7 @@ func (c *Checker) checkArrowFunctionLiteral(node *parser.ArrowFunctionLiteral) {
 		}
 
 		// Create Promise<T> type
-		promiseType := c.createPromiseType(innerType)
+		promiseType := c.createPromiseType(c.getAwaitedType(innerType))
 		finalReturnType = promiseType
 		if checkerDebug {
 			debugPrintf("// [Checker ArrowFunc] Created Promise type: %s\n", finalReturnType.String())

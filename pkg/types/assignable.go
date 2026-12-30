@@ -2350,7 +2350,7 @@ func simplifyKeyof(t Type) Type {
 	}
 	keys := make([]Type, len(names))
 	for i, name := range names {
-		keys[i] = &LiteralType{Value: vm.String(name)}
+		keys[i] = obj.KeyType(name)
 	}
 	return NewUnionType(keys...)
 }

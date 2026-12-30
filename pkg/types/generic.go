@@ -3,6 +3,7 @@ package types
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -190,6 +191,7 @@ func substituteMembersMemo(t, newObj *ObjectType, substitutions map[*TypeParamet
 		newObj.SetProperty(name, substituteTypeMemo(t.Props()[name], substitutions, memo))
 	}
 	maps.Copy(newObj.OptionalProperties, t.OptionalProps())
+	newObj.StringKeys = t.StringKeyNames()
 	if len(t.ReadOnlyProps()) > 0 {
 		newObj.ReadOnlyProperties = maps.Clone(t.ReadOnlyProps())
 	}
@@ -857,9 +859,21 @@ func (w *mentionWalker) mentions(t Type) bool {
 		}
 		// Other types are conservatively treated as possibly mentioning the
 		// parameters.
-		switch t.(type) {
-		case *Primitive, *LiteralType, *EnumMemberType, *EnumType:
+		switch tt := t.(type) {
+		case *Primitive, *LiteralType, *EnumMemberType, *EnumType, *TypeofType:
 			return false
+		case *TypeAliasForwardReference, *ForwardReferenceType:
+			// The name of a type without type arguments: a declaration that a
+			// signature's or type's own parameters are not in scope of.
+			return false
+		case *InferType:
+			return w.mentions(tt.Extends) || w.mentions(tt.Constraint)
+		case *TypePredicateType:
+			return w.mentions(tt.Type)
+		case *StringMappingType:
+			return w.mentions(tt.Type)
+		case *ParameterizedForwardReferenceType:
+			return slices.ContainsFunc(tt.TypeArguments, w.mentions)
 		}
 		return true
 	}

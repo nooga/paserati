@@ -132,7 +132,7 @@ func (c *Checker) checkFunctionLiteral(node *parser.FunctionLiteral) {
 			if innerType == nil {
 				innerType = types.Void
 			}
-			promiseType := c.createPromiseType(innerType)
+			promiseType := c.createPromiseType(c.getAwaitedType(innerType))
 			finalReturnType = promiseType
 			if checkerDebug {
 				debugPrintf("// [Checker FuncLit] Created Promise type: %s\n", finalReturnType.String())
@@ -437,8 +437,9 @@ func (c *Checker) checkGeneratorAnnotation(annotation parser.Expression, declare
 // contextualParameterTypes is the contextual type of each parameter of a
 // function expression with the given parameters, from the expected type's
 // call signature: nil when the expected type gives none (not callable,
-// overloads that disagree on their parameters, an annotated parameter, or
-// more parameters than the signature can take).
+// overloads that disagree on their parameters, or more parameters than the
+// signature can take) or every parameter is annotated. An annotated parameter
+// among others keeps its own type.
 func (c *Checker) contextualParameterTypes(expected types.Type, params []*parser.Parameter, rest *parser.RestParameter) []types.Type {
 	obj, ok := expected.(*types.ObjectType)
 	if !ok || !obj.IsCallable() || len(obj.CallSigs()) == 0 {
@@ -454,18 +455,21 @@ func (c *Checker) contextualParameterTypes(expected types.Type, params []*parser
 		}
 	}
 	n := 0
+	annotated, open := false, false
 	for _, p := range params {
 		if p == nil {
 			continue
 		}
-		if p.TypeAnnotation != nil {
-			return nil
-		}
 		if !p.IsThis {
 			n++
+			open = open || p.TypeAnnotation == nil
 		}
+		annotated = annotated || p.TypeAnnotation != nil
 	}
-	if rest != nil && rest.TypeAnnotation != nil {
+	if rest != nil {
+		annotated, open = annotated || rest.TypeAnnotation != nil, open || rest.TypeAnnotation == nil
+	}
+	if annotated && !open {
 		return nil
 	}
 	sig = withTupleRestExpanded(sig)

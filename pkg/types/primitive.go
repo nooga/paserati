@@ -24,18 +24,18 @@ func (p *Primitive) Equals(other Type) bool {
 
 // Pre-defined instances for common primitive types
 var (
-	Number       = &Primitive{Name: "number"}
-	String       = &Primitive{Name: "string"}
-	Boolean      = &Primitive{Name: "boolean"}
-	Symbol       = &Primitive{Name: "symbol"}
-	BigInt       = &Primitive{Name: "bigint"}
-	Null         = &Primitive{Name: "null"}
-	Undefined    = &Primitive{Name: "undefined"}
-	Any          = &Primitive{Name: "any"}
-	Unknown      = &Primitive{Name: "unknown"}
-	Never        = &Primitive{Name: "never"}
-	Void         = &Primitive{Name: "void"}
-	RegExp       = &Primitive{Name: "RegExp"}
+	Number    = &Primitive{Name: "number"}
+	String    = &Primitive{Name: "string"}
+	Boolean   = &Primitive{Name: "boolean"}
+	Symbol    = &Primitive{Name: "symbol"}
+	BigInt    = &Primitive{Name: "bigint"}
+	Null      = &Primitive{Name: "null"}
+	Undefined = &Primitive{Name: "undefined"}
+	Any       = &Primitive{Name: "any"}
+	Unknown   = &Primitive{Name: "unknown"}
+	Never     = &Primitive{Name: "never"}
+	Void      = &Primitive{Name: "void"}
+	RegExp    = &Primitive{Name: "RegExp"}
 	// NonPrimitive is the type of the `object` keyword — excludes primitive types.
 	// Distinct from `{}` (empty ObjectType) which accepts all non-null values.
 	NonPrimitive = &Primitive{Name: "object"}
@@ -63,8 +63,8 @@ type LiteralType struct {
 	Regular bool
 }
 
-func (lt *LiteralType) isType()        {}
-func (lt *LiteralType) Name() string   { return lt.Value.ToString() }
+func (lt *LiteralType) isType()      {}
+func (lt *LiteralType) Name() string { return lt.Value.ToString() }
 func (lt *LiteralType) String() string {
 	// String literal types print quoted, as tsc does: "huge", not huge.
 	if lt.Value.Type() == vm.TypeString {
@@ -76,7 +76,7 @@ func (lt *LiteralType) String() string {
 	}
 	return lt.Value.ToString()
 }
-func (lt *LiteralType) typeNode()      {}
+func (lt *LiteralType) typeNode() {}
 func (lt *LiteralType) Equals(other Type) bool {
 	otherLt, ok := other.(*LiteralType)
 	if !ok {

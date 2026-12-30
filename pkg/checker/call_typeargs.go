@@ -194,16 +194,14 @@ func (c *Checker) satisfiesConstraint(arg, constraint types.Type) bool {
 			return false
 		}
 	}
+	if types.IsWeakObject(target) && !c.primitiveSharesMember(protoName, target) {
+		return false
+	}
 	for name, want := range target.GetEffectiveProperties() {
 		if target.IsPropertyOptional(name) {
 			continue
 		}
-		var have types.Type
-		if name == "length" && protoName != "number" {
-			have = types.Number
-		} else {
-			have = c.env.GetPrimitivePrototypeMethodType(protoName, name)
-		}
+		have := c.primitiveMember(protoName, name)
 		if have == nil {
 			return false
 		}
@@ -212,4 +210,24 @@ func (c *Checker) satisfiesConstraint(arg, constraint types.Type) bool {
 		}
 	}
 	return true
+}
+
+// primitiveMember is the type of a member of the wrapper type of protoName
+// ("string", "number", "array"), or nil.
+func (c *Checker) primitiveMember(protoName, name string) types.Type {
+	if name == "length" && (protoName == "string" || protoName == "array") {
+		return types.Number
+	}
+	return c.env.GetPrimitivePrototypeMethodType(protoName, name)
+}
+
+// primitiveSharesMember reports whether target has a member that the wrapper
+// type of protoName has as well.
+func (c *Checker) primitiveSharesMember(protoName string, target *types.ObjectType) bool {
+	for name := range target.GetEffectiveProperties() {
+		if c.primitiveMember(protoName, name) != nil {
+			return true
+		}
+	}
+	return false
 }

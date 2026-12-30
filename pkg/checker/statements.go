@@ -603,6 +603,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 				c.deferredTypeofMembers = append(c.deferredTypeofMembers, deferredTypeofMember{obj: interfaceType, name: prop.Name.Value, query: tof})
 			}
 			interfaceType.SetPropertyDoc(prop.Name.Value, prop.Doc)
+			noteNameAsString(interfaceType, prop.Name)
 			setReadonlyProperty(interfaceType, prop.Name.Value, prop.Readonly)
 			if prop.WriteType != nil {
 				c.setAccessorWriteType(interfaceType, prop.Name.Value, c.bindReceiver(c.resolveTypeAnnotation(prop.WriteType), interfaceType))
@@ -647,6 +648,9 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 	var reopened *types.GenericType
 	defer func() {
 		c.markGenericComplete(node.Name.Value)
+		if g, ok := c.lookupTypeNoPending(node.Name.Value).(*types.GenericType); ok && c.instCache.complete[g] && !c.env.InGenericScope() {
+			c.instCache.closed[g] = true // no type parameter around it to mention
+		}
 		if reopened != nil {
 			// Instances made before this declaration (a reference earlier in
 			// this file to the generic another file declared) take its
@@ -962,6 +966,7 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 			delete(inheritedNames, prop.Name.Value)
 			bodyType.SetInterfaceProperty(prop.Name.Value, propType, mentions, true)
 			bodyType.SetPropertyDoc(prop.Name.Value, prop.Doc)
+			noteNameAsString(bodyType, prop.Name)
 			if prop.WriteType != nil {
 				c.setAccessorWriteType(bodyType, prop.Name.Value, c.resolveTypeAnnotation(prop.WriteType))
 			}

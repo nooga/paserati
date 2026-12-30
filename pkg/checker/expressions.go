@@ -604,8 +604,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		// Visit the property value with context if we have an expected type for this property
 		expectedPropType := expectedObjType.Props()[keyName]
 		uninferredPropType := expectedPropType
-		c.fixParameters(literalCtx.inference, prop.Value, expectedPropType)
-		expectedPropType = c.inferred(literalCtx.inference, expectedPropType)
+		expectedPropType = c.argumentContext(literalCtx.inference, prop.Value, expectedPropType)
 		c.passLiteralContext(literalCtx, prop.Value)
 		savedThis, savedMethod, savedFn := c.currentThisType, c.inObjectMethod, c.objectLiteralFunction
 		if methodThis != nil && bindsOwnThis(prop.Value) {
@@ -1445,6 +1444,11 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 	// Set the computed type for the ObjectLiteral node itself
 	if c.jsSource {
 		objType.JSLiteral = true
+	}
+	for _, prop := range node.Properties {
+		if key, isString := prop.Key.(*parser.StringLiteral); isString {
+			objType.NoteStringKey(key.Value)
+		}
 	}
 	markObjectLiteral(objType, node)
 	c.keepRegularLiterals(node, objType.Props())
@@ -3363,7 +3367,7 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 					}
 
 					if !skipArityCheck && actualArgCount < minExpectedArgs {
-						c.addErrorWithCode(node, errors.TS2555, fmt.Sprintf("Expected at least %d arguments, but got %d.", minExpectedArgs, actualArgCount))
+						c.addErrorAtCallee(node, errors.TS2555, fmt.Sprintf("Expected at least %d arguments, but got %d.", minExpectedArgs, actualArgCount))
 					} else {
 						// Check fixed arguments
 						fixedArgsOk := c.checkFixedArgumentsWithSpread(node.Arguments, constructorSig.ParameterTypes, constructorSig.IsVariadic, constructorSig.OptionalParams)
@@ -3442,9 +3446,9 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 					}
 
 					if !skipArityCheck && actualArgCount < minRequiredArgs {
-						c.addErrorWithCode(node, errors.TS2554, formatArityError(minRequiredArgs, expectedArgCount, actualArgCount))
+						c.reportArity(node, node.Arguments, minRequiredArgs, expectedArgCount, actualArgCount)
 					} else if !skipArityCheck && actualArgCount > expectedArgCount {
-						c.addErrorWithCode(node, errors.TS2554, formatArityError(minRequiredArgs, expectedArgCount, actualArgCount))
+						c.reportArity(node, node.Arguments, minRequiredArgs, expectedArgCount, actualArgCount)
 					} else {
 						c.checkFixedArgumentsWithSpread(node.Arguments, constructorSig.ParameterTypes, constructorSig.IsVariadic, constructorSig.OptionalParams)
 					}
@@ -4667,8 +4671,35 @@ func wantsTemplateLiteralType(t types.Type) bool {
 				return true
 			}
 		}
+	case *types.TypeParameterType:
+		// `T extends string` takes the template literal type.
+		return tt.Parameter != nil && tt.Parameter.Constraint != nil && hasStringConstraint(tt.Parameter.Constraint, 0)
 	}
 	return false
+}
+
+// hasStringConstraint reports whether constraint admits strings by name:
+// string, a string-like type, or a union, intersection or conditional type
+// with one.
+func hasStringConstraint(constraint types.Type, depth int) bool {
+	some := func(ts ...types.Type) bool {
+		return slices.ContainsFunc(ts, func(t types.Type) bool { return depth < 8 && t != nil && hasStringConstraint(t, depth+1) })
+	}
+	switch t := constraint.(type) {
+	case *types.LiteralType:
+		return t.Value.Type() == vm.TypeString
+	case *types.TemplateLiteralType, *types.StringMappingType, *types.KeyofType:
+		return true
+	case *types.UnionType:
+		return some(t.Types...)
+	case *types.IntersectionType:
+		return some(t.Types...)
+	case *types.ConditionalType:
+		return some(t.TrueType, t.FalseType)
+	case *types.TypeParameterType:
+		return t.Parameter != nil && some(t.Parameter.Constraint)
+	}
+	return constraint == types.String
 }
 
 // templateExpressionType is the template literal type of a template
@@ -4712,7 +4743,7 @@ func (c *Checker) reportConstructArity(node *parser.NewExpression, sig *types.Si
 	max := len(sig.ParameterTypes)
 	min := requiredParameterCount(sig)
 	if actual < min || actual > max {
-		c.addErrorWithCode(node, errors.TS2554, formatArityError(min, max, actual))
+		c.reportArity(node, node.Arguments, min, max, actual)
 	}
 }
 
@@ -4949,7 +4980,8 @@ func (c *Checker) awaitedReference(ref *types.GenericTypeAliasForwardReference) 
 	if c.typeContainsTypeParameter(arg) || c.reachesUnresolvedTypeof(arg, 0) || awaitedArgPending(arg) {
 		return nil
 	}
-	return c.getAwaitedType(arg)
+	// (Its conditional type infers the value as unknown where there is none.)
+	return c.awaitedTypeOr(arg, types.Unknown)
 }
 
 // awaitedArgPending reports whether t still has a member that is not yet a

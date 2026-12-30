@@ -321,6 +321,7 @@ func membersView(t *types.ObjectType) *types.ObjectType {
 		Properties:         props,
 		OptionalProperties: t.OptionalProps(),
 		ReadOnlyProperties: t.ReadOnlyProps(),
+		StringKeys:         t.StringKeyNames(),
 		IndexSignatures:    t.IndexSigs(),
 		BaseTypes:          t.Bases(),
 		ClassMeta:          t.ClassMeta, // private and protected members stay nominal
@@ -586,6 +587,14 @@ func (c *Checker) checkSymbolKeyedMember(key parser.Node, tok *lexer.Token, expr
 		c.addErrorAtStart(at, errors.TS2411, fmt.Sprintf(
 			"Property '[%s]' of type '%s' is not assignable to 'symbol' index type '%s'.",
 			computedNameText(expr), memberType.String(), sig.ValueType.String()))
+	}
+}
+
+// noteNameAsString records on obj that id, a member name, was written as a
+// string.
+func noteNameAsString(obj *types.ObjectType, id *parser.Identifier) {
+	if id.Token != nil && id.Token.Type == lexer.STRING {
+		obj.NoteStringKey(id.Value)
 	}
 }
 

@@ -1362,6 +1362,9 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 				// Add property with access control metadata
 				propName := c.extractPropertyName(prop.Key)
 				instanceType.WithClassMember(propName, propType, accessLevel, false, prop.Readonly)
+				if _, isString := prop.Key.(*parser.StringLiteral); isString {
+					instanceType.NoteStringKey(propName)
+				}
 				if info := instanceType.GetMemberAccessInfo(propName); info != nil && !prop.IsAccessor && !c.parameterProperties[prop] {
 					info.IsField = true
 				}

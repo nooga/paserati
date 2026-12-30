@@ -303,6 +303,9 @@ func (c *Checker) inheritMembers(derived, base *types.ObjectType, template bool,
 		derived.SetInterfaceProperty(name, owner.Props()[name], inheritedMemberMentionsThis(owner, name), template)
 		derived.SetPropertyDoc(name, owner.PropertyDoc(name))
 		setReadonlyProperty(derived, name, owner.ReadOnlyProps()[name])
+		if owner.StringKeyNames()[name] {
+			derived.NoteStringKey(name)
+		}
 		if owner.OptionalProps()[name] {
 			derived.OptionalProps()[name] = true
 		}
