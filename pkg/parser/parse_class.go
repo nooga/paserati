@@ -355,7 +355,15 @@ func (p *Parser) parseClassBody() *ClassBody {
 		abstractTok = nil
 	}
 	defer func() { p.abortToClassMember = false }()
+	lastMemberStart := -1
 	for !p.curTokenIs(lexer.RBRACE) && !p.curTokenIs(lexer.EOF) {
+		// A member that failed to parse without consuming anything would be
+		// tried again forever.
+		if p.curToken.StartPos == lastMemberStart {
+			p.nextToken()
+			continue
+		}
+		lastMemberStart = p.curToken.StartPos
 		// A member body that ended at a member modifier hands it back here.
 		p.abortToClassMember = false
 		flushDoc()
