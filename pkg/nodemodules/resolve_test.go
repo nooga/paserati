@@ -153,3 +153,29 @@ func TestResolvePaths(t *testing.T) {
 		t.Errorf("zod matched a paths pattern")
 	}
 }
+
+// date-fns's index.d.ts is `export * from "./add.ts"`, next to add.d.ts.
+func TestResolveRelativeSourceName(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, root, map[string]string{
+		"add.d.ts": ``, "both.ts": ``, "both.d.ts": ``, "mod.d.mts": ``, "own.d.ts": ``, "types.d.d.ts": ``,
+	})
+	for spec, want := range map[string]string{
+		"./add.ts": "add.d.ts", "./both.ts": "both.ts", "./mod.mts": "mod.d.mts", "./own.d.ts": "own.d.ts",
+		"./missing.ts": "", "./add.mts": "", "./types.d.ts": "",
+	} {
+		got, err := ResolveRelative(spec, root, Options{Mode: Types})
+		if want == "" {
+			if err == nil {
+				t.Errorf("%s: got %s, want an error", spec, got)
+			}
+			continue
+		}
+		if err != nil || got != filepath.Join(root, want) {
+			t.Errorf("%s: got %q, %v, want %s", spec, got, err, want)
+		}
+	}
+}
