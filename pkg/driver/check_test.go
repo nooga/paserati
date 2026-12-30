@@ -585,3 +585,52 @@ func TestCheckFilesModuleLoadedDuringCycleDeclaration(t *testing.T) {
 		t.Errorf("diagnostics:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// A class or interface merged with a namespace is imported with it: the
+// namespace's types and values come along, also through a re-export, an
+// `import * as` and an import alias, and keep their types.
+func TestCheckFilesMergedNamespaceExports(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"lib.ts": "export interface Opts { level: Opts.Level }\n" +
+			"export namespace Opts { export type Level = 'a' | 'b'; export const Level = { A: 'a' as Level }; }\n" +
+			"export class C { x = 1 }\n" +
+			"export namespace C { export type F = 1 | 2; export namespace D { export interface G { g: number } } }\n",
+		"again.ts": "export { Opts as O, C as K } from './lib';\n",
+		"main.ts": "import { Opts, C } from './lib';\n" +
+			"import * as M from './lib';\n" +
+			"import { O, K } from './again';\n" +
+			"import Level = Opts.Level;\n" +
+			"const ok: [Opts, Opts.Level, C.F, C.D.G, M.C.D.G, O.Level, K.F, Level] =\n" +
+			"  [{ level: 'a' }, Opts.Level.A, 1, { g: 1 }, { g: 2 }, O.Level.A, 2, Level.A];\n" +
+			"new C().x; new K().x; M.Opts.Level.A;\n" +
+			"const a: C.D.G = { g: '' };\n" +
+			"const b: O.Level = 'z';\n" +
+			"const c: M.Opts.Nope = 1;\n" +
+			"const d: Level = 'z';\n" +
+			"Opts.nope;\n",
+	}
+	for p, content := range files {
+		if err := os.WriteFile(filepath.Join(root, p), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range NewPaserati().CheckFiles([]string{"main.ts"}) {
+		for _, d := range r.Diagnostics {
+			got = append(got, fmt.Sprintf("%d %s", d.Pos().Line, d.Code()))
+		}
+	}
+	want := "8 TS2322, 9 TS2322, 10 TS2694, 11 TS2322, 12 TS2339"
+	if strings.Join(got, ", ") != want {
+		t.Errorf("diagnostics = %q, want %q", got, want)
+	}
+}

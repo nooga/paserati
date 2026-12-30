@@ -1792,6 +1792,9 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		defer func() { c.env = realGlobal }()
 	}
 	c.fileScope = globalEnv
+	if c.moduleEnv != nil {
+		c.moduleEnv.fileScope = globalEnv
+	}
 	c.declareImplicitJSNamespaces(program, globalEnv)
 	c.computedKeysChecked = false
 
@@ -6622,6 +6625,9 @@ func (c *Checker) bindImport(localName string, importType ImportBindingType, isT
 				typeAliasValue, valueType = ns, ns.ValueShape
 			}
 			c.env.DefineTypeAlias(localName, typeAliasValue)
+			if pair, ok := resolvedType.(*types.ExportPair); ok && pair.Namespace != nil {
+				c.env.recordMergedNamespace(localName, pair.Namespace)
+			}
 			debugPrintf("// [Checker] Registered imported type %s in local type environment\n", localName)
 
 			// For type-only imports, don't register in the value environment
@@ -6672,6 +6678,12 @@ func moduleNamespace(name string, exports map[string]types.Type) *types.Namespac
 	for exportName, t := range exports {
 		ns.TypeMembers[exportName] = importedTypeAlias(t)
 		ns.ValueShape.SetProperty(exportName, importedValue(t))
+		if pair, ok := t.(*types.ExportPair); ok && pair.Namespace != nil {
+			if ns.Merged == nil {
+				ns.Merged = map[string]*types.NamespaceType{}
+			}
+			ns.Merged[exportName] = pair.Namespace
+		}
 	}
 	return ns
 }
