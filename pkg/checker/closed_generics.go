@@ -60,7 +60,9 @@ func (c *Checker) genericClosed(g *types.GenericType) bool {
 		return closed
 	}
 	w := closedWalk{
-		params:  map[*types.TypeParameter]bool{},
+		// The polymorphic this is bound by whatever holds the member, and
+		// closedInstantiation answers for a substitution rebinding it.
+		params:  map[*types.TypeParameter]bool{types.PolymorphicThis: true},
 		visited: map[types.Type]bool{},
 	}
 	for _, tp := range g.TypeParameters {

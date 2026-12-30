@@ -1273,7 +1273,9 @@ func (c *Checker) isGenericSignature(sig *types.Signature) bool {
 			}
 			return false
 		case *types.ObjectType:
-			if typ.ClosedInstance {
+			if typ.ClosedInstance || len(typ.GenericArgs) > 0 && (typ.Instantiates != nil || typ.GenericName != "") {
+				// Its members mention what its arguments do. Asking them would
+				// instantiate all they lead to: for one z.union, all of zod.
 				for _, a := range typ.GenericArgs {
 					if containsTypeParameters(a) {
 						return true

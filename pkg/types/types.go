@@ -75,7 +75,7 @@ func (frt *ForwardReferenceType) typeNode() {}
 type ObjectTypeMarker struct{}
 
 func (o *ObjectTypeMarker) String() string { return "object-types" }
-func (o *ObjectTypeMarker) Equals(other Type) bool { 
+func (o *ObjectTypeMarker) Equals(other Type) bool {
 	_, ok := other.(*ObjectTypeMarker)
 	return ok
 }
@@ -87,10 +87,10 @@ type PropertyExistenceMarker struct {
 	PropertyName string
 }
 
-func (p *PropertyExistenceMarker) String() string { 
-	return fmt.Sprintf("has-property-%s", p.PropertyName) 
+func (p *PropertyExistenceMarker) String() string {
+	return fmt.Sprintf("has-property-%s", p.PropertyName)
 }
-func (p *PropertyExistenceMarker) Equals(other Type) bool { 
+func (p *PropertyExistenceMarker) Equals(other Type) bool {
 	if o, ok := other.(*PropertyExistenceMarker); ok {
 		return p.PropertyName == o.PropertyName
 	}
@@ -116,10 +116,20 @@ func (gtafr *GenericTypeAliasForwardReference) String() string {
 }
 
 func (gtafr *GenericTypeAliasForwardReference) Equals(other Type) bool {
-	if otherGtafr, ok := other.(*GenericTypeAliasForwardReference); ok {
-		return gtafr.AliasName == otherGtafr.AliasName
+	return gtafr.equalsIn(other, nil)
+}
+
+func (gtafr *GenericTypeAliasForwardReference) equalsIn(other Type, s *equalsState) bool {
+	o, ok := other.(*GenericTypeAliasForwardReference)
+	if !ok || gtafr.AliasName != o.AliasName || len(gtafr.TypeArguments) != len(o.TypeArguments) {
+		return false
 	}
-	return false
+	for i, a := range gtafr.TypeArguments {
+		if b := o.TypeArguments[i]; a != b && (a == nil || b == nil || !equalsIn(a, b, s)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (gtafr *GenericTypeAliasForwardReference) typeNode() {}
@@ -217,7 +227,9 @@ func (mt *MappedType) String() string {
 	return fmt.Sprintf("{ %s[%s in %s]%s: %s }", modifierStr, mt.TypeParameter, constraintStr, optionalMark, valueStr)
 }
 
-func (mt *MappedType) Equals(other Type) bool {
+func (mt *MappedType) Equals(other Type) bool { return mt.equalsIn(other, nil) }
+
+func (mt *MappedType) equalsIn(other Type, s *equalsState) bool {
 	otherMt, ok := other.(*MappedType)
 	if !ok {
 		return false
@@ -235,11 +247,11 @@ func (mt *MappedType) Equals(other Type) bool {
 		return false
 	}
 
-	if !mt.ConstraintType.Equals(otherMt.ConstraintType) {
+	if !equalsIn(mt.ConstraintType, otherMt.ConstraintType, s) {
 		return false
 	}
 
-	return mt.ValueType.Equals(otherMt.ValueType)
+	return equalsIn(mt.ValueType, otherMt.ValueType, s)
 }
 
 func (mt *MappedType) typeNode() {}
@@ -263,12 +275,14 @@ func (kt *KeyofType) String() string {
 	return fmt.Sprintf("keyof %s", operandStr)
 }
 
-func (kt *KeyofType) Equals(other Type) bool {
+func (kt *KeyofType) Equals(other Type) bool { return kt.equalsIn(other, nil) }
+
+func (kt *KeyofType) equalsIn(other Type, s *equalsState) bool {
 	otherKt, ok := other.(*KeyofType)
 	if !ok {
 		return false
 	}
-	return kt.OperandType.Equals(otherKt.OperandType)
+	return equalsIn(kt.OperandType, otherKt.OperandType, s)
 }
 
 func (kt *KeyofType) typeNode() {}
@@ -389,12 +403,14 @@ func (iat *IndexedAccessType) String() string {
 	return fmt.Sprintf("%s[%s]", objectStr, indexStr)
 }
 
-func (iat *IndexedAccessType) Equals(other Type) bool {
+func (iat *IndexedAccessType) Equals(other Type) bool { return iat.equalsIn(other, nil) }
+
+func (iat *IndexedAccessType) equalsIn(other Type, s *equalsState) bool {
 	otherIat, ok := other.(*IndexedAccessType)
 	if !ok {
 		return false
 	}
-	return iat.ObjectType.Equals(otherIat.ObjectType) && iat.IndexType.Equals(otherIat.IndexType)
+	return equalsIn(iat.ObjectType, otherIat.ObjectType, s) && equalsIn(iat.IndexType, otherIat.IndexType, s)
 }
 
 func (iat *IndexedAccessType) typeNode() {}
@@ -433,15 +449,17 @@ func (ct *ConditionalType) String() string {
 	return fmt.Sprintf("%s extends %s ? %s : %s", checkStr, extendsStr, trueStr, falseStr)
 }
 
-func (ct *ConditionalType) Equals(other Type) bool {
+func (ct *ConditionalType) Equals(other Type) bool { return ct.equalsIn(other, nil) }
+
+func (ct *ConditionalType) equalsIn(other Type, s *equalsState) bool {
 	otherCt, ok := other.(*ConditionalType)
 	if !ok {
 		return false
 	}
-	return ct.CheckType.Equals(otherCt.CheckType) &&
-		ct.ExtendsType.Equals(otherCt.ExtendsType) &&
-		ct.TrueType.Equals(otherCt.TrueType) &&
-		ct.FalseType.Equals(otherCt.FalseType)
+	return equalsIn(ct.CheckType, otherCt.CheckType, s) &&
+		equalsIn(ct.ExtendsType, otherCt.ExtendsType, s) &&
+		equalsIn(ct.TrueType, otherCt.TrueType, s) &&
+		equalsIn(ct.FalseType, otherCt.FalseType, s)
 }
 
 func (ct *ConditionalType) typeNode() {}
