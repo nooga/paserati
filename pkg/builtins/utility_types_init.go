@@ -50,6 +50,8 @@ func (u *UtilityTypesInitializer) InitTypes(ctx *TypeContext) error {
 	// InstanceType<T> = T extends new (...args: any[]) => infer R ? R : any
 	u.registerInstanceType(ctx)
 
+	_ = ctx.DefineTypeAlias("ThisType", types.ThisTypeGeneric)
+
 	return nil
 }
 

@@ -394,6 +394,10 @@ var (
 	// PromiseLike<T>, lib.es5's thenable interface
 	PromiseLikeGeneric *GenericType
 
+	// ThisType<T>, lib.es5's empty marker interface: T is the type of `this`
+	// in the methods of an object literal contextually typed by it
+	ThisTypeGeneric *GenericType
+
 	// Generator<T, TReturn, TNext> generic type
 	GeneratorGeneric *GenericType
 
@@ -406,6 +410,12 @@ func init() {
 	arrayT := NewTypeParameter("T", 0, nil)
 	arrayBody := &ArrayType{ElementType: &TypeParameterType{Parameter: arrayT}}
 	ArrayGeneric = NewGenericType("Array", []*TypeParameter{arrayT}, arrayBody)
+
+	thisT := NewTypeParameter("T", 0, nil)
+	thisBody := NewObjectType()
+	thisBody.GenericName = "ThisType"
+	thisBody.GenericArgs = []Type{&TypeParameterType{Parameter: thisT}}
+	ThisTypeGeneric = NewGenericType("ThisType", []*TypeParameter{thisT}, thisBody)
 
 	// Create Promise<T> generic type
 	promiseT := NewTypeParameter("T", 0, nil)

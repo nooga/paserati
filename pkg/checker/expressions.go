@@ -487,6 +487,8 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		if objType, ok := expanded.(*types.ObjectType); ok {
 			expectedObjType = objType
 		}
+	case *types.IntersectionType:
+		expectedObjType, _ = c.structuralObject(et)
 	}
 
 	// If we couldn't get an ObjectType, fall back to regular checking
@@ -494,6 +496,11 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		debugPrintf("// [Checker ObjectLitContext] Expected type is not an object type. Falling back to regular checking.\n")
 		c.checkObjectLiteral(node)
 		return
+	}
+	literalCtx := c.takeLiteralContext(node)
+	methodThis := c.jsLiteralThis[node]
+	if methodThis == nil {
+		methodThis = c.literalThisType(literalCtx)
 	}
 
 	if checkerDebug {
@@ -505,6 +512,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 	spreadOptional := map[string]bool{}
 	var names objectLiteralNames
 	var genericSpreads []types.Type // spread type parameters, as in checkObjectLiteral
+	spreadsAny := false             // `{ ...anyValue }` is any
 
 	for _, prop := range node.Properties {
 		var keyName string
@@ -512,7 +520,6 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		switch key := prop.Key.(type) {
 		case *parser.Identifier:
 			keyName = key.Value
-	spreadsAny := false             // `{ ...anyValue }` is any
 		case *parser.StringLiteral:
 			keyName = key.Value
 		case *parser.NumberLiteral:
@@ -526,6 +533,10 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 			if argType == nil {
 				argType = types.Any
 			}
+			widenedType := c.apparentType(c.rel.GetWidenedType(argType))
+			if widenedType == types.Any {
+				spreadsAny = true
+			}
 			if isGenericSpreadOperand(argType) && c.apparentType(argType) != types.Any {
 				genericSpreads = append(genericSpreads, argType)
 				continue
@@ -533,10 +544,6 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 			c.mergeSpreadOperand(fields, spreadOptional, widenedType)
 			continue
 		case *parser.ComputedPropertyName:
-			widenedType := c.apparentType(c.rel.GetWidenedType(argType))
-			if widenedType == types.Any {
-				spreadsAny = true
-			}
 			c.markContextualYield(key.Expr)
 			c.visitComputedName(key.Expr)
 			if literal, ok := key.Expr.(*parser.StringLiteral); ok {
@@ -568,6 +575,13 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 
 		// Visit the property value with context if we have an expected type for this property
 		expectedPropType := expectedObjType.Props()[keyName]
+		uninferredPropType := expectedPropType
+		expectedPropType = c.inferred(literalCtx.inference, expectedPropType)
+		c.passLiteralContext(literalCtx, prop.Value)
+		savedThis, savedMethod, savedFn := c.currentThisType, c.inObjectMethod, c.objectLiteralFunction
+		if methodThis != nil && bindsOwnThis(prop.Value) {
+			c.currentThisType, c.inObjectMethod, c.objectLiteralFunction = methodThis, true, prop.Value
+		}
 		if expectedPropType != nil {
 			if checkerDebug {
 				debugPrintf("// [Checker ObjectLitContext] Property '%s' has expected type: %s\n", keyName, expectedPropType.String())
@@ -581,6 +595,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 			// No expected type for this property - regular visit
 			c.visit(prop.Value)
 		}
+		c.currentThisType, c.inObjectMethod, c.objectLiteralFunction = savedThis, savedMethod, savedFn
 
 		valueType := prop.Value.GetComputedType()
 		if valueType == nil {
@@ -606,6 +621,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 				valueType = types.Any
 			}
 		}
+		c.inferFromMember(literalCtx.inference, uninferredPropType, valueType)
 
 		// Handle __proto__: value specially
 		if keyName == "__proto__" && !isShorthand {
@@ -620,6 +636,11 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		} else {
 			fields[keyName] = valueType
 		}
+	}
+
+	if spreadsAny {
+		node.SetComputedType(types.Any)
+		return
 	}
 
 	// Create the result type
@@ -638,11 +659,6 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		}
 		node.SetComputedType(types.NewIntersectionType(genericSpreads...))
 		return
-	if spreadsAny {
-		node.SetComputedType(types.Any)
-		return
-	}
-
 	}
 	node.SetComputedType(resultType)
 	if checkerDebug {
@@ -850,6 +866,7 @@ func isGenericSpreadOperand(t types.Type) bool {
 func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 	defer c.checkSpreadOverrides(node)
 	c.noteShorthandRefs(node)
+	literalCtx := c.takeLiteralContext(node)
 	fields := make(map[string]types.Type)
 	var names objectLiteralNames
 	spreadsAny := false // `{ ...anyValue }` is any, as in tsc
@@ -975,6 +992,7 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 				if _, isShorthandMethod := prop.Value.(*parser.ShorthandMethod); !isShorthandMethod {
 					if _, isMethodDef := prop.Value.(*parser.MethodDefinition); !isMethodDef {
 						// Visit the value to determine its type
+						c.passLiteralContext(literalCtx, prop.Value)
 						c.visit(prop.Value)
 						valueType := prop.Value.GetComputedType()
 						if valueType == nil {
@@ -1166,6 +1184,8 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 	outerInObjectMethod := c.inObjectMethod // Save outer object method context
 	var litThis types.Type = preliminaryObjType
 	if t := c.jsLiteralThis[node]; t != nil {
+		litThis = t
+	} else if t := c.literalThisType(literalCtx); t != nil {
 		litThis = t
 	}
 	c.currentThisType = litThis // Set this context to the object being constructed

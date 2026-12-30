@@ -292,6 +292,10 @@ type Checker struct {
 	// jsLiteralThis is the instance type `this` has in the methods of a
 	// `F.prototype = { ... }` object literal.
 	jsLiteralThis map[*parser.ObjectLiteral]types.Type
+	// literalCtx is the context of the object literal about to be checked.
+	literalCtx literalContext
+	// thisReaders caches readsOwnThis.
+	thisReaders map[parser.Expression]bool
 	// jsCtorBodies maps a JS constructor function's body to it; jsCtorActive
 	// is the constructor whose body is being checked.
 	jsCtorBodies map[*parser.BlockStatement]*jsCtor
@@ -5578,6 +5582,10 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 			}
 			context = &ContextualType{ExpectedType: narrowed, IsContextual: context.IsContextual, Asserted: context.Asserted}
 		}
+	}
+
+	if lit, ok := node.(*parser.ObjectLiteral); ok {
+		c.noteLiteralContext(lit, context.ExpectedType)
 	}
 
 	// A generic expected type gives a literal or function its context
