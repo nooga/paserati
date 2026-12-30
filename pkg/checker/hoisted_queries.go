@@ -87,6 +87,9 @@ func (s *querySettler) settle(t types.Type, depth int) types.Type {
 			return r
 		}
 	case *types.ConditionalType:
+		if resumed, ok := s.c.resumeDistribution(tt, next); ok {
+			return s.c.settleType(resumed)
+		}
 		check, extends := next(tt.CheckType), next(tt.ExtendsType)
 		if check == tt.CheckType && extends == tt.ExtendsType {
 			return t

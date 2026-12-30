@@ -119,6 +119,9 @@ func (c *Checker) settleTypeDepth(t types.Type, depth int) types.Type {
 			return &types.IndexedAccessType{ObjectType: obj, IndexType: idx}
 		}
 	case *types.ConditionalType:
+		if resumed, ok := c.resumeDistribution(tt, func(t types.Type) types.Type { return c.settleTypeDepth(t, depth+1) }); ok {
+			return c.settleTypeDepth(resumed, depth+1)
+		}
 		check := c.settleTypeDepth(tt.CheckType, depth+1)
 		ext := c.settleTypeDepth(tt.ExtendsType, depth+1)
 		if resolved := c.computeConditionalType(check, ext, tt.TrueType, tt.FalseType); resolved != nil {
@@ -164,6 +167,13 @@ func (c *Checker) settleTypeDepth(t types.Type, depth int) types.Type {
 			}
 			return t
 		}
+		if obj, ok := tt.OperandType.(*types.ObjectType); ok {
+			// Written before obj had all its members.
+			if obj.Incomplete() {
+				return t
+			}
+			return c.computeKeyofType(obj)
+		}
 		// Stays a keyof, so a mapped type over it remains homomorphic.
 		if operand := c.settleTypeDepth(tt.OperandType, depth+1); operand != tt.OperandType {
 			if depth == 0 && !c.typeContainsTypeParameter(operand) {
@@ -173,6 +183,11 @@ func (c *Checker) settleTypeDepth(t types.Type, depth int) types.Type {
 		}
 	case *types.MappedType:
 		// The key set may be a deferred `{ ... }[keyof T]` (zod's requiredKeys).
+		if keyof, ok := tt.ConstraintType.(*types.KeyofType); ok {
+			if _, isObj := keyof.OperandType.(*types.ObjectType); isObj {
+				return t // stays a keyof: the mapped type is homomorphic
+			}
+		}
 		if constraint := c.settleTypeDepth(tt.ConstraintType, depth+1); constraint != tt.ConstraintType {
 			cp := *tt
 			cp.ConstraintType = constraint
@@ -250,7 +265,7 @@ func reachesPending(t types.Type, depth int, seen map[types.Type]bool) bool {
 		// have are being declared.
 		return tt.ThisOf != nil
 	case *types.ObjectType:
-		if tt.Pending {
+		if tt.Incomplete() {
 			return true
 		}
 		for _, p := range tt.Props() {
@@ -277,6 +292,8 @@ func reachesPending(t types.Type, depth int, seen map[types.Type]bool) bool {
 		}
 	case *types.ArrayType:
 		return reachesPending(tt.ElementType, depth+1, seen)
+	case *types.KeyofType:
+		return reachesPending(tt.OperandType, depth+1, seen)
 	}
 	return false
 }
@@ -362,7 +379,7 @@ func (c *Checker) mentionsUndeclared(t types.Type, depth int) bool {
 	}
 	switch tt := t.(type) {
 	case *types.ObjectType:
-		return tt.Pending
+		return tt.Incomplete()
 	case *types.GenericTypeAliasForwardReference:
 		if !c.declaredTypeNames[tt.AliasName] {
 			return false
@@ -373,6 +390,8 @@ func (c *Checker) mentionsUndeclared(t types.Type, depth int) bool {
 		return true
 	case *types.IndexedAccessType:
 		return c.mentionsUndeclared(tt.ObjectType, depth+1) || c.mentionsUndeclared(tt.IndexType, depth+1)
+	case *types.KeyofType:
+		return c.mentionsUndeclared(tt.OperandType, depth+1)
 	case *types.UnionType:
 		for _, m := range tt.Types {
 			if c.mentionsUndeclared(m, depth+1) {
@@ -2093,6 +2112,11 @@ func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArg
 	// cached per argument identities (the arguments are referenced, not
 	// copied, so they may still be filling in).
 	cacheable := c.instCache.complete[genericType]
+	if _, isObject := genericType.Body.(*types.ObjectType); !isObject && len(c.instCache.awaiting) > 0 {
+		// An alias (Omit<B, "k">) may have been evaluated as far as an
+		// interface without its bases allows.
+		cacheable = false
+	}
 	if !cacheable && isOwnTypeParameters(genericType, finalTypeArgs) {
 		// `next?: Node<T>` inside `interface Node<T>`: the declared type
 		// itself. Substituting would copy the body as declared so far,
@@ -2343,7 +2367,7 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 			}
 			return typ
 		}
-		if typ.Pending {
+		if typ.FilledInPlace() {
 			// A class its declaration fills in later, in place: keep the
 			// reference, a copy would stay empty.
 			return typ
@@ -2369,6 +2393,10 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 		if c.closedInstantiation(typ, substitution) {
 			result.Instantiates = typ.Instantiates
 			result.ClosedInstance = true
+			if g := typ.Instantiates; g.AwaitsBases() {
+				// typ lacks the members of g's bases, and so will its copy.
+				c.instCache.refilled[g] = append(c.instCache.refilled[g], result)
+			}
 		}
 		c.substituteMembersLazily(typ, result, substitution, visited)
 		return result
@@ -2518,9 +2546,13 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 		}
 
 	case *types.ConditionalType:
+		if d := typ.Distributed; d != nil {
+			return c.substituteTypes(d.Root, c.mergeOuterSubstitution(d.Args, substitution))
+		}
 		if distributed, ok := c.distributeConditional(typ, substitution); ok {
 			return distributed
 		}
+		distribution := c.distribute(typ, substitution)
 		// Substitute check type and false type
 		newCheckType := c.substituteTypesWithVisited(typ.CheckType, substitution, visited)
 		newFalseType := c.substituteTypesWithVisited(typ.FalseType, substitution, visited)
@@ -2553,6 +2585,7 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 			ExtendsType: newExtendsType,
 			TrueType:    newTrueType,
 			FalseType:   newFalseType,
+			Distributed: distribution,
 		}
 
 	case *types.StringMappingType:
@@ -2894,6 +2927,9 @@ func (c *Checker) computeKeyofType(operandType types.Type) types.Type {
 	case *types.ObjectType:
 		// Property names as string literals, in declaration order, then
 		// inherited ones; a string index signature adds string | number.
+		if typ.Incomplete() {
+			return &types.KeyofType{OperandType: typ}
+		}
 		var keyTypes []types.Type
 		seen := map[string]bool{}
 		add := func(name string) {
@@ -3660,6 +3696,10 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 			}
 		}
 
+		if objType.Incomplete() {
+			return nil
+		}
+
 		// Include members inherited from base types (classes, interfaces)
 		props := objType.GetEffectiveProperties()
 
@@ -3748,6 +3788,9 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 			if inst := c.instantiateAliasReference(ref); inst != nil {
 				operandType = c.resolveStructural(inst)
 			}
+		}
+		if o, ok := operandType.(*types.ObjectType); ok && o.Incomplete() {
+			return nil
 		}
 		if objType, ok := c.structuralObject(operandType); ok {
 			sourceObjectType = objType
@@ -4121,7 +4164,7 @@ func (c *Checker) substituteTypeParameterInTypeMemo(targetType types.Type, param
 		if done, ok := memo[typ]; ok {
 			return done
 		}
-		if typ.Pending {
+		if typ.FilledInPlace() {
 			return typ // filled in later, in place (see substituteTypes)
 		}
 		if mentions, _ := c.objectMayMention(typ, map[string]types.Type{paramName: replacement}); !mentions {
@@ -5244,6 +5287,11 @@ func waitsForTypeParameter(t types.Type, depth int) bool {
 	case *types.KeyofType:
 		_, isParam := tt.OperandType.(*types.TypeParameterType)
 		return isParam
+	case *types.UnionType:
+		// Extract<"a" | "b", keyof M>, distributed over "a" | "b".
+		return slices.ContainsFunc(tt.Types, func(m types.Type) bool { return waitsForTypeParameter(m, depth+1) })
+	case *types.IntersectionType:
+		return slices.ContainsFunc(tt.Types, func(m types.Type) bool { return waitsForTypeParameter(m, depth+1) })
 	case *types.ConditionalType:
 		for _, side := range []types.Type{tt.CheckType, tt.ExtendsType} {
 			if _, isParam := side.(*types.TypeParameterType); isParam || waitsForTypeParameter(side, depth+1) {
@@ -5762,6 +5810,11 @@ func (c *Checker) structuralObject(t types.Type) (*types.ObjectType, bool) {
 			return expanded, true
 		}
 	case *types.IntersectionType:
+		for _, member := range tt.Types {
+			if obj, ok := member.(*types.ObjectType); ok && obj.Incomplete() {
+				return nil, false
+			}
+		}
 		merged := types.NewObjectType()
 		optional := map[string]bool{}
 		readonly := map[string]bool{}
@@ -5843,6 +5896,12 @@ type instantiationCache struct {
 	// refilled holds the instances each generic had before it was complete,
 	// which the cache does not hold, for refillInstances.
 	refilled map[*types.GenericType][]*types.ObjectType
+	// awaiting counts, per interface (or generic interface's body), the
+	// extends clauses not resolved yet; it has no entry once all are.
+	awaiting map[*types.ObjectType]int
+	// outside holds the generic interfaces waiting for a base that are
+	// declared outside any generic scope: they are closed by construction.
+	outside map[*types.GenericType]bool
 }
 
 // earlyInstance is an instantiation made before its generic's declaration
@@ -5861,6 +5920,8 @@ func newInstantiationCache() *instantiationCache {
 		closed:   map[*types.GenericType]bool{},
 		early:    map[*types.GenericType][]earlyInstance{},
 		refilled: map[*types.GenericType][]*types.ObjectType{},
+		awaiting: map[*types.ObjectType]int{},
+		outside:  map[*types.GenericType]bool{},
 	}
 }
 
@@ -5898,6 +5959,9 @@ func (c *Checker) markGenericComplete(name string) {
 }
 
 func (c *Checker) completeGeneric(g *types.GenericType) {
+	if g.AwaitsBases() {
+		return // see heritageResolved
+	}
 	c.instCache.complete[g] = true
 	early := c.instCache.early[g]
 	delete(c.instCache.early, g)
@@ -6492,7 +6556,7 @@ func (c *Checker) checkIndexedAccessKeyExists(indexNode parser.Node, objectType,
 	key := lit.Value.AsString()
 	c.deferRelationCheck(func() {
 		obj, ok := c.settleType(objectType).(*types.ObjectType)
-		if !ok || obj.Pending || c.hasOpaqueBase(obj, 0) {
+		if !ok || obj.Incomplete() || c.hasOpaqueBase(obj, 0) {
 			return
 		}
 		if _, exists := obj.EffectiveProperty(key); exists {
@@ -6521,7 +6585,7 @@ func (c *Checker) hasOpaqueBase(obj *types.ObjectType, depth int) bool {
 			b = inst.Substitute()
 		}
 		baseObj, ok := b.(*types.ObjectType)
-		if !ok || baseObj.Pending {
+		if !ok || baseObj.Incomplete() {
 			return true
 		}
 		if baseObj != obj && c.hasOpaqueBase(baseObj, depth+1) {

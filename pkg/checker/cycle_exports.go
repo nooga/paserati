@@ -53,7 +53,7 @@ func (c *Checker) EarlyExport(name string) (types.Type, bool) {
 		if v, _, found := scope.Resolve(entry.local); found && v != nil && v != types.Any {
 			if o, ok := v.(*types.ObjectType); ok && (o.Pending || c.declaresClass(entry.local) && len(o.ConstructSigs()) == 0) {
 				// A class declared but not yet defined: unresolved, not '{}'.
-				return nil, false
+				return c.earlyClass(entry.local), true
 			}
 			if _, fwd := v.(*types.ForwardReferenceType); fwd {
 				return nil, false
@@ -68,16 +68,28 @@ func (c *Checker) EarlyExport(name string) (types.Type, bool) {
 		if o, ok := t.(*types.ObjectType); ok && o.Pending && !entry.typeSide {
 			// A class's instance type before the class is defined: an
 			// importer wants its constructor.
-			return nil, false
+			return c.earlyClass(entry.local), true
 		}
 		if _, pending := t.(*types.TypeAliasForwardReference); !pending {
 			return t, true
 		}
 	}
 	if !entry.typeSide {
+		if c.declaresClass(entry.local) {
+			return c.earlyClass(entry.local), true
+		}
 		return nil, false
 	}
 	return &types.GenericTypeAliasForwardReference{AliasName: entry.local, Scope: c.declaredTypeScope}, true
+}
+
+// earlyClass is the export of the class name before the class is defined: its
+// constructor is not known, its instance type is looked up where it is used.
+func (c *Checker) earlyClass(name string) types.Type {
+	return &types.ExportPair{
+		Value: types.Any,
+		Type:  &types.GenericTypeAliasForwardReference{AliasName: name, Scope: c.declaredTypeScope},
+	}
 }
 
 // declaredTypeScope looks a type name up in the module's scope for a
@@ -384,9 +396,27 @@ func (me *ModuleEnvironment) earlyImport(rec *modules.ModuleRecord, binding *Imp
 	return rec.EarlyExport(binding.SourceName)
 }
 
-// refreshEarlyImports resolves again the imports resolved from a module that
-// was still being checked, now that the modules this one waited for are done.
-func (c *Checker) refreshEarlyImports() {
+// settleImportCycle completes the interfaces that waited for a module in an
+// import cycle, in all of the cycle's modules, before anything is checked
+// against them: this module is the first of the cycle checked past its
+// declarations, and every other one has stopped with its own in place.
+func (c *Checker) settleImportCycle() {
+	if c.moduleEnv != nil {
+		if l, ok := c.moduleEnv.ModuleLoader.(interface {
+			SettleDeclared(declared modules.EarlyExporter)
+		}); ok {
+			l.SettleDeclared(c)
+			return
+		}
+	}
+	for c.SettleHeritages(modules.ForceNone) || c.SettleHeritages(modules.ForceArguments) {
+	}
+	c.SettleHeritages(modules.ForceAll)
+}
+
+// RefreshEarlyImports resolves again the imports resolved from a module that
+// was still being checked: it has declared more since.
+func (c *Checker) RefreshEarlyImports() {
 	if c.moduleEnv == nil {
 		return
 	}
@@ -407,8 +437,6 @@ func (c *Checker) refreshEarlyImports() {
 		}
 		c.bindImport(local, binding.ImportType, binding.IsTypeOnly)
 	}
-	// Interfaces extending what those modules had not declared yet.
-	c.resolveDeferredHeritages()
 }
 
 // declaresClass reports whether the program declares a class name at the top

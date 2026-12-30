@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -85,6 +86,11 @@ type moduleLoader struct {
 	loadDepth      int
 	declaring      int
 	deferredChecks []*ModuleRecord
+	// paused are the modules declared ahead of their turn whose checks have
+	// not finished; undeclared counts the modules being checked in their
+	// turn whose declarations are not in place yet (see SettleDeclared).
+	paused     []*ModuleRecord
+	undeclared int
 
 	// ambient answers non-relative specifiers that an ambient module
 	// declaration names (`declare module "fs" { ... }` in @types/node)
@@ -433,13 +439,17 @@ func (ml *moduleLoader) checkAndCompile(record *ModuleRecord, specifier string) 
 		if d := record.declared; d != nil {
 			// Declared ahead of its turn (an import cycle): finish it.
 			record.declared = nil
+			ml.paused = slices.DeleteFunc(ml.paused, func(r *ModuleRecord) bool { return r == record })
 			moduleChecker = d.checker
 			checkErrors = d.finish()
 		} else {
 			moduleChecker = ml.checkerFactory()
 			moduleChecker.EnableModuleMode(record.ResolvedPath, ml)
 			exposeEarlyExports(record, moduleChecker)
+			undeclared := ml.undeclared
+			ml.undeclared++
 			checkErrors = ml.check(record, moduleChecker)
+			ml.undeclared = undeclared // also if the check gave up early
 		}
 		record.EarlyExport, record.EarlyExportNames = nil, nil
 		if parseErrs := record.parseDiagnostics; len(parseErrs) > 0 {

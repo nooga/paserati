@@ -1629,7 +1629,7 @@ func (c *Checker) instantiateAliasReference(ref *types.GenericTypeAliasForwardRe
 	c.aliasInstantiationDepth++
 	defer func() { c.aliasInstantiationDepth-- }()
 	result := c.instantiateAliasReferenceUncached(ref, resolved, found)
-	if key.generic != nil {
+	if key.generic != nil && len(c.instCache.awaiting) == 0 {
 		if c.aliasInstCache == nil {
 			c.aliasInstCache = map[aliasInstKey]types.Type{}
 		}
@@ -1699,6 +1699,9 @@ func (c *Checker) instantiateAliasReferenceUncached(ref *types.GenericTypeAliasF
 		return c.awaitedReference(ref)
 	}
 	generic, ok := resolved.(*types.GenericType)
+	if !ok && ref.Scope != nil && len(ref.TypeArguments) == 0 {
+		return declaredReference(resolved)
+	}
 	if !ok || len(ref.TypeArguments) > len(generic.TypeParameters) {
 		return nil
 	}
@@ -1719,6 +1722,24 @@ func (c *Checker) instantiateAliasReferenceUncached(ref *types.GenericTypeAliasF
 		return nil
 	}
 	return inst
+}
+
+// declaredReference is what a reference to a type that takes no arguments, made
+// before its module in an import cycle declared it, stands for: resolved, what
+// the module's scope says of the name, or nil if it is still not declared.
+func declaredReference(resolved types.Type) types.Type {
+	switch tt := resolved.(type) {
+	case nil, *types.TypeAliasForwardReference, *types.GenericTypeAliasForwardReference:
+		return nil
+	case *types.ObjectType:
+		if tt.Pending {
+			return nil
+		}
+	}
+	if resolved == types.Any {
+		return nil
+	}
+	return resolved
 }
 
 func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {

@@ -370,10 +370,10 @@ func (c *Checker) memberTypeWithout(node *parser.MemberExpression, excluded type
 	var declared types.Type
 	switch obj := c.rel.GetWidenedType(object).(type) {
 	case *types.ObjectType:
-		if t, found := obj.Props()[name]; found {
-			declared = t
+		if t, found := obj.EffectiveProperty(name); found {
+			declared = c.settleType(t)
 			if obj.IsPropertyOptional(name) {
-				declared = types.NewUnionType(t, types.Undefined)
+				declared = types.NewUnionType(declared, types.Undefined)
 			}
 		} else {
 			declared = stringIndexValueType(obj)

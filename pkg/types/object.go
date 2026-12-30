@@ -362,6 +362,12 @@ type ObjectType struct {
 	// the reference instead of copying it (a copy would stay empty).
 	Pending bool
 
+	// AwaitsBases marks an interface, or a generic interface's body, some of
+	// whose extends clauses could not be resolved yet: a base its file
+	// declares further down, or one a module in an import cycle has not
+	// declared. The bases' members are added in place (see Incomplete).
+	AwaitsBases bool
+
 	// Instantiates is the generic this object instantiates with GenericArgs,
 	// when the checker made it by instantiation. Substituting into the
 	// object re-instantiates the generic with substituted arguments instead

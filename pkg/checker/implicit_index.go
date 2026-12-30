@@ -38,7 +38,7 @@ func (c *Checker) reportImplicitAnyIndex(node *parser.IndexExpression, base *typ
 // FIXME: symbol keys are not reported; unique symbols have no type of their
 // own here, so a key that does name a member cannot be told apart.
 func (c *Checker) reportUnindexableKey(node *parser.IndexExpression, base *types.ObjectType, objectText string, indexType types.Type) {
-	if !c.noImplicitAny || base.Pending {
+	if !c.noImplicitAny || base.Incomplete() {
 		return
 	}
 	for name := range base.GetEffectiveProperties() {

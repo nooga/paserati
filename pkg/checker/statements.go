@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/nooga/paserati/pkg/errors"
 	"github.com/nooga/paserati/pkg/lexer"
@@ -2325,6 +2326,12 @@ func isPropertyTarget(e parser.Expression) bool {
 // through the bases (types.NonPublicMemberOwner).
 func (c *Checker) keepClassBaseForAccess(iface, base *types.ObjectType) {
 	if base.ClassMeta == nil {
+		// An interface that extends such a class passes it on.
+		for _, b := range base.Bases() {
+			if class, ok := b.(*types.ObjectType); ok && class.ClassMeta != nil && !slices.Contains(iface.Bases(), b) {
+				iface.BaseTypes = append(iface.Bases(), b)
+			}
+		}
 		return
 	}
 	for _, name := range base.PropertyNames() {

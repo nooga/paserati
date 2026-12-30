@@ -675,6 +675,7 @@ func (c *Checker) checkClassDeclaration(node *parser.ClassDeclaration) {
 	instanceType.Doc, constructorType.Doc = node.Doc, node.Doc
 	instanceType.DisplayName, constructorType.DisplayName = classDisplayName(node.Name.Value), "typeof "+classDisplayName(node.Name.Value)
 	c.inheritStaticMembers(constructorType, instanceType)
+	c.noteCycleClassConstructor(instanceType, constructorType, node.Body)
 
 	// A class extending a type parameter T is a `typeof C & T`: its value is
 	// also the constructor it was mixed into (tsc's mixin classes).
@@ -952,6 +953,7 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 	}
 	constructorType.DisplayName = "typeof " + classDisplayName(node.Name.Value)
 	c.inheritStaticMembers(constructorType, instanceType)
+	c.noteCycleClassConstructor(instanceType, constructorType, node.Body)
 
 	// 8. Create the GenericType for the class
 	genericClassType := &types.GenericType{
@@ -2496,6 +2498,7 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 	var superType types.Type
 	var exists bool
 	dropAnyBase(instanceType)
+	c.deferCycleClassBase(instanceType, superClassExpr)
 	// A base that is in error is not an any base: nothing is inherited.
 	errorsBefore := len(c.errors)
 
@@ -2592,7 +2595,12 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 		debugPrintf("// [Checker Class] Found generic base constructor '%s': %T\n", genRef.Name.Value, baseConstructor)
 
 		// Properly instantiate the generic constructor with type arguments
-		if len(genRef.TypeArguments) > 0 {
+		if baseConstructor == types.Any {
+			for _, arg := range genRef.TypeArguments {
+				c.resolveTypeAnnotation(arg)
+			}
+			constructorType = types.Any
+		} else if len(genRef.TypeArguments) > 0 {
 			if checkerDebug {
 				debugPrintf("// [Checker Class] Instantiating generic base constructor with %d type args\n", len(genRef.TypeArguments))
 			}
@@ -3727,7 +3735,7 @@ func (c *Checker) declaredInterface(name string) bool {
 		return false
 	}
 	iface, ok := existing.(*types.ObjectType)
-	return ok && !iface.Pending && iface.ClassMeta == nil && iface.DisplayName == name
+	return ok && iface.ClassMeta == nil && iface.DisplayName == name
 }
 
 // defaultGenericInstance is the instance type a bare generic class name
