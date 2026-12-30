@@ -35,7 +35,7 @@ func (ot *ObjectType) Materialize() {
 func (ot *ObjectType) ResetMembers() {
 	ot.lazy, ot.lazySource, ot.lazySubstitution = nil, nil, nil
 	ot.Properties, ot.OptionalProperties, ot.ReadOnlyProperties = nil, nil, nil
-	ot.PropertyOrder = nil
+	ot.PropertyOrder, ot.WriteTypes = nil, nil
 	ot.CallSignatures, ot.ConstructSignatures, ot.IndexSignatures = nil, nil, nil
 	ot.BaseTypes = nil
 }
@@ -62,6 +62,30 @@ func (ot *ObjectType) ReadOnlyProps() map[string]bool {
 		ot.Materialize()
 	}
 	return ot.ReadOnlyProperties
+}
+
+// PropWriteTypes returns the own properties' WriteTypes.
+func (ot *ObjectType) PropWriteTypes() map[string]Type {
+	if ot.lazy != nil {
+		ot.Materialize()
+	}
+	return ot.WriteTypes
+}
+
+// SetWriteType records what the own property name's setter takes.
+func (ot *ObjectType) SetWriteType(name string, t Type) {
+	ot.Materialize()
+	if ot.WriteTypes == nil {
+		ot.WriteTypes = map[string]Type{}
+	}
+	ot.WriteTypes[name] = t
+}
+
+// CopyWriteTypes gives to ot's write types, each put through rewrite.
+func (ot *ObjectType) CopyWriteTypes(to *ObjectType, rewrite func(Type) Type) {
+	for name, t := range ot.PropWriteTypes() {
+		to.SetWriteType(name, rewrite(t))
+	}
 }
 
 // PropOrder returns the order own properties were first added in.

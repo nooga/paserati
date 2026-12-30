@@ -181,6 +181,7 @@ func substituteMembersMemo(t, newObj *ObjectType, substitutions map[*TypeParamet
 	if len(t.ReadOnlyProps()) > 0 {
 		newObj.ReadOnlyProperties = maps.Clone(t.ReadOnlyProps())
 	}
+	t.CopyWriteTypes(newObj, func(w Type) Type { return substituteTypeMemo(w, substitutions, memo) })
 	if len(t.Bases()) > 0 {
 		newObj.BaseTypes = make([]Type, len(t.Bases()))
 		for i, base := range t.Bases() {

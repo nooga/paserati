@@ -3017,11 +3017,13 @@ func (ote *ObjectTypeExpression) String() string {
 
 // ObjectTypeProperty represents a property in an object type literal.
 type ObjectTypeProperty struct {
-	Doc                  string       // JSDoc comment directly before this node, delimiters stripped; "" if none
-	Name                 *Identifier  // Property name (nil for call signatures and index signatures)
-	Type                 Expression   // Property type annotation or function type for call signatures
-	Optional             bool         // Whether the property is optional (for future use)
-	Readonly             bool         // Whether the property is readonly
+	Doc                  string      // JSDoc comment directly before this node, delimiters stripped; "" if none
+	Name                 *Identifier // Property name (nil for call signatures and index signatures)
+	Type                 Expression  // Property type annotation or function type for call signatures
+	Optional             bool        // Whether the property is optional (for future use)
+	Readonly             bool        // Whether the property is readonly
+	WriteType            Expression  // What a `set` accessor paired with this getter takes
+	accessor             typeAccessorKind
 	IsCallSignature      bool         // Whether this is a call signature like (param: type): returnType
 	IsConstructSignature bool         // Whether this is a construct signature like new (param: type): T
 	Parameters           []Expression // Parameters for call/construct signatures
@@ -3148,8 +3150,10 @@ type InterfaceProperty struct {
 	IsMethod               bool        // Whether this is a method signature
 	Optional               bool        // Whether the property is optional (Name?)
 	Readonly               bool        // Whether the member is marked 'readonly'
-	IsConstructorSignature bool        // Whether this is a constructor signature (new (): T)
-	IsComputedProperty     bool        // Whether this is a computed property name [expr]:
+	WriteType              Expression  // What a `set` accessor paired with this getter takes
+	accessor               typeAccessorKind
+	IsConstructorSignature bool // Whether this is a constructor signature (new (): T)
+	IsComputedProperty     bool // Whether this is a computed property name [expr]:
 
 	// Index signature fields
 	IsIndexSignature bool        // Whether this is an index signature like [key: string]: Type

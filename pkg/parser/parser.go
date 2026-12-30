@@ -10198,8 +10198,13 @@ func (p *Parser) parseInterfaceDeclaration() *InterfaceDeclaration {
 		}
 
 		memberStart := p.curToken.StartPos
+		accessor := p.takeTypeAccessor()
 		prop := p.parseInterfaceProperty()
 		if prop != nil {
+			if accessor != notAccessor && prop.IsMethod {
+				prop.accessor, prop.IsMethod = accessor, false
+				prop.Type, prop.Readonly = accessorPropertyType(accessor, prop.Type), accessor == getAccessor
+			}
 			prop.Doc = p.l.DocBefore(memberStart)
 			stmt.Properties = append(stmt.Properties, prop)
 		}
@@ -10213,6 +10218,7 @@ func (p *Parser) parseInterfaceDeclaration() *InterfaceDeclaration {
 	if !p.expectPeek(lexer.RBRACE) {
 		return nil // Expected '}' after interface body
 	}
+	stmt.Properties = pairInterfaceAccessors(stmt.Properties)
 
 	return stmt
 }
@@ -10782,6 +10788,7 @@ func (p *Parser) parseObjectTypeExpression() Expression {
 		flushDoc()
 		p.nextToken() // Consume '{' or ';' to get to the property name or call signature
 		docIdx, docStart = len(objType.Properties), p.curToken.StartPos
+		accessor := p.takeTypeAccessor()
 
 		// Check if this is a call signature starting with '('
 		if p.curTokenIs(lexer.LPAREN) {
@@ -10952,6 +10959,13 @@ func (p *Parser) parseObjectTypeExpression() Expression {
 
 			objType.Properties = append(objType.Properties, prop)
 		}
+		if accessor != notAccessor {
+			prop := objType.Properties[len(objType.Properties)-1]
+			if fn, ok := prop.Type.(*FunctionTypeExpression); ok && fn.IsMethodSignature {
+				prop.accessor = accessor
+				prop.Type, prop.Readonly = accessorPropertyType(accessor, fn), accessor == getAccessor
+			}
+		}
 
 		// Expect ';', ',' or '}' next (newlines act as implicit separators)
 		if p.peekTokenIs(lexer.SEMICOLON) {
@@ -10986,6 +11000,7 @@ func (p *Parser) parseObjectTypeExpression() Expression {
 	}
 
 	flushDoc()
+	objType.Properties = pairObjectTypeAccessors(objType.Properties)
 	return objType
 }
 

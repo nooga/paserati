@@ -608,6 +608,9 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 			}
 			interfaceType.SetPropertyDoc(prop.Name.Value, prop.Doc)
 			setReadonlyProperty(interfaceType, prop.Name.Value, prop.Readonly)
+			if prop.WriteType != nil {
+				c.setAccessorWriteType(interfaceType, prop.Name.Value, c.resolveTypeAnnotation(prop.WriteType))
+			}
 
 			// Track optional properties
 			if prop.Optional {
@@ -955,6 +958,9 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 			delete(inheritedNames, prop.Name.Value)
 			bodyType.SetProperty(prop.Name.Value, propType)
 			bodyType.SetPropertyDoc(prop.Name.Value, prop.Doc)
+			if prop.WriteType != nil {
+				c.setAccessorWriteType(bodyType, prop.Name.Value, c.resolveTypeAnnotation(prop.WriteType))
+			}
 			if prop.Optional {
 				optionalProperties[prop.Name.Value] = true
 			}
@@ -1126,6 +1132,7 @@ func (c *Checker) rebindThisType(t types.Type, rb *thisRebind) types.Type {
 		for propName, isReadOnly := range typ.ReadOnlyProps() {
 			result.ReadOnlyProps()[propName] = isReadOnly
 		}
+		typ.CopyWriteTypes(result, func(t types.Type) types.Type { return c.rebindThisType(t, rb) })
 		for _, baseType := range typ.Bases() {
 			result.Materialize()
 			result.BaseTypes = append(result.Bases(), c.rebindThisType(baseType, rb))

@@ -294,6 +294,9 @@ func (c *Checker) addAccessorSignatures(body *parser.ClassBody, static bool, tar
 		}
 		access := c.getAccessLevel(first.IsPublic, first.IsPrivate, first.IsProtected)
 		target.WithClassMember(name, t, access, static, a.set == nil)
+		if a.get != nil && a.set != nil {
+			c.setAccessorWriteType(target, name, setterTakes(c.inferMethodTypeFromSignature(a.set), a.set.Parameters))
+		}
 		if a.set == nil {
 			setReadonlyProperty(target, name, true)
 		}

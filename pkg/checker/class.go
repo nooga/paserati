@@ -1178,12 +1178,16 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 		}
 
 		accessorSetterLevel := accessLevel
+		var writeType types.Type
 		if setter != nil {
 			c.setClassContext(className, types.AccessContextInstanceMethod)
 
 			c.validateOverrideMethod(setter, superClass, className)
 
 			methodType := c.inferMethodType(setter)
+			if setter.Value != nil {
+				writeType = setterTakes(methodType, setter.Value.Parameters)
+			}
 			if objType, ok := methodType.(*types.ObjectType); ok && len(objType.CallSigs()) > 0 {
 				sig := objType.CallSigs()[0]
 				if len(sig.ParameterTypes) > 0 {
@@ -1207,6 +1211,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 		if propType != nil {
 			// Add the property to the type
 			instanceType.SetProperty(propName, propType)
+			c.setAccessorWriteType(instanceType, propName, writeType)
 
 			// Add specific getter/setter metadata
 			if instanceType.ClassMeta != nil {
@@ -2172,6 +2177,7 @@ func (c *Checker) addStaticMembers(body *parser.ClassBody, constructorType *type
 	// setter's parameter type), read-only without a setter.
 	staticGetters := map[string]types.Type{}
 	staticSetters := map[string]types.Type{}
+	staticWrites := map[string]types.Type{}
 	staticAccess := map[string]types.AccessModifier{}
 	for _, method := range body.Methods {
 		if !method.IsStatic || (method.Kind != "getter" && method.Kind != "setter") {
@@ -2182,6 +2188,9 @@ func (c *Checker) addStaticMembers(body *parser.ClassBody, constructorType *type
 		var accessorType types.Type = types.Any
 		if fnType, ok := c.inferMethodType(method).(*types.ObjectType); ok && len(fnType.CallSigs()) > 0 {
 			sig := fnType.CallSigs()[0]
+			if method.Kind == "setter" && method.Value != nil {
+				staticWrites[name] = setterTakes(fnType, method.Value.Parameters)
+			}
 			if method.Kind == "getter" && sig.ReturnType != nil {
 				accessorType = sig.ReturnType
 			} else if method.Kind == "setter" && len(sig.ParameterTypes) > 0 {
@@ -2205,6 +2214,7 @@ func (c *Checker) addStaticMembers(body *parser.ClassBody, constructorType *type
 	for name, t := range staticGetters {
 		_, hasSetter := staticSetters[name]
 		constructorType.WithClassMember(name, t, staticAccess[name], true, !hasSetter)
+		c.setAccessorWriteType(constructorType, name, staticWrites[name])
 		if !hasSetter {
 			setReadonlyProperty(constructorType, name, true)
 		}

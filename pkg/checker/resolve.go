@@ -1373,6 +1373,7 @@ func (c *Checker) resolveObjectTypeSignature(node *parser.ObjectTypeExpression) 
 	var callSignatures []*types.Signature
 	var constructSignatures []*types.Signature
 	var indexSignatures []*types.IndexSignature
+	var writeTypes map[string]types.Type
 
 	for _, prop := range node.Properties {
 		if prop.IsCallSignature {
@@ -1527,6 +1528,14 @@ func (c *Checker) resolveObjectTypeSignature(node *parser.ObjectTypeExpression) 
 			if prop.Readonly {
 				readOnlyProperties[prop.Name.Value] = true
 			}
+			if prop.WriteType != nil {
+				if t := c.resolveTypeAnnotation(prop.WriteType); t != nil {
+					if writeTypes == nil {
+						writeTypes = map[string]types.Type{}
+					}
+					writeTypes[prop.Name.Value] = t
+				}
+			}
 			if checkerDebug {
 				debugPrintf("// [Checker ObjectType] Property '%s'%s: %s\n",
 					prop.Name.Value,
@@ -1550,6 +1559,7 @@ func (c *Checker) resolveObjectTypeSignature(node *parser.ObjectTypeExpression) 
 		PropertyDocs:        propertyDocs,
 		OptionalProperties:  optionalProperties,
 		ReadOnlyProperties:  readOnlyProperties,
+		WriteTypes:          writeTypes,
 		CallSignatures:      callSignatures,
 		ConstructSignatures: constructSignatures,
 		IndexSignatures:     indexSignatures,
@@ -4083,6 +4093,7 @@ func cloneObjectTypeWithTypesNotify(obj *types.ObjectType, rewrite func(types.Ty
 	for name, readonly := range obj.ReadOnlyProps() {
 		result.ReadOnlyProps()[name] = readonly
 	}
+	obj.CopyWriteTypes(result, rewrite)
 	if obj.IndexSigs() != nil {
 		result.Materialize()
 		result.IndexSignatures = make([]*types.IndexSignature, len(obj.IndexSigs()))
@@ -6160,6 +6171,7 @@ func (c *Checker) substituteMembers(typ, result *types.ObjectType, substitution 
 	for propName, isReadOnly := range typ.ReadOnlyProps() {
 		result.ReadOnlyProperties[propName] = isReadOnly
 	}
+	typ.CopyWriteTypes(result, sub)
 	if sigs := typ.IndexSigs(); sigs != nil {
 		index := make([]*types.IndexSignature, len(sigs))
 		for i, sig := range sigs {
