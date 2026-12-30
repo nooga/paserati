@@ -1639,6 +1639,12 @@ func (c *Checker) resolveObjectTypeSignature(node *parser.ObjectTypeExpression) 
 		IndexSignatures:     indexSignatures,
 	}
 
+	for _, prop := range node.Properties {
+		if prop.Name != nil {
+			noteNameAsString(objectType, prop.Name)
+		}
+	}
+
 	// Properties of a type literal are constrained by its index signatures.
 	if len(indexSignatures) > 0 {
 		for _, prop := range node.Properties {
@@ -2536,7 +2542,7 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 		_, idxIsParam := newIndexType.(*types.TypeParameterType)
 		_, objIsQuery := c.resolveTypeofTypeIfNeeded(newObjectType).(*types.TypeofType)
 		if !objIsParam && !idxIsParam && !objIsQuery {
-			if resolved := c.computeIndexedAccessType(newObjectType, newIndexType); resolved != nil {
+			if resolved := c.instantiatedIndexedAccess(newObjectType, newIndexType); resolved != nil {
 				return resolved
 			}
 		}
@@ -2592,31 +2598,9 @@ func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[stri
 		return types.NewStringMappingType(typ.Kind, c.substituteTypesWithVisited(typ.Type, substitution, visited))
 
 	case *types.TemplateLiteralType:
-		// Substitute types in template literal type parts
-		newParts := make([]types.TemplateLiteralPart, len(typ.Parts))
-		for i, part := range typ.Parts {
-			if part.IsLiteral {
-				// String literals don't need substitution
-				newParts[i] = part
-			} else {
-				// Substitute the type in type interpolation parts
-				newType := c.substituteTypesWithVisited(part.Type, substitution, visited)
-				newParts[i] = types.TemplateLiteralPart{
-					IsLiteral: false,
-					Literal:   "",
-					Type:      newType,
-				}
-			}
-		}
-
-		// Try to compute the template literal type with substituted parts
-		substitutedTlt := &types.TemplateLiteralType{Parts: newParts}
-		computedType := c.computeTemplateLiteralType(substitutedTlt)
-		if computedType != nil {
-			return computedType
-		}
-
-		return substitutedTlt
+		return c.mapTemplateHoles(typ, func(t types.Type) types.Type {
+			return c.substituteTypesWithVisited(t, substitution, visited)
+		})
 
 	default:
 		// For primitive types and other types that don't contain type parameters,
@@ -2938,7 +2922,7 @@ func (c *Checker) computeKeyofType(operandType types.Type) types.Type {
 			}
 			if !seen[name] {
 				seen[name] = true
-				keyTypes = append(keyTypes, &types.LiteralType{Value: vm.String(name)})
+				keyTypes = append(keyTypes, typ.KeyType(name))
 			}
 		}
 		for _, name := range typ.PropertyNames() {
@@ -3049,9 +3033,7 @@ func (c *Checker) computeKeyofType(operandType types.Type) types.Type {
 			// { [P in keyof T]: T[P] } can expand after T is instantiated.
 			return &types.KeyofType{OperandType: operandType}
 		}
-		// For non-object types, keyof typically resolves to never
-		// TODO: Handle other types like arrays (which should include numeric indices)
-		return types.Never
+		return c.builtinKeyof(operandType)
 	}
 }
 
@@ -3413,32 +3395,18 @@ func (c *Checker) computeConditionalType(checkType, extendsType, trueType, false
 	// `{ [k in keyof T]: undefined extends T[k] ? k : never }`. A bare type
 	// parameter on either side defers too: zod's CatchallOutput<T> is
 	// `ZodType extends T ? unknown : ...`, decided only once T is known.
-	for _, side := range []types.Type{checkType, extendsType} {
-		if _, isParam := side.(*types.TypeParameterType); isParam {
-			return nil
-		}
-		// An enclosing conditional's `infer X` not inferred yet (a
-		// recursive alias in its true branch) is a type parameter too.
-		if _, isInfer := side.(*types.InferType); isInfer && side == checkType {
-			return nil
-		}
-		// keyof T is not known until T is, and neither is a conditional
-		// still waiting for such a type (trpc's ValidateShape is
-		// `Exclude<keyof TActual, keyof TExpected> extends never`).
-		if waitsForTypeParameter(side, 0) {
-			return nil
-		}
-		// Lowercase<S & string> waits for S as well.
-		if sm, ok := side.(*types.StringMappingType); ok && types.IsGenericStringType(sm.Type) {
-			return nil
-		}
-		if ia, ok := side.(*types.IndexedAccessType); ok && indexedAccessWaits(ia) {
-			return nil
-		}
-		// keyof A & keyof B with B generic (tRPC's ProtectedIntersection
-		// over a mapped type of T) is not known until T is.
-		if side == checkType && hasGenericKeyof(side, 0) {
-			return nil
+	if sideWaits(checkType, true) || sideWaits(extendsType, false) {
+		return nil
+	}
+	// `[keyof T] extends [never]` waits for T as `keyof T extends never`
+	// does: tsc looks into two tuples of one length.
+	if ct, ok := checkType.(*types.TupleType); ok && ct.RestElementType == nil {
+		if et, ok := extendsType.(*types.TupleType); ok && et.RestElementType == nil && len(ct.ElementTypes) == len(et.ElementTypes) {
+			for i := range ct.ElementTypes {
+				if sideWaits(ct.ElementTypes[i], true) || sideWaits(et.ElementTypes[i], false) {
+					return nil
+				}
+			}
 		}
 	}
 
@@ -3609,6 +3577,9 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 	}
 	// `Required<any>[number]`: a mapped type is indexed through its expansion.
 	if mapped, ok := objectType.(*types.MappedType); ok {
+		if t := c.mappedMemberType(mapped, indexType); t != nil {
+			return t
+		}
 		if expanded := c.expandMappedType(mapped); expanded != nil {
 			objectType = expanded
 		}
@@ -3627,6 +3598,28 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 		}
 		if parts != nil {
 			return types.NewUnionType(parts...)
+		}
+	}
+	// No key at all: `{}[keyof {}]` is never, unless an index signature
+	// answers for any key.
+	if indexType == types.Never {
+		switch obj := objectType.(type) {
+		case *types.ObjectType:
+			for _, sig := range obj.IndexSigs() {
+				if sig.KeyType == types.String || sig.KeyType == types.Number {
+					return sig.ValueType
+				}
+			}
+			return types.Never
+		case *types.Primitive, *types.LiteralType:
+			if c.rel.GetWidenedType(obj) == types.String {
+				return types.String
+			}
+			return types.Never
+		case *types.ArrayType:
+			return obj.ElementType
+		case *types.TupleType:
+			return getTupleElementUnion(obj)
 		}
 	}
 	// A primitive key reads the matching index signature.
@@ -3678,8 +3671,8 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 	if objType, ok := objectType.(*types.ObjectType); ok {
 		// Case: Object["propertyName"] where "propertyName" is a string literal
 		if literalType, ok := indexType.(*types.LiteralType); ok {
-			if literalType.Value.Type() == vm.TypeString {
-				strVal := literalType.Value.AsString()
+			if literalType.Value.Type() == vm.TypeString || literalType.Value.IsNumber() {
+				strVal := literalKeyName(literalType)
 				// Look up the property directly, inherited members included
 				if propType, exists := objType.EffectiveProperty(strVal); exists {
 					return c.withOptionalUndefined(objType, strVal, propType)
@@ -3688,7 +3681,7 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 				// CustomThemeConfig['anything']), or it is missing (TS2339,
 				// reported where the type is written).
 				for _, sig := range objType.IndexSigs() {
-					if sig.KeyType == types.String {
+					if sig.KeyType == types.String || sig.KeyType == types.Number && literalType.Value.IsNumber() {
 						return sig.ValueType
 					}
 				}
@@ -3726,8 +3719,8 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 			var resultTypes []types.Type
 			for _, memberType := range unionType.Types {
 				if literalType, ok := memberType.(*types.LiteralType); ok {
-					if literalType.Value.Type() == vm.TypeString {
-						strVal := literalType.Value.AsString()
+					if literalType.Value.Type() == vm.TypeString || literalType.Value.IsNumber() {
+						strVal := literalKeyName(literalType)
 						if propType, exists := props[strVal]; exists {
 							resultTypes = append(resultTypes, c.withOptionalUndefined(objType, strVal, propType))
 						}
@@ -3751,6 +3744,60 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 
 	// For now, return nil to indicate it couldn't be resolved immediately
 	return nil
+}
+
+// mappedMemberType is the type of one member of a mapped type over keys
+// written out, `{ [K in 200 | 201 | ...]: X<K> }[200]`: X<200>, without
+// working out the others (tsc's substituteIndexedMappedType). It is nil when
+// the mapped type has to be expanded to tell.
+func (c *Checker) mappedMemberType(mapped *types.MappedType, indexType types.Type) types.Type {
+	key, ok := indexType.(*types.LiteralType)
+	keys, isUnion := mapped.ConstraintType.(*types.UnionType)
+	if !ok || !isUnion || mapped.NameType != nil || mapped.ModifiersType != nil ||
+		!slices.ContainsFunc(keys.Types, func(k types.Type) bool { return k.Equals(key) }) {
+		return nil
+	}
+	t := c.substituteTypeParameterInType(mapped.ValueType, mapped.TypeParameter, key)
+	if t == nil {
+		return nil
+	}
+	switch mapped.OptionalModifier {
+	case "+":
+		if c.rel.StrictNullChecks {
+			t = types.NewUnionType(t, types.Undefined)
+		}
+	case "-":
+		t = removeUndefinedMember(t)
+	}
+	return t
+}
+
+// instantiatedIndexedAccess is computeIndexedAccessType for a T[K] whose
+// parts were just substituted. A property that the object turns out not to
+// have (`R["Reply"]` with R constrained to `{ Reply?: unknown }` given `{}`)
+// is unknown, as in tsc, where only an access written out is an error.
+func (c *Checker) instantiatedIndexedAccess(objectType, indexType types.Type) types.Type {
+	if t := c.computeIndexedAccessType(objectType, indexType); t != nil {
+		return t
+	}
+	if key, ok := indexType.(*types.LiteralType); ok && key.Value.Type() == vm.TypeString && c.hasAllMembers(objectType) {
+		return types.Unknown
+	}
+	return nil
+}
+
+// hasAllMembers reports whether t is an object type, or an intersection or
+// union of such, that is not still waiting for members.
+func (c *Checker) hasAllMembers(t types.Type) bool {
+	switch tt := t.(type) {
+	case *types.ObjectType:
+		return !tt.Incomplete() && !c.hasOpaqueBase(tt, 0)
+	case *types.IntersectionType:
+		return !slices.ContainsFunc(tt.Types, func(m types.Type) bool { return !c.hasAllMembers(m) })
+	case *types.UnionType:
+		return !slices.ContainsFunc(tt.Types, func(m types.Type) bool { return !c.hasAllMembers(m) })
+	}
+	return false
 }
 
 // expandMappedType expands a mapped type to a concrete ObjectType
@@ -3796,9 +3843,7 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 			sourceObjectType = objType
 			// Extract all property names as literal types
 			for _, propName := range objType.PropertyNames() {
-				iterationKeys = append(iterationKeys, &types.LiteralType{
-					Value: vm.String(propName),
-				})
+				iterationKeys = append(iterationKeys, objType.KeyType(propName))
 			}
 		} else if operandType == types.Any {
 			// For keyof any, we can't enumerate specific keys, so this mapped type
@@ -3870,7 +3915,7 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 			if objType, ok := ct.OperandType.(*types.ObjectType); ok {
 				sourceObjectType = objType
 				for propName := range objType.Props() {
-					checkKeys = append(checkKeys, &types.LiteralType{Value: vm.String(propName)})
+					checkKeys = append(checkKeys, objType.KeyType(propName))
 				}
 			}
 		case *types.UnionType:
@@ -3942,6 +3987,7 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 	optionalProperties := make(map[string]bool)
 
 	readOnlyProperties := make(map[string]bool)
+	stringKeys := &types.ObjectType{}
 	// See substituteMappedKey.
 	keyless := map[*types.ObjectType]*types.ObjectType{}
 	// For each key in the iteration, compute the resulting property
@@ -3954,6 +4000,7 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 		switch {
 		case literalType.Value.Type() == vm.TypeString:
 			keyName = literalType.Value.AsString()
+			stringKeys.NoteStringKey(keyName)
 		case literalType.Value.IsNumber():
 			// `{ [V in 400 | -32700]: ... }` names members "400" and "-32700".
 			keyName = jsNumberKey(literalType.Value.ToFloat())
@@ -4001,6 +4048,7 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 		Properties:         properties,
 		PropertyOrder:      propertyOrder,
 		OptionalProperties: optionalProperties,
+		StringKeys:         stringKeys.StringKeys,
 		ReadOnlyProperties: readOnlyProperties,
 		CallSignatures:     []*types.Signature{}, // Mapped types don't create call signatures
 		IndexSignatures:    append(c.mappedIndexSignatures(mappedType, sourceObjectType), c.primitiveKeyIndexSignatures(mappedType, primitiveKeys)...),
@@ -4190,7 +4238,7 @@ func (c *Checker) substituteTypeParameterInTypeMemo(targetType types.Type, param
 		indexType := recur(typ.IndexType)
 
 		// Try to resolve the indexed access with the substituted types
-		resolvedType := c.computeIndexedAccessType(objectType, indexType)
+		resolvedType := c.instantiatedIndexedAccess(objectType, indexType)
 		if resolvedType != nil {
 			return resolvedType
 		}
@@ -4256,6 +4304,7 @@ func cloneObjectTypeWithTypesNotify(obj *types.ObjectType, rewrite func(types.Ty
 		Doc:                obj.Doc,
 		OptionalProperties: make(map[string]bool, len(obj.OptionalProps())),
 		ReadOnlyProperties: make(map[string]bool, len(obj.ReadOnlyProps())),
+		StringKeys:         obj.StringKeyNames(),
 		BaseTypes:          append([]types.Type(nil), obj.Bases()...),
 		IsReflectIntrinsic: obj.IsReflectIntrinsic,
 	}
@@ -4683,6 +4732,13 @@ func (c *Checker) tryInferTypes(checkType, extendsType types.Type, inferences ma
 
 	case *types.TupleType:
 		return c.tryInferTuple(checkType, et, inferences)
+
+	case *types.TemplateLiteralType:
+		var names []string
+		if collectInferTypeNames(et, &names, map[types.Type]bool{}); len(names) == 0 {
+			return c.rel.IsAssignable(checkType, extendsType)
+		}
+		return c.tryInferTemplate(checkType, et, inferences)
 
 	case *types.ReadonlyType:
 		// A mutable array or tuple matches a readonly pattern too.
@@ -5260,11 +5316,11 @@ func hasGenericKeyof(t types.Type, depth int) bool {
 }
 
 // indexedAccessWaits reports whether T[K] is not known yet: its object or
-// index is a type parameter, or an `infer` variable not inferred yet, possibly
+// index is a type parameter, its index the keys of one, or an `infer` variable not inferred yet, possibly
 // through further indexed accesses (`$Value['_def']['type']`).
 func indexedAccessWaits(ia *types.IndexedAccessType) bool {
 	for depth := 0; ia != nil && depth < 16; depth++ {
-		if _, idxIsParam := ia.IndexType.(*types.TypeParameterType); idxIsParam {
+		if _, idxIsParam := ia.IndexType.(*types.TypeParameterType); idxIsParam || hasGenericKeyof(ia.IndexType, 0) {
 			return true
 		}
 		switch obj := ia.ObjectType.(type) {
@@ -5277,6 +5333,45 @@ func indexedAccessWaits(ia *types.IndexedAccessType) bool {
 		return false
 	}
 	return false
+}
+
+// sideWaits reports whether side, what a conditional type checks or (isCheck
+// false) checks against, is not known until a type parameter in it is.
+func sideWaits(side types.Type, isCheck bool) bool {
+	switch st := side.(type) {
+	case *types.TypeParameterType:
+		return true
+	case *types.InferType:
+		// An enclosing conditional's `infer X` not inferred yet (a
+		// recursive alias in its true branch) is a type parameter too.
+		return isCheck
+	case *types.StringMappingType:
+		// Lowercase<S & string> waits for S as well.
+		if types.IsGenericStringType(st.Type) {
+			return true
+		}
+	case *types.IndexedAccessType:
+		if indexedAccessWaits(st) {
+			return true
+		}
+	case *types.TemplateLiteralType:
+		// `${Code}` as well.
+		if slices.ContainsFunc(st.Parts, func(p types.TemplateLiteralPart) bool {
+			if p.IsLiteral || p.Type == nil {
+				return false
+			}
+			_, isInfer := p.Type.(*types.InferType)
+			return isInfer && isCheck || types.IsGenericStringType(p.Type) || waitsForTypeParameter(p.Type, 0)
+		}) {
+			return true
+		}
+	}
+	// keyof T is not known until T is, and neither is a conditional
+	// still waiting for such a type (trpc's ValidateShape is
+	// `Exclude<keyof TActual, keyof TExpected> extends never`), nor keyof A &
+	// keyof B with B generic (tRPC's ProtectedIntersection over a mapped type
+	// of T).
+	return waitsForTypeParameter(side, 0) || hasGenericKeyof(side, 0)
 }
 
 func waitsForTypeParameter(t types.Type, depth int) bool {
@@ -5294,7 +5389,7 @@ func waitsForTypeParameter(t types.Type, depth int) bool {
 		return slices.ContainsFunc(tt.Types, func(m types.Type) bool { return waitsForTypeParameter(m, depth+1) })
 	case *types.ConditionalType:
 		for _, side := range []types.Type{tt.CheckType, tt.ExtendsType} {
-			if _, isParam := side.(*types.TypeParameterType); isParam || waitsForTypeParameter(side, depth+1) {
+			if _, isParam := side.(*types.TypeParameterType); isParam || waitsForTypeParameter(side, depth+1) || hasGenericKeyof(side, 0) {
 				return true
 			}
 			// `S[k] extends { … }` waits for k: NoUndefined<output<S[k]>>.
@@ -5323,7 +5418,7 @@ func (c *Checker) evaluateConditionalType(checkType, extendsType, trueType, fals
 		if objType, ok := keyofType.OperandType.(*types.ObjectType); ok {
 			var keyTypes []types.Type
 			for propName := range objType.Props() {
-				keyTypes = append(keyTypes, &types.LiteralType{Value: vm.String(propName)})
+				keyTypes = append(keyTypes, objType.KeyType(propName))
 			}
 			if len(keyTypes) > 0 {
 				checkType = types.NewUnionType(keyTypes...)
@@ -6284,10 +6379,11 @@ func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visit
 				// mention T forever. The method being substituted itself
 				// (`on<K extends keyof T & string>(name: K): K`) mentions T
 				// there: its copy carries the outer substitution its
-				// constraint is read through.
+				// constraint and default are read through.
 				if depth == 0 && len(sig.TypeParameters) > 0 {
 					for _, tp := range sig.TypeParameters {
-						if tp != nil && mayMentionTypeParamNamesAt(tp.Constraint, sigNames, sigVisited, shadowed, depth+1) {
+						if tp != nil && (mayMentionTypeParamNamesAt(tp.Constraint, sigNames, sigVisited, shadowed, depth+1) ||
+							mayMentionTypeParamNamesAt(tp.Default, sigNames, sigVisited, shadowed, depth+1)) {
 							return true
 						}
 					}
@@ -6418,6 +6514,7 @@ func (c *Checker) substituteMembers(typ, result *types.ObjectType, substitution 
 	result.Properties = make(map[string]types.Type, len(typ.Props()))
 	result.OptionalProperties = make(map[string]bool, len(typ.OptionalProps()))
 	result.ReadOnlyProperties = make(map[string]bool, len(typ.ReadOnlyProps()))
+	result.StringKeys = typ.StringKeyNames()
 	// Inherited members come from the bases: ZodObject<..., Output>
 	// reads _output through `extends ZodType<Output, ...>`.
 	if bases := typ.Bases(); len(bases) > 0 {
@@ -6491,14 +6588,12 @@ func (c *Checker) substituteSignatures(sigs []*types.Signature, substitution map
 		sub := func(t types.Type) types.Type { return c.substituteTypesWithVisited(t, sigSubstitution, sigVisited) }
 		// A method's own type parameters constrained by the outer ones
 		// (`create<TOptions extends RuntimeConfigOptions<TContext, TMeta>>`
-		// of a TRPCBuilder<object, object>) keep their identity; the call
-		// substitutes their constraints (constraintOf).
+		// of a TRPCBuilder<object, object>), or defaulting to them (Promise's
+		// `then<TResult1 = T>`), keep their identity; the call substitutes
+		// their constraints and defaults (constraintOf, defaultOf).
 		outer := sig.OuterSubstitution
-		for _, tp := range sig.TypeParameters {
-			if tp != nil && tp.Constraint != nil {
-				outer = c.mergeOuterSubstitution(sig.OuterSubstitution, sigSubstitution)
-				break
-			}
+		if readsOuterParameters(sig) {
+			outer = c.mergeOuterSubstitution(sig.OuterSubstitution, sigSubstitution)
 		}
 		params := make([]types.Type, len(sig.ParameterTypes))
 		for j, p := range sig.ParameterTypes {

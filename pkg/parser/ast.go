@@ -857,6 +857,7 @@ func (ue *UpdateExpression) String() string {
 type ArrowFunctionLiteral struct {
 	BaseExpression              // Embed base for ComputedType (Function type)
 	Token          *lexer.Token // The '=>' token
+	Start          *lexer.Token // The first token: `(`, a parameter, `<` or `async`
 	// SourceStart / SourceEnd delimit the node's source text for
 	// Function.prototype.toString (paserati#524), as byte offsets + 1 so the
 	// zero value means "not recorded"; see FunctionSource.

@@ -77,6 +77,9 @@ func leftmostToken(node parser.Node) *lexer.Token {
 			return leftmostToken(n.Argument)
 		}
 	case *parser.ArrowFunctionLiteral:
+		if n.Start != nil {
+			return n.Start
+		}
 		if len(n.Parameters) > 0 && n.Parameters[0] != nil && n.Parameters[0].Token != nil {
 			return n.Parameters[0].Token
 		}
@@ -94,9 +97,20 @@ func (c *Checker) addErrorAtStart(node parser.Node, code string, message string)
 	if token == nil {
 		token = parser.GetTokenFromNode(node)
 	}
+	c.addErrorAtPosition(errors.Position{
+		Line:     token.Line,
+		Column:   token.Column,
+		StartPos: token.StartPos,
+		EndPos:   token.EndPos,
+		Source:   c.source,
+	}, code, message)
+}
+
+// addErrorAtPosition reports a diagnostic at a place worked out before.
+func (c *Checker) addErrorAtPosition(at errors.Position, code string, message string) {
 	// Declarations and expressions can be checked in more than one pass; a
 	// diagnostic is reported once per position, code and message.
-	key := fmt.Sprintf("%d:%s:%s", token.StartPos, code, message)
+	key := fmt.Sprintf("%d:%s:%s", at.StartPos, code, message)
 	if c.reportedRelationDiagnostics == nil {
 		c.reportedRelationDiagnostics = make(map[string]bool)
 	}
@@ -105,13 +119,7 @@ func (c *Checker) addErrorAtStart(node parser.Node, code string, message string)
 	}
 	c.reportedRelationDiagnostics[key] = true
 	c.errors = append(c.errors, &errors.TypeError{
-		Position: errors.Position{
-			Line:     token.Line,
-			Column:   token.Column,
-			StartPos: token.StartPos,
-			EndPos:   token.EndPos,
-			Source:   c.source,
-		},
+		Position:  at,
 		Msg:       message,
 		ErrorCode: code,
 	})
@@ -515,15 +523,18 @@ func (c *Checker) reportLeaf(node parser.Node, expr parser.Expression, source, t
 		}
 	}
 
-	if head == headAssign {
-		if srcObj, ok := c.resolveStructural(source).(*types.ObjectType); ok {
-			if tgtObj, ok := c.resolveStructural(target).(*types.ObjectType); ok &&
-				types.IsWeakObject(tgtObj) && types.ObjectHasMembers(srcObj) && !types.ObjectsShareProperty(srcObj, tgtObj) {
-				c.addErrorAtStart(node, errors.TS2559, fmt.Sprintf(
-					"Type '%s' has no properties in common with type '%s'.", srcStr, tgtStr))
-				return
-			}
+	if weak, callable := c.lacksCommonProperties(source, target); weak {
+		if t := types.RemoveNullUndefined(target); t != nil {
+			_, tgtStr = c.getAssignmentErrorTypes(shown, t)
 		}
+		if callable {
+			c.addErrorAtStart(node, errors.TS2560, fmt.Sprintf(
+				"Value of type '%s' has no properties in common with type '%s'. Did you mean to call it?", srcStr, tgtStr))
+			return
+		}
+		c.addErrorAtStart(node, errors.TS2559, fmt.Sprintf(
+			"Type '%s' has no properties in common with type '%s'.", srcStr, tgtStr))
+		return
 	}
 
 	switch head {
@@ -537,6 +548,43 @@ func (c *Checker) reportLeaf(node parser.Node, expr parser.Expression, source, t
 		c.addErrorAtStart(node, errors.TS2322, fmt.Sprintf(
 			"Type '%s' is not assignable to type '%s'.", srcStr, tgtStr))
 	}
+}
+
+// lacksCommonProperties reports whether target is a weak type (all its
+// properties are optional) that source shares no property with, which tsc
+// reports as such whatever the check; and whether calling source would have
+// given a value that fits.
+func (c *Checker) lacksCommonProperties(source, target types.Type) (weak, callable bool) {
+	target = types.RemoveNullUndefined(target)
+	if target == nil {
+		return false, false
+	}
+	tgt, ok := c.resolveStructural(target).(*types.ObjectType)
+	if !ok || !types.IsWeakObject(tgt) {
+		return false, false
+	}
+	switch src := c.rel.GetWidenedType(c.resolveStructural(source)).(type) {
+	case *types.ObjectType:
+		if !types.ObjectHasMembers(src) || types.ObjectsShareProperty(src, tgt) {
+			return false, false
+		}
+		for _, sigs := range [][]*types.Signature{src.CallSigs(), src.ConstructSigs()} {
+			if len(sigs) > 0 && sigs[0].ReturnType != nil && c.rel.IsAssignable(sigs[0].ReturnType, target) {
+				return true, true
+			}
+		}
+		return true, false
+	case *types.Primitive:
+		switch src {
+		case types.String:
+			return !c.primitiveSharesMember("string", tgt), false
+		case types.Number:
+			return !c.primitiveSharesMember("number", tgt), false
+		case types.Boolean, types.BigInt, types.Symbol:
+			return true, false
+		}
+	}
+	return false, false
 }
 
 // elaborate descends into an expression that is not assignable and reports

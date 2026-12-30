@@ -2627,7 +2627,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				if innerType == nil {
 					innerType = types.Void
 				}
-				promiseType := c.createPromiseType(innerType)
+				promiseType := c.createPromiseType(c.getAwaitedType(innerType))
 				actualReturnType = promiseType
 				if checkerDebug {
 					debugPrintf("// [Checker Pass 3] Wrapped return type: %s\n", actualReturnType.String())
@@ -6056,7 +6056,9 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 			// checked against the contextual return type.
 			_, blockBody := node.Body.(*parser.BlockStatement)
 			inferring := c.inferenceArrows[node] && expectedReturnTypeForBodyCheck != nil && c.typeContainsTypeParameter(expectedReturnTypeForBodyCheck)
-			if (c.uncheckedArrows[node] || blockBody && !node.IsAsync || inferring) && node.ReturnTypeAnnotation == nil {
+			// Nor is one with an annotated parameter (elaborateArrowFunction).
+			annotated := slices.ContainsFunc(node.Parameters, func(p *parser.Parameter) bool { return p != nil && p.TypeAnnotation != nil })
+			if (c.uncheckedArrows[node] || blockBody && !node.IsAsync || inferring || annotated) && node.ReturnTypeAnnotation == nil {
 				if _, predicate := expectedReturnTypeForBodyCheck.(*types.TypePredicateType); !predicate {
 					ctx.InferUnderContext = true
 				}

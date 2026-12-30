@@ -16,9 +16,11 @@ import (
 //   - exactly one overload has a matching count: TS2345 on its first bad argument
 //   - several do: TS2769, located on the argument all of them reject, or on the
 //     call when they disagree.
-func (c *Checker) reportOverloadFailure(node *parser.CallExpression, argTypes []types.Type, sigs []*types.Signature) {
-	n := len(argTypes)
-	noOverloadMessage := "No overload matches this call." + c.overloadFailureDetails(node, argTypes, sigs)
+//
+// argTypesFor gives the argument types as an overload was tried with.
+func (c *Checker) reportOverloadFailure(node *parser.CallExpression, argTypesFor func(*types.Signature) []types.Type, sigs []*types.Signature) {
+	n := len(argTypesFor(sigs[0]))
+	noOverloadMessage := "No overload matches this call." + c.overloadFailureDetails(node, argTypesFor, sigs)
 	if c.reportSpreadArity(node.Arguments, sigs...) {
 		return
 	}
@@ -35,44 +37,114 @@ func (c *Checker) reportOverloadFailure(node *parser.CallExpression, argTypes []
 		return
 	}
 
-	firstMismatch := func(sig *types.Signature) int { return c.firstArgumentMismatch(sig, argTypes) }
+	// report reports what keeps the arguments from sig, as if it were the
+	// only signature.
+	report := func(sig *types.Signature) {
+		argTypes := argTypesFor(sig)
+		if i := c.firstArgumentMismatch(node, sig, argTypes); i >= 0 && i < len(node.Arguments) {
+			c.reportNotAssignable(node.Arguments[i], node.Arguments[i], argTypes[i], parameterTypeAt(sig, i), headArgument)
+		}
+	}
 
 	if len(withArity) == 1 {
-		sig := withArity[0]
-		if i := firstMismatch(sig); i >= 0 && i < len(sig.ParameterTypes) {
-			c.addErrorWithCode(node.Arguments[i], errors.TS2345, c.argumentNotAssignableMessage(argTypes[i], sig.ParameterTypes[i]))
-			return
-		} else if arr, isArr := sig.RestParameterType.(*types.ArrayType); isArr && i >= 0 && i < len(node.Arguments) {
-			c.addErrorWithCode(node.Arguments[i], errors.TS2345, c.argumentNotAssignableMessage(argTypes[i], arr.ElementType))
-			return
+		before := len(c.errors)
+		report(withArity[0])
+		if len(c.errors) == before {
+			c.addErrorAtCallee(node, errors.TS2769, noOverloadMessage)
 		}
-		c.addErrorWithCode(node, errors.TS2769, noOverloadMessage)
 		return
 	}
 
-	if len(withArity) > 3 {
-		if i := firstMismatch(withArity[len(withArity)-1]); i >= 0 {
-			c.addErrorWithCode(node.Arguments[i], errors.TS2769, noOverloadMessage)
-			return
+	// With more than three candidates tsc explains only the last. Otherwise
+	// the error is where all of them fail, if that is one place.
+	candidates := withArity
+	if len(candidates) > 3 {
+		candidates = candidates[len(candidates)-1:]
+	}
+	var places []errors.Position
+	var fewest []errors.Position
+	several := false
+	for _, sig := range candidates {
+		found := c.errorPlaces(func() { report(sig) })
+		if len(found) == 0 {
+			places = nil
+			break
 		}
-		c.addErrorWithCode(node, errors.TS2769, noOverloadMessage)
+		several = several || len(found) > 1
+		if fewest == nil || len(found) < len(fewest) {
+			fewest = found
+		}
+		places = append(places, found...)
+	}
+	if several && places != nil {
+		places = fewest
+	}
+	if len(withArity) > 3 && len(places) > 0 {
+		for _, at := range places {
+			c.addErrorAtPosition(at, errors.TS2769, noOverloadMessage)
+		}
 		return
 	}
+	for _, at := range places {
+		if at.StartPos != places[0].StartPos || at.EndPos != places[0].EndPos {
+			places = nil
+			break
+		}
+	}
+	if len(places) > 0 {
+		c.addErrorAtPosition(places[0], errors.TS2769, noOverloadMessage)
+		return
+	}
+	c.addErrorAtCallee(node, errors.TS2769, noOverloadMessage)
+}
 
-	common := -2
-	for _, sig := range withArity {
-		i := firstMismatch(sig)
-		if common == -2 {
-			common = i
-		} else if common != i {
-			common = -1
+// errorPlaces is where the diagnostics are that fn reports; they are
+// discarded.
+func (c *Checker) errorPlaces(fn func()) []errors.Position {
+	var places []errors.Position
+	c.speculate(func() {
+		n := len(c.errors)
+		fn()
+		for _, e := range c.errors[n:] {
+			if te, ok := e.(*errors.TypeError); ok {
+				places = append(places, te.Position)
+			}
 		}
-	}
-	if common >= 0 {
-		c.addErrorWithCode(node.Arguments[common], errors.TS2769, noOverloadMessage)
+	})
+	return places
+}
+
+// addErrorAtCallee reports an error about a call as a whole where tsc does
+// (getDiagnosticSpanForCallNode): on the name of the method called, or the
+// start of any other callee.
+func (c *Checker) addErrorAtCallee(node parser.Node, code, message string) {
+	call, ok := node.(*parser.CallExpression)
+	if !ok || call.Function == nil {
+		c.addErrorWithCode(node, code, message)
 		return
 	}
-	c.addErrorWithCode(node, errors.TS2769, noOverloadMessage)
+	var name parser.Expression
+	switch fn := call.Function.(type) {
+	case *parser.MemberExpression:
+		name = fn.Property
+	case *parser.OptionalChainingExpression:
+		name = fn.Property
+	}
+	if name == nil {
+		name = call.Function
+	}
+	c.addErrorAtStart(name, code, message)
+}
+
+// reportArity reports a call or `new` with actual arguments where between min
+// and max are expected: the first one too many, or the callee.
+func (c *Checker) reportArity(node parser.Node, args []parser.Expression, min, max, actual int) {
+	message := formatArityError(min, max, actual)
+	if actual > max && max < len(args) {
+		c.addErrorAtStart(args[max], errors.TS2554, message)
+		return
+	}
+	c.addErrorAtCallee(node, errors.TS2554, message)
 }
 
 // reportOverloadArityError mirrors TypeScript's getArgumentArityError for a set
@@ -103,7 +175,7 @@ func (c *Checker) reportOverloadArityError(node parser.Node, args []parser.Expre
 				above = count
 			}
 		}
-		c.addErrorWithCode(node, errors.TS2575, fmt.Sprintf(
+		c.addErrorAtCallee(node, errors.TS2575, fmt.Sprintf(
 			"No overload expects %d arguments, but overloads do exist that expect either %d or %d arguments.", n, below, above))
 		return
 	}
@@ -114,31 +186,20 @@ func (c *Checker) reportOverloadArityError(node parser.Node, args []parser.Expre
 	message := fmt.Sprintf("Expected %s arguments, but got %d.", expected, n)
 	if hasRest {
 		message = fmt.Sprintf("Expected at least %s arguments, but got %d.", expected, n)
-		c.addErrorWithCode(node, errors.TS2555, message)
+		c.addErrorAtCallee(node, errors.TS2555, message)
 		return
 	}
 	if n > max && max < len(args) {
 		c.addErrorWithCode(args[max], errors.TS2554, message)
 		return
 	}
-	c.addErrorWithCode(node, errors.TS2554, message)
+	c.addErrorAtCallee(node, errors.TS2554, message)
 }
 
-func (c *Checker) firstArgumentMismatch(sig *types.Signature, argTypes []types.Type) int {
+func (c *Checker) firstArgumentMismatch(node *parser.CallExpression, sig *types.Signature, argTypes []types.Type) int {
 	for i, argType := range argTypes {
-		var paramType types.Type
-		switch {
-		case i < len(sig.ParameterTypes) && !(sig.IsVariadic && sig.RestParameterType == nil && i == len(sig.ParameterTypes)-1):
-			paramType = sig.ParameterTypes[i]
-		case sig.RestParameterType != nil:
-			if arr, ok := sig.RestParameterType.(*types.ArrayType); ok {
-				paramType = arr.ElementType
-			}
-		}
-		if paramType == nil || c.typeContainsTypeParameter(paramType) {
-			continue
-		}
-		if !c.rel.IsAssignable(argType, paramType) {
+		paramType := parameterTypeAt(sig, i)
+		if paramType != nil && !c.overloadArgMatches(node, i, argType, paramType) {
 			return i
 		}
 	}
@@ -149,9 +210,10 @@ func (c *Checker) firstArgumentMismatch(sig *types.Signature, argTypes []types.T
 // call: its signature followed by the first error it gave. Overloads whose
 // failure cannot be pinned on an argument (generic signatures are not
 // inferred here) are left out.
-func (c *Checker) overloadFailureDetails(node *parser.CallExpression, argTypes []types.Type, sigs []*types.Signature) string {
-	n := len(argTypes)
+func (c *Checker) overloadFailureDetails(node *parser.CallExpression, argTypesFor func(*types.Signature) []types.Type, sigs []*types.Signature) string {
+	n := len(argTypesFor(sigs[0]))
 	detail := func(sig *types.Signature) string {
+		argTypes := argTypesFor(sig)
 		if n < requiredParameterCount(sig) || (!sig.IsVariadic && sig.RestParameterType == nil && n > len(sig.ParameterTypes)) {
 			required, count := requiredParameterCount(sig), len(sig.ParameterTypes)
 			expected := fmt.Sprintf("%d", required)
@@ -163,7 +225,7 @@ func (c *Checker) overloadFailureDetails(node *parser.CallExpression, argTypes [
 			}
 			return fmt.Sprintf("Expected %s arguments, but got %d.", expected, n)
 		}
-		i := c.firstArgumentMismatch(sig, argTypes)
+		i := c.firstArgumentMismatch(node, sig, argTypes)
 		// A fresh object literal with a property the parameter lacks fails
 		// on that property, even when it also misses required ones.
 		for k := 0; k < n && k < len(node.Arguments) && k < len(sig.ParameterTypes) && (i < 0 || k <= i); k++ {

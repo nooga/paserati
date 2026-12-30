@@ -354,6 +354,16 @@ func (c *Checker) constraintOf(tp *types.TypeParameter) types.Type {
 	return tp.Constraint
 }
 
+// defaultOf is tp's default, substituted as constraintOf substitutes its
+// constraint (`provide<Q = P>()` of an Inst<P>).
+func (c *Checker) defaultOf(tp *types.TypeParameter) types.Type {
+	outer := c.callOuterSubstitution[tp]
+	if tp.Default == nil || outer == nil {
+		return tp.Default
+	}
+	return c.substituteTypes(tp.Default, outer)
+}
+
 // withCallOuterSubstitution runs fn with sig's type parameters' constraints
 // substituted by its outer substitution.
 func (c *Checker) withCallOuterSubstitution(sig *types.Signature, fn func()) {

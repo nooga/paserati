@@ -33,7 +33,7 @@ func (ct *ClassType) Equals(other Type) bool {
 func NewClassType(name string, constructorSig *Signature, instanceType *ObjectType) *ClassType {
 	// Create constructor type as an ObjectType with a construct signature
 	constructorType := NewConstructorType(constructorSig)
-	
+
 	return &ClassType{
 		Name:            name,
 		ConstructorType: constructorType,
@@ -47,13 +47,13 @@ func NewClassType(name string, constructorSig *Signature, instanceType *ObjectTy
 func NewSimpleClassType(name string, paramTypes []Type, instanceType *ObjectType) *ClassType {
 	// Create a constructor signature that returns the instance type
 	constructorSig := &Signature{
-		ParameterTypes: paramTypes,
-		ReturnType:     instanceType,
-		OptionalParams: make([]bool, len(paramTypes)), // All required for now
-		IsVariadic:     false,
+		ParameterTypes:    paramTypes,
+		ReturnType:        instanceType,
+		OptionalParams:    make([]bool, len(paramTypes)), // All required for now
+		IsVariadic:        false,
 		RestParameterType: nil,
 	}
-	
+
 	return NewClassType(name, constructorSig, instanceType)
 }
 
@@ -62,7 +62,7 @@ func (ct *ClassType) GetConstructorSignature() *Signature {
 	if ct.ConstructorType != nil && len(ct.ConstructorType.ConstructSigs()) > 0 {
 		return ct.ConstructorType.ConstructSigs()[0]
 	}
-	
+
 	// Return default constructor signature (no parameters, returns instance type)
 	return &Signature{
 		ParameterTypes:    []Type{},
@@ -76,7 +76,7 @@ func (ct *ClassType) GetConstructorSignature() *Signature {
 // WithMethod adds a method to the instance type of this class
 func (ct *ClassType) WithMethod(name string, methodType Type) *ClassType {
 	newInstanceType := ct.InstanceType.WithProperty(name, methodType)
-	
+
 	return &ClassType{
 		Name:            ct.Name,
 		ConstructorType: ct.ConstructorType,
@@ -89,7 +89,7 @@ func (ct *ClassType) WithMethod(name string, methodType Type) *ClassType {
 // WithProperty adds a property to the instance type of this class
 func (ct *ClassType) WithProperty(name string, propType Type) *ClassType {
 	newInstanceType := ct.InstanceType.WithProperty(name, propType)
-	
+
 	return &ClassType{
 		Name:            ct.Name,
 		ConstructorType: ct.ConstructorType,

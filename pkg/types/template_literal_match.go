@@ -1,7 +1,10 @@
 package types
 
 import (
+	"slices"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/nooga/paserati/pkg/vm"
 )
@@ -16,7 +19,7 @@ func (r *Relation) assignableToTemplateLiteral(source Type, target *TemplateLite
 		if s.Value.Type() != vm.TypeString {
 			return false, true
 		}
-		return matchTemplateParts(target.Parts, s.Value.ToString()), true
+		return r.matchesTemplate([]string{s.Value.ToString()}, nil, target), true
 	case *UnionType:
 		for _, member := range s.Types {
 			if !r.IsAssignable(member, target) {
@@ -25,7 +28,8 @@ func (r *Relation) assignableToTemplateLiteral(source Type, target *TemplateLite
 		}
 		return true, true
 	case *TemplateLiteralType:
-		return r.templateAssignableToTemplate(s, target), true
+		texts, holes := TemplateSpans(s)
+		return r.matchesTemplate(texts, holes, target), true
 	}
 	if source == String {
 		return false, true
@@ -33,46 +37,113 @@ func (r *Relation) assignableToTemplateLiteral(source Type, target *TemplateLite
 	return false, false
 }
 
-// matchTemplateParts reports whether text matches the parts in order: literal
-// parts exactly, each interpolation by its type (see matchesTemplateHole).
-func matchTemplateParts(parts []TemplateLiteralPart, text string) bool {
-	if len(parts) == 0 {
-		return text == ""
-	}
-	p := parts[0]
-	if p.IsLiteral {
-		if len(text) < len(p.Literal) || text[:len(p.Literal)] != p.Literal {
-			return false
+// TemplateSpans splits a template literal type into its texts and the types
+// between them; there is always one text more than there are
+func TemplateSpans(t *TemplateLiteralType) (texts []string, holes []Type) {
+	texts = []string{""}
+	for _, p := range t.Parts {
+		if p.IsLiteral {
+			texts[len(texts)-1] += p.Literal
+			continue
 		}
-		return matchTemplateParts(parts[1:], text[len(p.Literal):])
+		holes = append(holes, p.Type)
+		texts = append(texts, "")
 	}
-	for n := 0; n <= len(text); n++ {
-		if matchesTemplateHole(p.Type, text[:n]) && matchTemplateParts(parts[1:], text[n:]) {
-			return true
+	return texts, holes
+}
+
+// TemplateOf is the inverse of TemplateSpans, a string literal type where
+// there are no
+func TemplateOf(texts []string, holes []Type) Type {
+	if len(holes) == 0 {
+		return &LiteralType{Value: vm.String(texts[0])}
+	}
+	t := &TemplateLiteralType{}
+	for i, text := range texts {
+		if text != "" {
+			t.Parts = append(t.Parts, TemplateLiteralPart{IsLiteral: true, Literal: text})
+		}
+		if i < len(holes) {
+			t.Parts = append(t.Parts, TemplateLiteralPart{Type: holes[i]})
 		}
 	}
-	return false
+	return t
+}
+
+// MatchTemplateTexts is tsc's inferFromLiteralPartsToTemplateLiteral: each
+// text of target after the first is searched for from where the previous one
+// ended, and a hole takes what lies between two of them. Between two adjacent
+// holes the first takes a single character.
+func MatchTemplateTexts(texts []string, holes []Type, target *TemplateLiteralType) ([]Type, bool) {
+	want, _ := TemplateSpans(target)
+	last, lastWant := len(texts)-1, len(want)-1
+	start, end := want[0], want[lastWant]
+	if last == 0 && len(texts[0]) < len(start)+len(end) || !strings.HasPrefix(texts[0], start) || !strings.HasSuffix(texts[last], end) {
+		return nil, false
+	}
+	texts = slices.Clone(texts)
+	texts[last] = strings.TrimSuffix(texts[last], end)
+	var out []Type
+	seg, pos := 0, len(start)
+	take := func(s, p int) {
+		if s == seg {
+			out = append(out, TemplateOf([]string{texts[s][pos:p]}, nil))
+		} else {
+			between := append([]string{texts[seg][pos:]}, texts[seg+1:s]...)
+			out = append(out, TemplateOf(append(between, texts[s][:p]), holes[seg:s]))
+		}
+		seg, pos = s, p
+	}
+	for _, delim := range want[1:max(lastWant, 1)] {
+		switch {
+		case delim != "":
+			s, p := seg, pos
+			for {
+				if i := strings.Index(texts[s][p:], delim); i >= 0 {
+					p += i
+					break
+				}
+				if s++; s == len(texts) {
+					return nil, false
+				}
+				p = 0
+			}
+			take(s, p)
+			pos += len(delim)
+		case pos < len(texts[seg]):
+			_, size := utf8.DecodeRuneInString(texts[seg][pos:])
+			take(seg, pos+size)
+		case seg < last:
+			take(seg+1, 0)
+		default:
+			return nil, false
+		}
+	}
+	take(last, len(texts[last]))
+	return out, true
 }
 
 // matchesTemplateHole reports whether s is a string an interpolated type
 // `${T}` can produce.
-func matchesTemplateHole(t Type, s string) bool {
+func (r *Relation) matchesTemplateHole(t Type, s string) bool {
 	switch tt := t.(type) {
 	case *LiteralType:
 		return tt.Value.ToString() == s
+	case *InferType:
+		return tt.Extends == nil || r.matchesTemplateHole(tt.Extends, s)
 	case *UnionType:
 		for _, m := range tt.Types {
-			if matchesTemplateHole(m, s) {
+			if r.matchesTemplateHole(m, s) {
 				return true
 			}
 		}
 		return false
 	case *TemplateLiteralType:
-		return matchTemplateParts(tt.Parts, s)
+		return r.matchesTemplate([]string{s}, nil, tt)
 	case *StringMappingType:
 		// s is in Mapping<X> when the mapping leaves it unchanged and X
 		// produces it.
-		return ApplyStringMapping(tt.Kind, s) == s && matchesTemplateHole(tt.Type, s)
+		return ApplyStringMapping(tt.Kind, s) == s && r.matchesTemplateHole(tt.Type, s)
 	}
 	switch t {
 	case String, Any:
@@ -136,29 +207,43 @@ func isNumericTemplateText(s string) bool {
 	return err == nil
 }
 
-// templateAssignableToTemplate relates two template literal types of the
-// same shape: equal texts, and each source hole assignable to its target
-// hole. Empty text parts are ignored.
-func (r *Relation) templateAssignableToTemplate(source, target *TemplateLiteralType) bool {
-	sp, tp := nonEmptyTemplateParts(source.Parts), nonEmptyTemplateParts(target.Parts)
-	if len(sp) != len(tp) {
-		return false
-	}
-	for i := range sp {
-		if sp[i].IsLiteral != tp[i].IsLiteral {
+// matchesTemplate reports whether a template with the given texts and holes, a
+// string literal when it has no holes, is one target describes (tsc's
+// isTypeMatchedByTemplateLiteralType).
+func (r *Relation) matchesTemplate(texts []string, holes []Type, target *TemplateLiteralType) bool {
+	want, targetHoles := TemplateSpans(target)
+	matches := holes
+	if len(holes) == 0 || !slices.Equal(texts, want) {
+		var ok bool
+		if matches, ok = MatchTemplateTexts(texts, holes, target); !ok {
 			return false
 		}
-		if sp[i].IsLiteral {
-			if sp[i].Literal != tp[i].Literal {
-				return false
-			}
-			continue
-		}
-		if sp[i].Type == nil || tp[i].Type == nil || !r.IsAssignable(sp[i].Type, tp[i].Type) {
+	}
+	for i, m := range matches {
+		if !r.fitsTemplateHole(m, targetHoles[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// fitsTemplateHole reports whether source, a string literal or template
+// literal type or a hole's own type, may stand in the hole target.
+func (r *Relation) fitsTemplateHole(source, target Type) bool {
+	if source == nil || target == nil {
+		return false
+	}
+	if lit, ok := source.(*LiteralType); ok && lit.Value.Type() == vm.TypeString {
+		return r.matchesTemplateHole(target, lit.Value.ToString())
+	}
+	if target == String || target == Any || r.IsAssignable(source, target) {
+		return true
+	}
+	if t, ok := source.(*TemplateLiteralType); ok {
+		texts, holes := TemplateSpans(t)
+		return len(holes) == 1 && texts[0] == "" && texts[1] == "" && r.IsAssignable(holes[0], target)
+	}
+	return false
 }
 
 func nonEmptyTemplateParts(parts []TemplateLiteralPart) []TemplateLiteralPart {

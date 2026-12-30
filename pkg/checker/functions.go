@@ -366,7 +366,7 @@ func (c *Checker) checkOverloadedCall(node *parser.CallExpression, overloadedFun
 
 	if overloadIndex == -1 {
 		// No matching overload found
-		c.reportOverloadFailure(node, argTypes, overloadedFunc.CallSigs())
+		c.reportOverloadFailure(node, func(*types.Signature) []types.Type { return argTypes }, overloadedFunc.CallSigs())
 
 		node.SetComputedType(types.Any)
 		return

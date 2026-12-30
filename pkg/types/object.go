@@ -414,6 +414,7 @@ type ObjectType struct {
 	Properties         map[string]Type
 	OptionalProperties map[string]bool // Tracks which properties are optional
 	ReadOnlyProperties map[string]bool // Tracks which properties are readonly
+	StringKeys         map[string]bool // See NoteStringKey; not to be written to directly
 
 	// WriteTypes holds what may be assigned to an own property whose setter
 	// takes another type than its getter returns; Properties has the latter.

@@ -3138,7 +3138,7 @@ func (p *Parser) parseIdentifier() Expression {
 			TypeAnnotation: nil, // No type annotation in this shorthand syntax
 		}
 		// parseArrowFunctionBodyAndFinish expects curToken to be '=>'
-		return p.parseArrowFunctionBodyAndFinish(ident.Token.StartPos, nil, []*Parameter{param}, nil, nil, false)
+		return p.parseArrowFunctionBodyAndFinish(ident.Token, nil, []*Parameter{param}, nil, nil, false)
 	}
 
 	debugPrint("parseIdentifier (VALUE context): Just identifier '%s', returning.", ident.Value)
@@ -4973,6 +4973,7 @@ func (p *Parser) transformArrowFunctionWithDestructuring(fn *ArrowFunctionLitera
 	newFn := &ArrowFunctionLiteral{
 		BaseExpression:       fn.BaseExpression,
 		Token:                fn.Token,
+		Start:                fn.Start,
 		IsAsync:              fn.IsAsync,
 		TypeParameters:       fn.TypeParameters,
 		Parameters:           newParams,
@@ -5889,7 +5890,7 @@ func (p *Parser) parseYieldExpression() Expression {
 			Name:           ident,
 			TypeAnnotation: nil,
 		}
-		return p.parseArrowFunctionBodyAndFinish(yieldToken.StartPos, nil, []*Parameter{param}, nil, nil, false)
+		return p.parseArrowFunctionBodyAndFinish(yieldToken, nil, []*Parameter{param}, nil, nil, false)
 	}
 
 	// Common identifier contexts: yield), yield,, yield;, yield}, yield], yield.prop, yield + x, yield()
@@ -5943,7 +5944,7 @@ func (p *Parser) parseAsyncExpression() Expression {
 		ident := &Identifier{Token: asyncToken, Value: "async"}
 		p.nextToken() // Move to '=>'
 		param := &Parameter{Token: asyncToken, Name: ident}
-		return p.parseArrowFunctionBodyAndFinish(asyncToken.StartPos, nil, []*Parameter{param}, nil, nil, false)
+		return p.parseArrowFunctionBodyAndFinish(asyncToken, nil, []*Parameter{param}, nil, nil, false)
 	}
 
 	// `async <T>(x: T) => body`: try the generic async arrow before treating
@@ -5952,7 +5953,7 @@ func (p *Parser) parseAsyncExpression() Expression {
 		savedState := p.l.SaveState()
 		savedCur, savedPeek, savedErrs := p.curToken, p.peekToken, len(p.errors)
 		p.nextToken() // '<'
-		if arrow, failed := p.tryParseGenericArrow(true, asyncToken.StartPos); arrow != nil || !failed {
+		if arrow, failed := p.tryParseGenericArrow(true, asyncToken); arrow != nil || !failed {
 			return arrow
 		}
 		p.l.RestoreState(savedState)
@@ -6000,7 +6001,7 @@ func (p *Parser) parseAsyncExpression() Expression {
 
 	// async <T>(x: T) => body
 	if p.curTokenIs(lexer.LT) {
-		if arrow, failed := p.tryParseGenericArrow(true, asyncToken.StartPos); arrow != nil || !failed {
+		if arrow, failed := p.tryParseGenericArrow(true, asyncToken); arrow != nil || !failed {
 			return arrow
 		}
 	}
@@ -6024,7 +6025,7 @@ func (p *Parser) parseAsyncExpression() Expression {
 			Name:           ident,
 			TypeAnnotation: nil,
 		}
-		return p.parseArrowFunctionBodyAndFinish(asyncToken.StartPos, nil, []*Parameter{param}, nil, nil, true)
+		return p.parseArrowFunctionBodyAndFinish(asyncToken, nil, []*Parameter{param}, nil, nil, true)
 	}
 
 	// Check if this is an async arrow function with parenthesized parameters: async () => ...
@@ -6039,7 +6040,7 @@ func (p *Parser) parseAsyncExpression() Expression {
 		if params != nil && p.curTokenIs(lexer.RPAREN) && p.peekTokenIs(lexer.ARROW) {
 			p.nextToken() // Consume ')', cur is now '=>'
 			p.errors = p.errors[:startErrors]
-			return p.parseArrowFunctionBodyAndFinish(asyncToken.StartPos, nil, params, restParam, nil, true)
+			return p.parseArrowFunctionBodyAndFinish(asyncToken, nil, params, restParam, nil, true)
 		} else if params != nil && p.curTokenIs(lexer.RPAREN) && p.peekTokenIs(lexer.COLON) {
 			// async (params): ReturnType => body
 			p.nextToken() // Consume ')', cur is now ':'
@@ -6049,7 +6050,7 @@ func (p *Parser) parseAsyncExpression() Expression {
 			if !p.expectPeek(lexer.ARROW) {
 				return nil
 			}
-			return p.parseArrowFunctionBodyAndFinish(asyncToken.StartPos, nil, params, restParam, returnTypeAnnotation, true)
+			return p.parseArrowFunctionBodyAndFinish(asyncToken, nil, params, restParam, returnTypeAnnotation, true)
 		}
 		// Not an arrow head: `async(...)` is a call to a function named
 		// async. Back up to 'async' and let the infix loop parse the call.
@@ -6136,7 +6137,7 @@ func (p *Parser) parseAwaitExpression() Expression {
 			Name:           ident,
 			TypeAnnotation: nil,
 		}
-		return p.parseArrowFunctionBodyAndFinish(awaitToken.StartPos, nil, []*Parameter{param}, nil, nil, false)
+		return p.parseArrowFunctionBodyAndFinish(awaitToken, nil, []*Parameter{param}, nil, nil, false)
 	}
 
 	// Check if the next token can start an expression
@@ -6261,7 +6262,7 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 			}
 			p.expectPeekRecover(lexer.ARROW)
 			p.noArrowReturnType = noArrowReturnType
-			return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, ret, false)
+			return p.parseArrowFunctionBodyAndFinish(startCur, nil, params, restParam, ret, false)
 		}
 
 		// tsc's isParenthesizedArrowFunctionExpression is certain for `()`
@@ -6272,7 +6273,7 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 			p.errors = p.errors[:startErrors]
 			p.expectPeekRecover(lexer.ARROW)
 			p.noArrowReturnType = noArrowReturnType
-			return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, nil, false)
+			return p.parseArrowFunctionBodyAndFinish(startCur, nil, params, restParam, nil, false)
 		}
 
 		// Case 1: Arrow function with params, NO return type annotation: (a, b) => body
@@ -6282,7 +6283,7 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 			debugPrint("parseGroupedExpression: Consumed ')', cur is now '=>'")
 			p.errors = p.errors[:startErrors] // Clear errors from backtrack attempt
 			p.noArrowReturnType = noArrowReturnType
-			return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, nil, false) // No return type annotation
+			return p.parseArrowFunctionBodyAndFinish(startCur, nil, params, restParam, nil, false) // No return type annotation
 
 			// Case 2: Arrow function with params AND return type annotation: (a: T, b: U): R => body
 			// We need to save state here too, because ): might NOT be a return type annotation
@@ -6311,10 +6312,10 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 				// Pass the correctly parsed returnTypeAnnotation.
 				// parseArrowFunctionBodyAndFinish expects curToken to be '=>'.
 				if !noArrowReturnType {
-					return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, returnTypeAnnotation, false)
+					return p.parseArrowFunctionBodyAndFinish(startCur, nil, params, restParam, returnTypeAnnotation, false)
 				}
 				p.noArrowReturnType = true
-				arrow := p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, returnTypeAnnotation, false)
+				arrow := p.parseArrowFunctionBodyAndFinish(startCur, nil, params, restParam, returnTypeAnnotation, false)
 				p.noArrowReturnType = false
 				if p.peekTokenIs(lexer.COLON) {
 					return arrow
@@ -6325,7 +6326,7 @@ func (p *Parser) parseGroupedExpressionCore() Expression {
 			if definite && returnTypeAnnotation != nil && !noArrowReturnType {
 				p.errors = p.errors[:startErrors]
 				p.expectPeekRecover(lexer.ARROW)
-				return p.parseArrowFunctionBodyAndFinish(startCur.StartPos, nil, params, restParam, returnTypeAnnotation, false)
+				return p.parseArrowFunctionBodyAndFinish(startCur, nil, params, restParam, returnTypeAnnotation, false)
 			}
 
 			// NOT an arrow function! The ): was part of something else (e.g., ternary alternate)
@@ -6813,9 +6814,8 @@ func (p *Parser) parseExpressionList(end lexer.TokenType) []Expression {
 // parseArrowFunctionBodyAndFinish completes parsing an arrow function.
 // It assumes the parameters have been parsed and the current token is '=>'.
 // The isAsync parameter indicates whether this is an async arrow function.
-// start is the byte offset of the arrow's first token (its parameter list,
-// or `async`), for its source text.
-func (p *Parser) parseArrowFunctionBodyAndFinish(start int, typeParams []*TypeParameter, params []*Parameter, restParam *RestParameter, returnTypeAnnotation Expression, isAsync bool) Expression {
+// start is the arrow's first token (its parameter list, or `async`).
+func (p *Parser) parseArrowFunctionBodyAndFinish(start *lexer.Token, typeParams []*TypeParameter, params []*Parameter, restParam *RestParameter, returnTypeAnnotation Expression, isAsync bool) Expression {
 	debugPrint("parseArrowFunctionBodyAndFinish: Starting, curToken='%s' (%s), params=%v, restParam=%v, isAsync=%v", p.curToken.Literal, p.curToken.Type, params, restParam, isAsync)
 	if restParam != nil && restParam.NotLast {
 		p.addGrammarErrorWithCode(restParam.Token, "TS1014", "A rest parameter must be last in a parameter list.")
@@ -6826,6 +6826,7 @@ func (p *Parser) parseArrowFunctionBodyAndFinish(start int, typeParams []*TypePa
 	}
 	arrowFunc := &ArrowFunctionLiteral{
 		Token:                p.curToken, // The '=>' token
+		Start:                start,
 		IsAsync:              isAsync,
 		TypeParameters:       typeParams, // Use the passed-in type parameters
 		Parameters:           params,     // Use the passed-in parameters
@@ -6864,7 +6865,7 @@ func (p *Parser) parseArrowFunctionBodyAndFinish(start int, typeParams []*TypePa
 	arrowFunc = p.transformArrowFunctionWithDestructuring(arrowFunc)
 
 	// curToken is the body's last token ('}' or the expression's end).
-	arrowFunc.SourceStart, arrowFunc.SourceEnd = start+1, p.curToken.EndPos+1
+	arrowFunc.SourceStart, arrowFunc.SourceEnd = start.StartPos+1, p.curToken.EndPos+1
 	p.arrowEnd = p.curToken.EndPos + 1
 	if _, isBlock := arrowFunc.Body.(*BlockStatement); isBlock {
 		p.skipEqualsAfterBlock()
@@ -12602,14 +12603,14 @@ func (p *Parser) parseGenericArrowFunction() Expression {
 		// In a JSX file `<` starts JSX unless it reads as a generic arrow's
 		// type parameters; there are no `<T>expr` type assertions.
 		if p.isJSXGenericArrowStart() {
-			if arrow, failed := p.tryParseGenericArrow(false, startCur.StartPos); arrow != nil || !failed {
+			if arrow, failed := p.tryParseGenericArrow(false, startCur); arrow != nil || !failed {
 				return arrow
 			}
 		}
 		return p.parseJSXElementExpression()
 	}
 
-	if arrow, failed := p.tryParseGenericArrow(false, startCur.StartPos); arrow != nil || !failed {
+	if arrow, failed := p.tryParseGenericArrow(false, startCur); arrow != nil || !failed {
 		return arrow
 	}
 
@@ -12647,7 +12648,7 @@ func (p *Parser) parseGenericArrowFunction() Expression {
 // On success it returns the arrow function. On a mismatch the parser state is
 // restored and failed is true; failed is false only when a committed parse
 // returned nil after reporting an error.
-func (p *Parser) tryParseGenericArrow(isAsync bool, start int) (arrow Expression, failed bool) {
+func (p *Parser) tryParseGenericArrow(isAsync bool, start *lexer.Token) (arrow Expression, failed bool) {
 	startState := p.l.SaveState()
 	startCur := p.curToken
 	startPeek := p.peekToken

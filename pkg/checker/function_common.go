@@ -71,6 +71,12 @@ func isValidRestParameterType(t types.Type) bool {
 // comparison: Promise<T> and promise-like objects contribute their fulfillment
 // type, while non-promise values are used as-is.
 func (c *Checker) getAwaitedType(t types.Type) types.Type {
+	return c.awaitedTypeOr(t, types.Never)
+}
+
+// awaitedTypeOr is getAwaitedType with noValue for a thenable whose callback
+// takes nothing.
+func (c *Checker) awaitedTypeOr(t, noValue types.Type) types.Type {
 	if t == nil {
 		return types.Any
 	}
@@ -82,7 +88,7 @@ func (c *Checker) getAwaitedType(t types.Type) types.Type {
 		members := make([]types.Type, len(u.Types))
 		changed := false
 		for i, m := range u.Types {
-			members[i] = c.getAwaitedType(m)
+			members[i] = c.awaitedTypeOr(m, noValue)
 			changed = changed || members[i] != m
 		}
 		if changed {
@@ -95,7 +101,7 @@ func (c *Checker) getAwaitedType(t types.Type) types.Type {
 	// first thenable constituent's (`Promise<T> & { tag }` awaits to T).
 	if inter, ok := t.(*types.IntersectionType); ok {
 		for _, m := range inter.Types {
-			if a := c.getAwaitedType(m); a != types.GetEffectiveType(m) {
+			if a := c.awaitedTypeOr(m, noValue); a != types.GetEffectiveType(m) {
 				return a
 			}
 		}
@@ -104,12 +110,12 @@ func (c *Checker) getAwaitedType(t types.Type) types.Type {
 
 	if instType, ok := t.(*types.InstantiatedType); ok {
 		if instType.Generic != nil && instType.Generic.Name == "Promise" && len(instType.TypeArguments) > 0 {
-			return c.getAwaitedType(instType.TypeArguments[0])
+			return c.awaitedTypeOr(instType.TypeArguments[0], noValue)
 		}
 
 		substituted := instType.Substitute()
 		if substituted != nil && substituted != t {
-			return c.getAwaitedType(substituted)
+			return c.awaitedTypeOr(substituted, noValue)
 		}
 	}
 
@@ -138,7 +144,14 @@ func (c *Checker) getAwaitedType(t types.Type) types.Type {
 							}
 							c.awaitingThenables = append(c.awaitingThenables, t)
 							defer func() { c.awaitingThenables = c.awaitingThenables[:len(c.awaitingThenables)-1] }()
-							return c.getAwaitedType(value)
+							return c.awaitedTypeOr(value, noValue)
+						}
+						// A callback that takes nothing says there is no value
+						// (tsc's getTypeOfFirstParameterOfSignature): awaiting a
+						// fastify reply, whose then has `fulfilled: () => void`,
+						// gives never.
+						if callbackSig.RestParameterType == nil {
+							return noValue
 						}
 					}
 				}

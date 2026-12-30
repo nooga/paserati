@@ -95,7 +95,7 @@ func NewStringMappingType(kind string, t Type) Type {
 			return NewStringMappingType(kind, literal)
 		}
 		return &StringMappingType{Kind: kind, Type: t}
-	case *TypeParameterType, *KeyofType, *IndexedAccessType, *ConditionalType:
+	case *TypeParameterType, *InferType, *KeyofType, *IndexedAccessType, *ConditionalType, *GenericTypeAliasForwardReference:
 		return &StringMappingType{Kind: kind, Type: t}
 	}
 	switch t {

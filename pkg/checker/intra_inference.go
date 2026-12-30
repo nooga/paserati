@@ -1,6 +1,7 @@
 package checker
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/nooga/paserati/pkg/parser"
@@ -20,15 +21,22 @@ import (
 type argInference struct {
 	params   []*types.TypeParameter
 	solution map[*types.TypeParameter]types.Type
+	fixed    map[*types.TypeParameter]types.Type // the part of solution no later argument changes
 }
 
-// visitInferredArgument checks an argument of a call whose type parameters
-// params are still being inferred.
-func (c *Checker) visitInferredArgument(arg parser.Expression, paramType types.Type, params []*types.TypeParameter) {
+// visitInferredArgument checks an argument of a call of sig whose type
+// parameters are still being inferred. It adds to fixed the type parameters
+// that the parameters of a context-sensitive function in it fix, and returns
+// the type the argument was checked against.
+func (c *Checker) visitInferredArgument(arg parser.Expression, paramType types.Type, sig *types.Signature, fixed map[*types.TypeParameter]types.Type) types.Type {
+	inf := &argInference{params: sig.TypeParameters, solution: maps.Clone(fixed), fixed: fixed}
 	if lit, ok := arg.(*parser.ObjectLiteral); ok {
-		c.literalCtx = literalContext{node: lit, inference: &argInference{params: params, solution: map[*types.TypeParameter]types.Type{}}}
+		c.literalCtx = literalContext{node: lit, inference: inf}
+	} else {
+		paramType = c.argumentContext(inf, arg, paramType)
 	}
 	c.visitWithContext(arg, &ContextualType{ExpectedType: paramType, IsContextual: true})
+	return paramType
 }
 
 // inferred is the contextual type t with what inf has inferred.
@@ -38,6 +46,39 @@ func (c *Checker) inferred(inf *argInference, t types.Type) types.Type {
 	}
 	sig := c.substituteTypeParameters(&types.Signature{ParameterTypes: []types.Type{t}}, inf.solution)
 	return sig.ParameterTypes[0]
+}
+
+// argumentContext is the contextual type of arg, an argument or a member of
+// one, whose declared type is t. A context-sensitive function whose type is
+// still to be computed from type parameters of the call (fastify's `hook: Fn
+// extends AsyncFunction ? AsyncHook : Hook`) is typed by what it comes to with
+// what is inferred so far and the parameters' defaults, which fixes none of
+// them (tsc's instantiateContextualType).
+func (c *Checker) argumentContext(inf *argInference, arg parser.Expression, t types.Type) types.Type {
+	c.fixParameters(inf, arg, t)
+	t = c.inferred(inf, t)
+	if inf == nil || t == nil || !c.isContextSensitiveFunction(arg) {
+		return t
+	}
+	switch tt := types.RemoveNullUndefined(t).(type) {
+	case *types.ObjectType:
+		return t
+	case *types.TypeParameterType:
+		if tt.Parameter == nil || tt.Parameter.Default == nil {
+			return t
+		}
+	}
+	if !mentionsOneOf(t, inf.params) {
+		return t
+	}
+	open := &argInference{params: inf.params, solution: maps.Clone(inf.solution)}
+	if open.solution == nil {
+		open.solution = map[*types.TypeParameter]types.Type{}
+	}
+	sig := &types.Signature{TypeParameters: inf.params}
+	c.applyTypeParameterDefaults(sig, open.solution)
+	c.applyTypeParameterConstraints(sig, open.solution)
+	return c.inferred(open, t)
 }
 
 // fixParameters fixes the type parameters that the parameters of fn, a
@@ -53,15 +94,151 @@ func (c *Checker) fixParameters(inf *argInference, fn parser.Expression, t types
 		return
 	}
 	sig := obj.CallSigs()[0]
-	params := &types.Signature{ParameterTypes: sig.ParameterTypes, RestParameterType: sig.RestParameterType}
+	c.inferFromAnnotations(inf, fn, sig)
+	params := &types.Signature{ParameterTypes: unannotatedOf(fn, sig.ParameterTypes), RestParameterType: sig.RestParameterType}
 	mentioned := &types.ObjectType{CallSignatures: []*types.Signature{params}}
 	for _, tp := range inf.params {
-		if _, known := inf.solution[tp]; known || tp.Default == nil ||
-			!types.MentionsAnyTypeParameter(mentioned, map[*types.TypeParameter]types.Type{tp: nil}) {
+		t, known := inf.solution[tp]
+		if !known && tp.Default == nil || !types.MentionsAnyTypeParameter(mentioned, map[*types.TypeParameter]types.Type{tp: nil}) {
+			continue
+		}
+		if known {
+			if inf.fixed != nil {
+				inf.fixed[tp] = t
+			}
 			continue
 		}
 		c.applyTypeParameterDefaults(&types.Signature{TypeParameters: []*types.TypeParameter{tp}}, inf.solution)
+		if t, ok := inf.solution[tp]; ok && inf.fixed != nil {
+			inf.fixed[tp] = t
+		}
 	}
+}
+
+// inferFromAnnotations infers from the parameters of fn that have a type
+// written, for the others to be typed by (tsc's
+// inferFromAnnotatedParametersAndReturn): fastify's `setErrorHandler<TError>`
+// given `(err: FastifyError, req, reply) => ...`. sig is fn's contextual type.
+func (c *Checker) inferFromAnnotations(inf *argInference, fn parser.Expression, sig *types.Signature) {
+	params, _ := functionParameters(fn)
+	context := &types.Signature{}
+	var written []types.Type
+	c.speculate(func() {
+		i := 0
+		for _, p := range params {
+			if p == nil || p.IsThis {
+				continue
+			}
+			if p.TypeAnnotation != nil && i < len(sig.ParameterTypes) && mentionsOneOf(sig.ParameterTypes[i], inf.params) {
+				if t := c.resolveTypeAnnotation(p.TypeAnnotation); t != nil {
+					if p.Optional {
+						t = types.NewUnionType(t, types.Undefined)
+					}
+					written = append(written, t)
+					context.ParameterTypes = append(context.ParameterTypes, sig.ParameterTypes[i])
+				}
+			}
+			i++
+		}
+	})
+	if len(written) == 0 {
+		return
+	}
+	found := c.solveTypeParameterConstraints(c.collectTypeParameterConstraints(context, written))
+	for tp := range found {
+		if _, known := inf.solution[tp]; known || !slices.Contains(inf.params, tp) {
+			delete(found, tp)
+		}
+	}
+	c.fallBackToConstraints(found)
+	if inf.solution == nil {
+		inf.solution = map[*types.TypeParameter]types.Type{}
+	}
+	maps.Copy(inf.solution, found)
+}
+
+// annotatedContext is context, the contextual type of the i-th argument of a
+// call of sig in which a type parameter with a primitive constraint is that
+// constraint, with the types the argument's own annotations give instead.
+func (c *Checker) annotatedContext(arg parser.Expression, sig *types.Signature, i int, fixed map[*types.TypeParameter]types.Type, context types.Type) types.Type {
+	obj, ok := types.RemoveNullUndefined(sig.ParameterTypes[i]).(*types.ObjectType)
+	if !ok || len(obj.CallSigs()) != 1 || !c.isContextSensitiveFunction(arg) {
+		return context
+	}
+	inf := &argInference{params: sig.TypeParameters, solution: maps.Clone(fixed)}
+	c.inferFromAnnotations(inf, arg, obj.CallSigs()[0])
+	if len(inf.solution) == len(fixed) {
+		return context
+	}
+	for tp, constraint := range constrainedTypeParams(sig.TypeParameters) {
+		if _, known := inf.solution[tp]; !known {
+			inf.solution[tp] = constraint
+		}
+	}
+	return c.inferred(inf, sig.ParameterTypes[i])
+}
+
+// annotatedCallbackInferences are the types that the function arguments of a
+// call of sig give type parameters the other arguments were already inferred
+// for, where they are wider: `fold((acc: string[], x) => acc, [])` infers
+// string[], not never[]. Only a parameter that no unannotated parameter of a
+// callback takes its type from can still change (tsc fixes the others).
+func (c *Checker) annotatedCallbackInferences(sig *types.Signature, args []parser.Expression, argTypes []types.Type, solved map[*types.TypeParameter]types.Type) map[*types.TypeParameter]types.Type {
+	callbacks := &types.Signature{}
+	var got []types.Type
+	var taken []types.Type
+	for i, arg := range args {
+		if i >= len(argTypes) || i >= len(sig.ParameterTypes) || !c.isLikelyFunctionArgument(arg) {
+			continue
+		}
+		obj, ok := types.RemoveNullUndefined(sig.ParameterTypes[i]).(*types.ObjectType)
+		if params, _ := functionParameters(arg); !ok || len(obj.CallSigs()) != 1 || len(params) == 0 {
+			return nil
+		}
+		taken = append(taken, unannotatedOf(arg, obj.CallSigs()[0].ParameterTypes)...)
+		callbacks.ParameterTypes = append(callbacks.ParameterTypes, sig.ParameterTypes[i])
+		got = append(got, argTypes[i])
+	}
+	if len(got) == 0 {
+		return nil
+	}
+	mentioned := &types.ObjectType{CallSignatures: []*types.Signature{{ParameterTypes: taken}}}
+	var wider map[*types.TypeParameter]types.Type
+	for tp, t := range solved {
+		if types.MentionsAnyTypeParameter(mentioned, map[*types.TypeParameter]types.Type{tp: nil}) {
+			continue
+		}
+		if wider == nil {
+			wider = c.solveTypeParameterConstraints(c.collectTypeParameterConstraints(callbacks, got))
+		}
+		if w, ok := wider[tp]; ok && (mentionsParameter(w) || !c.rel.IsAssignable(t, w) || c.rel.IsAssignable(w, t)) {
+			delete(wider, tp)
+		}
+	}
+	for tp := range wider {
+		if _, ok := solved[tp]; !ok || types.MentionsAnyTypeParameter(mentioned, map[*types.TypeParameter]types.Type{tp: nil}) {
+			delete(wider, tp)
+		}
+	}
+	return wider
+}
+
+// unannotatedOf are the parameter types of fn's contextual signature that a
+// parameter of fn without a type takes.
+func unannotatedOf(fn parser.Expression, context []types.Type) []types.Type {
+	params, _ := functionParameters(fn)
+	var taken []types.Type
+	i := 0
+	for _, p := range params {
+		if p == nil || p.IsThis {
+			continue
+		}
+		if p.TypeAnnotation == nil && i < len(context) {
+			taken = append(taken, context[i])
+		}
+		i++
+	}
+	return taken
 }
 
 // inferFromMember infers from a member of contextual type expected that was

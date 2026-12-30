@@ -62,6 +62,9 @@ func (r *Relation) relatedByVariance(g *GenericType, source, target []Type) (rel
 	if len(source) == 0 || len(source) != len(target) || len(source) != len(g.TypeParameters) {
 		return false, false
 	}
+	if slices.EqualFunc(source, target, sameArgument) {
+		return true, true
+	}
 	if r.variances.measuring[g] {
 		return true, true // tsc's Ternary.Unknown: what is being found out
 	}
@@ -79,6 +82,11 @@ func (r *Relation) relatedByVariance(g *GenericType, source, target []Type) (rel
 		}
 	}
 	return true, true
+}
+
+// sameArgument reports whether two type arguments are the same type.
+func sameArgument(a, b Type) bool {
+	return a == b || a != nil && b != nil && a.Equals(b)
 }
 
 func (r *Relation) argumentRelated(v variance, source, target Type) bool {

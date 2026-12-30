@@ -125,6 +125,7 @@ func (r *Relation) DeeplyWidenType(t Type) Type {
 			GenericArgs:         objType.GenericArgs,
 			OptionalProperties:  objType.OptionalProps(),
 			ReadOnlyProperties:  objType.ReadOnlyProps(),
+			StringKeys:          objType.StringKeyNames(),
 			WriteTypes:          objType.PropWriteTypes(),
 			CallSignatures:      objType.CallSigs(),
 			ConstructSignatures: objType.ConstructSigs(),
