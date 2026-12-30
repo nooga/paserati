@@ -58,6 +58,9 @@ var TypeofResultType = NewUnionType(
 // LiteralType represents a specific literal value used as a type.
 type LiteralType struct {
 	Value vm.Value // Holds the literal value (e.g., vm.Number(5), vm.String("hello"))
+	// Regular marks the type of an object literal's property that does not
+	// widen (`{ kind: "a" as const }`). It is not part of the type's identity.
+	Regular bool
 }
 
 func (lt *LiteralType) isType()        {}

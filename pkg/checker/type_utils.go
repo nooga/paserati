@@ -75,7 +75,7 @@ func evolvingArrayType(initializer parser.Expression, t types.Type) types.Type {
 // literal type computed: a fresh literal becomes a widening literal type.
 func (c *Checker) constLiteralType(initializer parser.Node, computed types.Type) types.Type {
 	lt, ok := computed.(*types.LiteralType)
-	if !ok || !isFreshLiteralExpression(initializer) {
+	if !ok || !c.literalWidens(initializer, lt) {
 		return computed
 	}
 	w := &types.LiteralType{Value: lt.Value}

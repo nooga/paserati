@@ -190,6 +190,9 @@ func (r *Relation) widenNested(t Type, depth int) Type {
 	if depth > 4 {
 		return t
 	}
+	if lit, ok := t.(*LiteralType); ok && lit.Regular {
+		return t
+	}
 	t = r.GetWidenedType(t)
 	obj, ok := t.(*ObjectType)
 	if !ok || obj.IsCallable() || len(obj.ConstructSigs()) > 0 || obj.ClassMeta != nil || obj.IsInterface {
