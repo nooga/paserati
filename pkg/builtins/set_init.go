@@ -28,8 +28,11 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 	}
 
 	// Create Set instance type with methods (using type parameters directly)
-	// forEach callback: (value: T, value2: T, set: Set<T>) => void
-	forEachCallbackType := types.NewSimpleFunction([]types.Type{tType, tType, setType}, types.Void)
+	// forEach(callbackfn: (value: T, value2: T, set: Set<T>) => void, thisArg?: any): void
+	forEachOf := func(set *types.GenericType) types.Type {
+		callback := types.NewSimpleFunction([]types.Type{tType, tType, types.NewInstantiatedType(set, []types.Type{tType})}, types.Void)
+		return types.NewOptionalFunction([]types.Type{callback, types.Any}, types.Void, []bool{false, true})
+	}
 
 	iteratorOf := func(t types.Type) types.Type {
 		return types.NewSimpleFunction(nil, types.NewInstantiatedType(ctx.iterators().Set, []types.Type{t}))
@@ -41,7 +44,7 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("has", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("clear", types.NewSimpleFunction([]types.Type{}, types.Void)).
-		WithProperty("forEach", types.NewSimpleFunction([]types.Type{forEachCallbackType}, types.Void)).
+		WithProperty("forEach", forEachOf(setType)).
 		WithProperty("keys", iteratorOf(tType)).
 		WithProperty("values", iteratorOf(tType)).
 		WithProperty("entries", iteratorOf(&types.TupleType{ElementTypes: []types.Type{tType, tType}})).
@@ -67,7 +70,7 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("has", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("clear", types.NewSimpleFunction([]types.Type{}, types.Void)).
-		WithProperty("forEach", types.NewSimpleFunction([]types.Type{forEachCallbackType}, types.Void)).
+		WithProperty("forEach", forEachOf(setType)).
 		WithProperty("keys", iteratorOf(tType)).
 		WithProperty("values", iteratorOf(tType)).
 		WithProperty("entries", iteratorOf(&types.TupleType{ElementTypes: []types.Type{tType, tType}})).
@@ -101,7 +104,7 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 	readonlyBody := types.NewObjectType()
 	for _, name := range setInstanceType.PropertyNames() {
 		switch name {
-		case "add", "delete", "clear":
+		case "add", "delete", "clear", "forEach":
 		default:
 			readonlyBody.WithProperty(name, setInstanceType.Props()[name])
 		}
@@ -109,6 +112,7 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 	readonlyBody.IsInterface = true
 	readonlyBody.GenericName, readonlyBody.GenericArgs = "ReadonlySet", []types.Type{tType}
 	readonlySet := &types.GenericType{Name: "ReadonlySet", TypeParameters: []*types.TypeParameter{tParam}, Body: readonlyBody}
+	readonlyBody.WithProperty("forEach", forEachOf(readonlySet))
 	if err := ctx.DefineTypeAlias("ReadonlySet", readonlySet); err != nil {
 		return err
 	}

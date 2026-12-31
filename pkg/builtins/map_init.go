@@ -103,7 +103,7 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 	readonlyBody := types.NewObjectType()
 	for _, name := range mapInstanceType.PropertyNames() {
 		switch name {
-		case "set", "delete", "clear", "getOrInsert", "getOrInsertComputed":
+		case "set", "delete", "clear", "getOrInsert", "getOrInsertComputed", "forEach":
 		default:
 			readonlyBody.WithProperty(name, mapInstanceType.Props()[name])
 		}
@@ -111,6 +111,9 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 	readonlyBody.IsInterface = true
 	readonlyBody.GenericName, readonlyBody.GenericArgs = "ReadonlyMap", []types.Type{kType, vType}
 	readonlyMap := &types.GenericType{Name: "ReadonlyMap", TypeParameters: mapType.TypeParameters, Body: readonlyBody}
+	readonlyBody.WithProperty("forEach", types.NewOptionalFunction(
+		[]types.Type{types.NewSimpleFunction([]types.Type{vType, kType, types.NewInstantiatedType(readonlyMap, []types.Type{kType, vType})}, types.Void), types.Any},
+		types.Void, []bool{false, true}))
 	if err := ctx.DefineTypeAlias("ReadonlyMap", readonlyMap); err != nil {
 		return err
 	}

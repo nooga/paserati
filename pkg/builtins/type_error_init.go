@@ -23,6 +23,7 @@ func (t *TypeErrorInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("message", types.String).
 		WithProperty("stack", types.String).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String))
+	typeErrorProtoType.OptionalProperties["stack"] = true
 
 	// Create TypeError constructor type
 	typeErrorCtorType := types.NewObjectType().
