@@ -67,10 +67,10 @@ func (c *Checker) checkArrayLiteral(node *parser.ArrayLiteral) {
 			elemType = stripReadonlyArrays(elemType)
 			if arrayType, isArray := elemType.(*types.ArrayType); isArray {
 				// Use the element type of the spread array
-				generalizedType := c.rel.DeeplyWidenType(arrayType.ElementType)
+				generalizedType := c.widenSpread(arrayType.ElementType)
 				generalizedElementTypes = append(generalizedElementTypes, generalizedType)
 			} else if c.isSpreadableIterableType(elemType) {
-				generalizedElementTypes = append(generalizedElementTypes, c.rel.DeeplyWidenType(c.getSpreadElementType(elemType)))
+				generalizedElementTypes = append(generalizedElementTypes, c.widenSpread(c.getSpreadElementType(elemType)))
 			} else if elemType == types.Any {
 				// Spread of 'any' contributes 'any' element type
 				generalizedElementTypes = append(generalizedElementTypes, types.Any)
@@ -106,6 +106,15 @@ func (c *Checker) checkArrayLiteral(node *parser.ArrayLiteral) {
 	if checkerDebug {
 		debugPrintf("// [Checker ArrayLit] Computed ElementType: %s, Full ArrayType: %s\n", finalElementType.String(), arrayType.String())
 	}
+}
+
+// widenSpread is the widened type of the elements a spread adds to an array
+// literal. A type parameter is not widened to its constraint.
+func (c *Checker) widenSpread(t types.Type) types.Type {
+	if _, ok := t.(*types.TypeParameterType); ok {
+		return t
+	}
+	return c.rel.DeeplyWidenType(t)
 }
 
 // checkArrayLiteralWithContext checks array literals with contextual type information

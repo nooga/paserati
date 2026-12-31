@@ -23,6 +23,7 @@ func (r *ReferenceErrorInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("message", types.String).
 		WithProperty("stack", types.String).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String))
+	referenceErrorProtoType.OptionalProperties["stack"] = true
 
 	// Create ReferenceError constructor type
 	referenceErrorCtorType := types.NewObjectType().

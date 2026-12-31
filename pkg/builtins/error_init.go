@@ -23,6 +23,7 @@ func (e *ErrorInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("message", types.String).
 		WithProperty("stack", types.String).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String))
+	errorProtoType.OptionalProperties["stack"] = true
 
 	// Allow arbitrary properties on Error instances (common JS pattern: err.code, etc.)
 	errorProtoType.Materialize()

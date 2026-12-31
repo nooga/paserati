@@ -23,6 +23,7 @@ func (s *SyntaxErrorInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("message", types.String).
 		WithProperty("stack", types.String).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String))
+	syntaxErrorProtoType.OptionalProperties["stack"] = true
 
 	// Create SyntaxError constructor type
 	syntaxErrorCtorType := types.NewObjectType().
