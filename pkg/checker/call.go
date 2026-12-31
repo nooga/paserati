@@ -2365,6 +2365,9 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		}
 
 	case *types.ArrayType:
+		if base := types.ArrayHeritage(argType); base != nil {
+			argType = types.ReadonlyInner(base)
+		}
 		// Array<T> matched against Array<U> or U[]
 		if aType, isArray := argType.(*types.ArrayType); isArray && aType.ElementType != types.Unknown {
 			// Recurse into element types (an empty literal `[]` carries no
@@ -2409,6 +2412,9 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		}
 
 	case *types.ObjectType:
+		if base := types.ArrayHeritage(argType); base != nil && len(pType.IndexSigs()) > 0 {
+			argType = types.ReadonlyInner(base) // an ArrayLike<T>
+		}
 		if element := types.ElementOf(argType); element != nil && !pType.IsCallable() {
 			return append(constraints, c.inferFromElements(pType, argType, element, seen)...)
 		}

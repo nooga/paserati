@@ -40,3 +40,29 @@ func ElementMethod(method, element Type) Type {
 	}
 	return NewInstantiatedType(g, []Type{element}).Substitute()
 }
+
+// ArrayHeritage is the array type an interface or class extends
+// (`interface Match extends Array<string>`), or nil.
+func ArrayHeritage(t Type) Type { return arrayHeritage(t, 0) }
+
+func arrayHeritage(t Type, depth int) Type {
+	obj, ok := t.(*ObjectType)
+	if !ok || depth > 20 {
+		return nil
+	}
+	for _, base := range obj.Bases() {
+		base = resolveBaseType(base)
+		inner := base
+		if ro, ok := base.(*ReadonlyType); ok {
+			inner = ro.InnerType
+		}
+		switch inner.(type) {
+		case *ArrayType, *TupleType:
+			return base
+		}
+		if found := arrayHeritage(base, depth+1); found != nil {
+			return found
+		}
+	}
+	return nil
+}

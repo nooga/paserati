@@ -63,11 +63,12 @@ func (c *Checker) superConstructSignatures(instance *types.ObjectType) []*types.
 // Map<string, number>`). Those are declared as functions that return the
 // generic instance type, so what they construct is made here; nil for any
 // other constructor.
-// FIXME: an array type is no object type here, so a class cannot have one as
-// its base: `extends Array<T>` has an any base.
 func (c *Checker) builtinBaseConstructor(ctor types.Type, args []types.Type) types.Type {
 	if constructsArray(ctor) {
-		return types.Any
+		if len(args) != 1 {
+			return types.Any
+		}
+		return c.arrayBaseConstructor(ctor.(*types.ObjectType), args[0])
 	}
 	instance := c.builtinGenericCtorResult(ctor, args, nil)
 	if instance == nil {
@@ -103,6 +104,21 @@ func (c *Checker) builtinBaseConstructor(ctor types.Type, args []types.Type) typ
 		sig = &types.Signature{ParameterTypes: []types.Type{types.NewSimpleFunction([]types.Type{resolve, reject}, types.Void)}, ReturnType: obj}
 	}
 	base.ConstructSignatures = []*types.Signature{sig}
+	return base
+}
+
+// arrayBaseConstructor is the constructor of `extends Array<elem>`.
+func (c *Checker) arrayBaseConstructor(from *types.ObjectType, elem types.Type) types.Type {
+	instance := c.arrayMembersObject(elem, false)
+	base := types.NewObjectType()
+	base.Materialize()
+	for _, member := range from.PropertyNames() {
+		base.SetProperty(member, from.Props()[member])
+	}
+	base.ConstructSignatures = []*types.Signature{
+		{ParameterTypes: []types.Type{types.Number}, ParameterNames: []string{"arrayLength"}, OptionalParams: []bool{true}, ReturnType: instance},
+		{ParameterNames: []string{"items"}, IsVariadic: true, RestParameterType: &types.ArrayType{ElementType: elem}, ReturnType: instance},
+	}
 	return base
 }
 

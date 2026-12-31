@@ -997,6 +997,11 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	if sourceIsObj && targetIsObj {
 		return r.objectAssignable(sourceObj, targetObj, true)
 	}
+	if sourceIsObj && (targetIsArray || IsReadonlyArrayLike(target)) {
+		if base := ArrayHeritage(source); base != nil {
+			return r.isAssignable(base, target)
+		}
+	}
 
 	// Readonly type handling
 	sourceReadonly, sourceIsReadonly := source.(*ReadonlyType)
@@ -1286,7 +1291,7 @@ func (r *Relation) InstantiateSignatureInContextOf(source, target *Signature) *S
 				infer(s.ElementType, ta.ElementType, depth+1)
 			}
 		case *ReadonlyType:
-			infer(s.InnerType, readonlyInner(tp), depth+1)
+			infer(s.InnerType, ReadonlyInner(tp), depth+1)
 		case *TupleType:
 			if tt, ok := tp.(*TupleType); ok && len(tt.ElementTypes) == len(s.ElementTypes) {
 				for i := range s.ElementTypes {
@@ -1406,8 +1411,8 @@ func (r *Relation) InstantiateSignatureInContextOf(source, target *Signature) *S
 	return out
 }
 
-// readonlyInner is t without a readonly around it.
-func readonlyInner(t Type) Type {
+// ReadonlyInner is what `readonly` applies to in t, or t itself.
+func ReadonlyInner(t Type) Type {
 	if ro, ok := t.(*ReadonlyType); ok {
 		return ro.InnerType
 	}
