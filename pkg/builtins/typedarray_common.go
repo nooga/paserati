@@ -9,7 +9,7 @@ import (
 	"github.com/nooga/paserati/pkg/vm"
 )
 
-func typedArrayInstanceType(elementType types.Type) *types.ObjectType {
+func typedArrayInstanceType(ctx *TypeContext, elementType types.Type) *types.ObjectType {
 	self := types.NewObjectType()
 	elementOrUndefined := types.NewUnionType(elementType, types.Undefined)
 	predicateType := types.NewOptionalFunction(
@@ -22,6 +22,10 @@ func typedArrayInstanceType(elementType types.Type) *types.ObjectType {
 		types.Any,
 		[]bool{false, true, true},
 	)
+
+	iteratorOf := func(t types.Type) types.Type {
+		return types.NewSimpleFunction(nil, types.NewInstantiatedType(ctx.iterators().Array, []types.Type{t}))
+	}
 
 	return self.
 		WithProperty("buffer", types.Any).
@@ -57,11 +61,10 @@ func typedArrayInstanceType(elementType types.Type) *types.ObjectType {
 		WithProperty("join", types.NewOptionalFunction([]types.Type{types.String}, types.String, []bool{true})).
 		WithProperty("toLocaleString", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, types.String, []bool{true, true})).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String)).
-		WithProperty("entries", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("keys", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("values", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("__COMPUTED_PROPERTY__", types.NewSimpleFunction(nil,
-			types.NewInstantiatedType(types.IterableIteratorGeneric, []types.Type{elementType})))
+		WithProperty("entries", iteratorOf(&types.TupleType{ElementTypes: []types.Type{types.Number, elementType}})).
+		WithProperty("keys", iteratorOf(types.Number)).
+		WithProperty("values", iteratorOf(elementType)).
+		WithProperty("__COMPUTED_PROPERTY__", iteratorOf(elementType)) // [Symbol.iterator]()
 }
 
 // ValidateTypedArrayByteOffset converts byteOffset to integer (calling valueOf if needed)

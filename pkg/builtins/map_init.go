@@ -31,6 +31,9 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 
 	// Create Map instance type with methods (using type parameters directly)
 	computeValueType := types.NewSimpleFunction([]types.Type{kType}, vType)
+	iteratorOf := func(t types.Type) types.Type {
+		return types.NewSimpleFunction(nil, types.NewInstantiatedType(ctx.iterators().Map, []types.Type{t}))
+	}
 	mapInstanceType := types.NewObjectType()
 	// set returns the collection itself, for chaining.
 	mapInstanceType.
@@ -43,11 +46,11 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("clear", types.NewSimpleFunction([]types.Type{}, types.Void)).
 		WithProperty("forEach", types.NewOptionalFunction(
 			[]types.Type{types.NewSimpleFunction([]types.Type{vType, kType, mapInstanceType}, types.Void), types.Any},
-																												types.Void, []bool{false, true})).
-		WithProperty("keys", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                                                                                // IterableIterator<K>
-		WithProperty("values", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                                                                              // IterableIterator<V>
-		WithProperty("entries", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                                                                             // IterableIterator<[K, V]>
-		WithProperty("__COMPUTED_PROPERTY__", types.NewSimpleFunction(nil, types.NewInstantiatedType(types.IterableIteratorGeneric, []types.Type{&types.TupleType{ElementTypes: []types.Type{kType, vType}}}))). // [Symbol.iterator]()
+			types.Void, []bool{false, true})).
+		WithProperty("keys", iteratorOf(kType)).
+		WithProperty("values", iteratorOf(vType)).
+		WithProperty("entries", iteratorOf(&types.TupleType{ElementTypes: []types.Type{kType, vType}})).
+		WithProperty("__COMPUTED_PROPERTY__", iteratorOf(&types.TupleType{ElementTypes: []types.Type{kType, vType}})). // [Symbol.iterator]()
 		WithProperty("size", types.Number)
 
 	// Now set the body of the generic type
@@ -69,10 +72,10 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("forEach", types.NewOptionalFunction(
 			[]types.Type{types.NewSimpleFunction([]types.Type{vType, kType, mapType}, types.Void), types.Any},
 			types.Void, []bool{false, true})).
-		WithProperty("keys", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("values", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("entries", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("__COMPUTED_PROPERTY__", types.NewSimpleFunction(nil, types.NewInstantiatedType(types.IterableIteratorGeneric, []types.Type{&types.TupleType{ElementTypes: []types.Type{kType, vType}}}))).
+		WithProperty("keys", iteratorOf(kType)).
+		WithProperty("values", iteratorOf(vType)).
+		WithProperty("entries", iteratorOf(&types.TupleType{ElementTypes: []types.Type{kType, vType}})).
+		WithProperty("__COMPUTED_PROPERTY__", iteratorOf(&types.TupleType{ElementTypes: []types.Type{kType, vType}})). // [Symbol.iterator]()
 		WithProperty("size", types.Number)
 
 	// Register map primitive prototype
@@ -98,13 +101,15 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 
 	// ReadonlyMap<K, V>: Map<K, V> without the mutating methods
 	readonlyBody := types.NewObjectType()
-	for name, propType := range mapInstanceType.Props() {
+	for _, name := range mapInstanceType.PropertyNames() {
 		switch name {
 		case "set", "delete", "clear", "getOrInsert", "getOrInsertComputed":
 		default:
-			readonlyBody.WithProperty(name, propType)
+			readonlyBody.WithProperty(name, mapInstanceType.Props()[name])
 		}
 	}
+	readonlyBody.IsInterface = true
+	readonlyBody.GenericName, readonlyBody.GenericArgs = "ReadonlyMap", []types.Type{kType, vType}
 	readonlyMap := &types.GenericType{Name: "ReadonlyMap", TypeParameters: mapType.TypeParameters, Body: readonlyBody}
 	if err := ctx.DefineTypeAlias("ReadonlyMap", readonlyMap); err != nil {
 		return err

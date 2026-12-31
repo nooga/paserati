@@ -17,7 +17,7 @@ func (u *Uint8ClampedArrayInitializer) Priority() int {
 
 func (u *Uint8ClampedArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Uint8ClampedArray.prototype type
-	uint8ClampedArrayProtoType := typedArrayInstanceType(types.Number)
+	uint8ClampedArrayProtoType := typedArrayInstanceType(ctx, types.Number)
 
 	// Create Uint8ClampedArray constructor type with multiple overloads
 	uint8ClampedArrayCtorType := types.NewObjectType().

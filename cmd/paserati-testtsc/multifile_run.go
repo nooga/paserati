@@ -117,6 +117,7 @@ func tscCheckOptions(opts Options) driver.CheckOptions {
 		StrictNullChecks:             strictNullChecksEnabled(opts),
 		StrictFunctionTypes:          strictFunctionTypesEnabled(opts),
 		StrictPropertyInitialization: strictPropertyInitEnabled(opts),
+		StrictBuiltinIteratorReturn:  opts.strictFamily("strictbuiltiniteratorreturn"),
 		NoImplicitAny:                opts.strictFamily("noimplicitany"),
 		NoImplicitOverride:           noImplicitOverrideEnabled(opts),
 		AlwaysStrict:                 alwaysStrictEnabled(opts),

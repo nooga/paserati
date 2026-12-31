@@ -100,3 +100,116 @@ func makeIterationGenerics() (*GenericType, *GenericType, *GenericType) {
 
 	return iteratorGeneric, iterableGeneric, iterIterGeneric
 }
+
+// IteratorObjectGeneric is lib.es2015.iterable's IteratorObject<T, TReturn =
+// unknown, TNext = unknown> with the helper methods lib.es2025.iterator adds.
+var IteratorObjectGeneric = makeIteratorObject()
+
+// CollectionIterators are the iterators the built-in collections return. Each
+// extends IteratorObject<T, BuiltinIteratorReturn, unknown>.
+type CollectionIterators struct {
+	Array, Map, Set, String *GenericType
+}
+
+// The collections' iterators under strictBuiltinIteratorReturn, where
+// BuiltinIteratorReturn is undefined, and without it, where it is any.
+var (
+	StrictIterators = makeCollectionIterators(Undefined)
+	LooseIterators  = makeCollectionIterators(Any)
+)
+
+func makeCollectionIterators(ret Type) *CollectionIterators {
+	return &CollectionIterators{
+		Array:  makeBuiltinIterator("ArrayIterator", ret),
+		Map:    makeBuiltinIterator("MapIterator", ret),
+		Set:    makeBuiltinIterator("SetIterator", ret),
+		String: makeBuiltinIterator("StringIterator", ret),
+	}
+}
+
+func makeIteratorObject() *GenericType {
+	t, ret, next := NewTypeParameter("T", 0, nil), NewTypeParameter("TReturn", 1, nil), NewTypeParameter("TNext", 2, nil)
+	ret.Default, next.Default = Unknown, Unknown
+	args := []Type{&TypeParameterType{Parameter: t}, &TypeParameterType{Parameter: ret}, &TypeParameterType{Parameter: next}}
+	g := &GenericType{Name: "IteratorObject", TypeParameters: []*TypeParameter{t, ret, next}}
+	body := NewObjectType()
+	addIteratorProtocol(body, args[0], args[1], args[2], NewInstantiatedType(g, args))
+	addIteratorHelpers(body, args[0], g)
+	body.IsInterface = true
+	body.GenericName, body.GenericArgs = g.Name, args
+	g.Body = body
+	return g
+}
+
+func makeBuiltinIterator(name string, ret Type) *GenericType {
+	t := NewTypeParameter("T", 0, nil)
+	tT := &TypeParameterType{Parameter: t}
+	g := &GenericType{Name: name, TypeParameters: []*TypeParameter{t}}
+	body := NewObjectType()
+	addIteratorProtocol(body, tT, ret, Unknown, NewInstantiatedType(g, []Type{tT}))
+	addIteratorHelpers(body, tT, IteratorObjectGeneric)
+	body.IsInterface = true
+	body.GenericName, body.GenericArgs = name, []Type{tT}
+	g.Body = body
+	return g
+}
+
+// addIteratorProtocol gives o next, return and throw, and the
+// [Symbol.iterator] that returns self.
+func addIteratorProtocol(o *ObjectType, t, ret, next, self Type) {
+	o.WithProperty("next", NewOptionalFunction([]Type{next}, IteratorResultOf(t, ret), []bool{true}))
+	o.WithProperty("return", NewOptionalFunction([]Type{ret}, IteratorResultOf(t, ret), []bool{true}))
+	o.WithProperty("throw", NewOptionalFunction([]Type{Any}, IteratorResultOf(t, ret), []bool{true}))
+	o.OptionalProperties["return"], o.OptionalProperties["throw"] = true, true
+	o.WithProperty("__COMPUTED_PROPERTY__", NewSimpleFunction(nil, self))
+}
+
+// addIteratorHelpers gives o the iterator helper methods over elements of
+// type t. object is the generic IteratorObject.
+func addIteratorHelpers(o *ObjectType, t Type, object *GenericType) {
+	objectOf := func(t Type) Type { return NewInstantiatedType(object, []Type{t, Undefined, Unknown}) }
+	param := func(name string, constraint Type) (*TypeParameter, Type) {
+		p := &TypeParameter{Name: name, Constraint: constraint}
+		return p, &TypeParameterType{Parameter: p}
+	}
+	callback := func(ret Type) Type {
+		return NewFunctionType(&Signature{ParameterNames: []string{"value", "index"}, ParameterTypes: []Type{t, Number}, ReturnType: ret})
+	}
+	method := func(name string, sigs ...*Signature) {
+		o.WithProperty(name, &ObjectType{CallSignatures: sigs})
+	}
+	taking := func(params []string, paramTypes []Type, ret Type, of ...*TypeParameter) *Signature {
+		return &Signature{TypeParameters: of, ParameterNames: params, ParameterTypes: paramTypes, ReturnType: ret}
+	}
+
+	u, uT := param("U", nil)
+	method("map", taking([]string{"callbackfn"}, []Type{callback(uT)}, objectOf(uT), u))
+	s, sT := param("S", t)
+	is := &TypePredicateType{ParameterName: "value", Type: sT}
+	method("filter",
+		taking([]string{"predicate"}, []Type{callback(is)}, objectOf(sT), s),
+		taking([]string{"predicate"}, []Type{callback(Unknown)}, objectOf(t)))
+	method("take", taking([]string{"limit"}, []Type{Number}, objectOf(t)))
+	method("drop", taking([]string{"count"}, []Type{Number}, objectOf(t)))
+	m, mT := param("U", nil)
+	method("flatMap", taking([]string{"callback"}, []Type{callback(NewUnionType(
+		NewInstantiatedType(IteratorGeneric, []Type{mT, Unknown, Undefined}),
+		NewInstantiatedType(IterableGeneric, []Type{mT, Unknown, Undefined})))}, objectOf(mT), m))
+	reducer := func(acc Type) Type {
+		return NewFunctionType(&Signature{ParameterNames: []string{"previousValue", "currentValue", "currentIndex"},
+			ParameterTypes: []Type{acc, t, Number}, ReturnType: acc})
+	}
+	r, rT := param("U", nil)
+	method("reduce",
+		taking([]string{"callbackfn"}, []Type{reducer(t)}, t),
+		taking([]string{"callbackfn", "initialValue"}, []Type{reducer(t), t}, t),
+		taking([]string{"callbackfn", "initialValue"}, []Type{reducer(rT), rT}, rT, r))
+	method("toArray", taking(nil, nil, &ArrayType{ElementType: t}))
+	method("forEach", taking([]string{"callbackfn"}, []Type{callback(Void)}, Void))
+	method("some", taking([]string{"predicate"}, []Type{callback(Unknown)}, Boolean))
+	method("every", taking([]string{"predicate"}, []Type{callback(Unknown)}, Boolean))
+	f, fT := param("S", t)
+	method("find",
+		taking([]string{"predicate"}, []Type{callback(&TypePredicateType{ParameterName: "value", Type: fT})}, NewUnionType(fT, Undefined), f),
+		taking([]string{"predicate"}, []Type{callback(Unknown)}, NewUnionType(t, Undefined)))
+}

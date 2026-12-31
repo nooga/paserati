@@ -34,10 +34,36 @@ type TypeContext struct {
 	// Store prototype types for primitives (for checker's getBuiltinType)
 	SetPrimitivePrototype func(primitiveName string, prototypeType *types.ObjectType)
 
+	// looseIteratorReturn: see LooseIteratorReturn.
+	looseIteratorReturn bool
+
 	// streams holds the Web Streams typings the stream initializers share.
 	streams              *streamTypeSet
 	streamAliasesDefined bool
 }
+
+// iterators are the iterator types of the built-in collections.
+func (ctx *TypeContext) iterators() *types.CollectionIterators {
+	if ctx.looseIteratorReturn {
+		return types.LooseIterators
+	}
+	return types.StrictIterators
+}
+
+// LooseIteratorReturn, before the other initializers, types the collections'
+// iterators as without strictBuiltinIteratorReturn: what they return when
+// done is any, not undefined.
+type LooseIteratorReturn struct{}
+
+func (LooseIteratorReturn) Name() string  { return "LooseIteratorReturn" }
+func (LooseIteratorReturn) Priority() int { return -1 }
+
+func (LooseIteratorReturn) InitTypes(ctx *TypeContext) error {
+	ctx.looseIteratorReturn = true
+	return nil
+}
+
+func (LooseIteratorReturn) InitRuntime(ctx *RuntimeContext) error { return nil }
 
 // RuntimeContext provides everything needed for runtime initialization
 type RuntimeContext struct {

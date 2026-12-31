@@ -32,6 +32,7 @@ type CheckOptions struct {
 	StrictFunctionTypes          bool
 	StrictPropertyInitialization bool
 	StrictBindCallApply          bool
+	StrictBuiltinIteratorReturn  bool
 	NoImplicitAny                bool
 	NoImplicitThis               bool
 	UseUnknownInCatchVariables   bool
@@ -89,6 +90,7 @@ func DefaultCheckOptions() CheckOptions {
 		StrictFunctionTypes:          true,
 		StrictPropertyInitialization: true,
 		StrictBindCallApply:          true,
+		StrictBuiltinIteratorReturn:  true,
 		NoImplicitAny:                true,
 		NoImplicitThis:               true,
 		UseUnknownInCatchVariables:   true,
@@ -205,6 +207,9 @@ func (p *Paserati) CheckFilesWithOptions(files []string, opts CheckOptions) []Fi
 	initializers := opts.Initializers
 	if initializers == nil {
 		initializers = builtins.GetStandardInitializers()
+	}
+	if !opts.StrictBuiltinIteratorReturn {
+		initializers = append([]builtins.BuiltinInitializer{builtins.LooseIteratorReturn{}}, initializers...)
 	}
 	builtinEnv := checker.NewBuiltinEnvironment(initializers)
 	p.moduleLoader.SetCheckerFactory(func() modules.TypeChecker {

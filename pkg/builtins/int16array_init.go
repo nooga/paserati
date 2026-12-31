@@ -11,7 +11,7 @@ func (i *Int16ArrayInitializer) Name() string  { return "Int16Array" }
 func (i *Int16ArrayInitializer) Priority() int { return 422 }
 
 func (i *Int16ArrayInitializer) InitTypes(ctx *TypeContext) error {
-	proto := typedArrayInstanceType(types.Number)
+	proto := typedArrayInstanceType(ctx, types.Number)
 
 	ctor := types.NewObjectType().
 		WithSimpleCallSignature([]types.Type{types.Number}, proto).

@@ -114,7 +114,7 @@ func (u *UtilityTypesInitializer) registerRequiredType(ctx *TypeContext) {
 		ConstraintType:   keyofT,
 		ValueType:        indexedAccess,
 		OptionalModifier: "-", // Remove optionality
-		ReadonlyModifier: "", // No readonly modifier
+		ReadonlyModifier: "",  // No readonly modifier
 	}
 
 	// Create the generic type

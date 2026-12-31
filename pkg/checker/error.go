@@ -19,6 +19,7 @@ func (c *Checker) addError(node parser.Node, message string) {
 // really is the same one. Pass "" for diagnostics with no TypeScript
 // equivalent, or ones not mapped yet.
 func (c *Checker) addErrorWithCode(node parser.Node, code string, message string) {
+	c.reports++
 	token := parser.GetTokenFromNode(node)
 	// tsc keeps one copy of identical diagnostics; re-visiting a node
 	// (overload resolution, spread arguments, ...) must not duplicate them.

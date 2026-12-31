@@ -2253,24 +2253,7 @@ func (r *Relation) apparentMembersAssignable(source Type, tgt *ObjectType) bool 
 	// array, a tuple or a string.
 	if sigs := tgt.IndexSigs(); len(sigs) > 0 {
 		var element Type
-		switch src := source.(type) {
-		case *ArrayType:
-			element = src.ElementType
-		case *TupleType:
-			elements := append([]Type(nil), src.ElementTypes...)
-			if src.RestElementType != nil {
-				if rest, ok := src.RestElementType.(*ArrayType); ok {
-					elements = append(elements, rest.ElementType)
-				}
-			}
-			element = NewUnionType(elements...)
-		default:
-			if source == String {
-				element = String
-			} else if lit, ok := source.(*LiteralType); ok && lit.Value.Type() == vm.TypeString {
-				element = String
-			}
-		}
+		element = ElementOf(source)
 		if element == nil {
 			return false
 		}
@@ -2318,8 +2301,11 @@ func (r *Relation) apparentMembersAssignable(source Type, tgt *ObjectType) bool 
 		return false
 	}
 	var element Type
-	if arr, ok := source.(*ArrayType); ok {
-		element = arr.ElementType
+	if kind == "array" {
+		element = ElementOf(source)
+		if element == Unknown {
+			element = Never // an empty array literal
+		}
 	}
 	members := r.PrimitivePrototypeMembers(kind, element)
 	if members == nil {
@@ -2342,6 +2328,7 @@ func (r *Relation) apparentMembersAssignable(source Type, tgt *ObjectType) bool 
 		if !ok {
 			return false
 		}
+		have = ElementMethod(have, element)
 		if _, generic := have.(*GenericType); generic || want == nil {
 			continue
 		}

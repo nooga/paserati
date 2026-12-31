@@ -118,6 +118,10 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 	// ownElements: the literal is typed by its own elements when they don't
 	// fit the context, and whoever uses the literal relates the whole of it.
 	ownElements := context.Asserted || context.OneOf || context.OfParameter
+	ofIterable := false
+	if elem := iterableElementContext(expectedType); elem != nil {
+		expectedType, ownElements, ofIterable = &types.ArrayType{ElementType: elem}, true, true
+	}
 	if checkerDebug {
 		debugPrintf("// [Checker ArrayLitContext] Expected type: %T (%s)\n", expectedType, expectedType.String())
 	}
@@ -357,7 +361,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 			}
 		}
 
-		if !fits || context.OfParameter && len(node.Elements) > 0 {
+		if !fits || (context.OfParameter || ofIterable) && len(node.Elements) > 0 {
 			// An asserted literal keeps the type of its elements, for the
 			// assertion to compare.
 			var elems []types.Type
@@ -366,7 +370,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 				if _, isSpread := e.(*parser.SpreadElement); isSpread {
 					t = c.getSpreadElementType(t)
 				}
-				elems = append(elems, c.rel.DeeplyWidenType(t))
+				elems = append(elems, c.widenKept(c.keepContextLiterals(t, arrayType.ElementType, 0)))
 			}
 			node.SetComputedType(&types.ArrayType{ElementType: types.NewUnionType(elems...)})
 			return
@@ -1797,7 +1801,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 	}
 
 	// 1. Visit the object part
-	errorsBefore := len(c.errors)
+	reportsBefore := c.reports
 	c.visit(node.Object)
 	objectType := node.Object.GetComputedType()
 	if objectType == nil {
@@ -2521,7 +2525,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 
 	// A failed property access has TypeScript's errorType (any-like), which
 	// suppresses follow-on diagnostics; never would cascade into bogus errors.
-	if resultType == types.Never && len(c.errors) > errorsBefore {
+	if resultType == types.Never && c.reports > reportsBefore {
 		resultType = types.Any
 	}
 
@@ -4195,6 +4199,10 @@ func (c *Checker) checkYieldExpression(node *parser.YieldExpression) {
 	}
 
 setYieldedType:
+	// An async generator yields what the values given to it are fulfilled with.
+	if c.inAsyncFunction && yieldedType != nil {
+		yieldedType = c.getAwaitedType(yieldedType)
+	}
 	// A yielded value must be assignable to the yield type the generator's
 	// return annotation declares (a bare yield yields undefined).
 	if declaredYield != nil && !node.Delegate && yieldedType != nil && !c.isAssignableWithExpansion(yieldedType, declaredYield) {

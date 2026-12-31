@@ -349,7 +349,7 @@ func TestOptionsStrictFamilyDefaults(t *testing.T) {
 
 func TestUnsupportedOptions(t *testing.T) {
 	got := unsupportedOptionsFor(Options{"strict": "false", "target": "ES5", "noimplicitany": "false", "alwaysstrict": "true", "noemit": "true", "filename": "", "nounusedlocals": "true"})
-	want := []string{"nounusedlocals=true", "strict(partial)"}
+	want := []string{"nounusedlocals=true"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("unsupportedOptionsFor = %v, want %v", got, want)
 	}

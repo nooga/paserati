@@ -371,20 +371,8 @@ func (s *StringInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("constructor", types.Any) // Avoid circular reference, use Any for constructor property
 	stringProtoType = annexBStringProtoTypes(stringProtoType)
 
-	// Add Symbol.iterator to string prototype type to make strings iterable
-	// Get the Iterator<T> generic type if available (use internal name)
-	if iteratorType, found := ctx.GetType("__IteratorGeneric__"); found {
-		if iteratorGeneric, ok := iteratorType.(*types.GenericType); ok {
-			// Create Iterator<string> type for strings
-			iteratorOfString := &types.InstantiatedType{
-				Generic:       iteratorGeneric,
-				TypeArguments: []types.Type{types.String},
-			}
-			// Add [Symbol.iterator](): Iterator<string> method (computed symbol key in types)
-			stringProtoType = stringProtoType.WithProperty("__COMPUTED_PROPERTY__",
-				types.NewSimpleFunction([]types.Type{}, iteratorOfString.Substitute()))
-		}
-	}
+	stringProtoType.WithProperty("__COMPUTED_PROPERTY__", // [Symbol.iterator]()
+		types.NewSimpleFunction(nil, types.NewInstantiatedType(ctx.iterators().String, []types.Type{types.String})))
 
 	// Register string primitive prototype
 	ctx.SetPrimitivePrototype("string", stringProtoType)

@@ -619,6 +619,11 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 					if len(callSigs) > 0 {
 						returnType := callSigs[0].ReturnType
 						debugPrintf("// [Checker resolveTypeAnno Ident] Found callable constructor type '%s', using return type: %T\n", node.Value, returnType)
+						if generic, ok := returnType.(*types.GenericType); ok {
+							// `Promise` without its type argument.
+							c.typeRefNode = node
+							return c.instantiateGenericType(generic, []types.Type{}, []parser.Expression{})
+						}
 						return returnType
 					}
 				}
@@ -2032,6 +2037,9 @@ func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArg
 				debugPrintf("// [Checker] Using default type '%s' for parameter '%s'\n",
 					typeParam.Default.String(), typeParam.Name)
 			}
+		} else if c.inJavaScriptFile() && !c.noImplicitAny {
+			// A JSDoc type may leave them out.
+			finalTypeArgs[i] = types.Any
 		} else {
 			// Error: no type argument provided and no default (TS2314 / TS2707)
 			minArgs := len(genericType.TypeParameters)
@@ -2342,10 +2350,17 @@ func (c *Checker) substituteIn(t types.Type, substitution map[string]types.Type,
 			args[k] = c.substituteTypesWithVisited(arg, substitution, visited)
 			changed = changed || args[k] != arg
 		}
+		ref := typ
+		if changed {
+			ref = &types.GenericTypeAliasForwardReference{AliasName: typ.AliasName, TypeArguments: args, Scope: typ.Scope}
+		}
+		if awaited := c.awaitedReference(ref); awaited != nil && !awaitsInference(ref) {
+			return awaited
+		}
 		if !changed {
 			return typ
 		}
-		return c.settleNoInfer(&types.GenericTypeAliasForwardReference{AliasName: typ.AliasName, TypeArguments: args, Scope: typ.Scope})
+		return c.settleNoInfer(ref)
 	case *types.ReadonlyType:
 		inner := c.substituteTypesWithVisited(typ.InnerType, substitution, visited)
 		if inner == typ.InnerType {

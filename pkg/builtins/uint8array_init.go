@@ -20,7 +20,7 @@ func (u *Uint8ArrayInitializer) Priority() int {
 
 func (u *Uint8ArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Uint8Array.prototype type
-	uint8ArrayProtoType := typedArrayInstanceType(types.Number).
+	uint8ArrayProtoType := typedArrayInstanceType(ctx, types.Number).
 		WithProperty("toBase64", types.NewOptionalFunction([]types.Type{types.Any}, types.String, []bool{true})).
 		WithProperty("toHex", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("setFromBase64", types.NewOptionalFunction([]types.Type{types.String, types.Any}, types.Any, []bool{false, true})).

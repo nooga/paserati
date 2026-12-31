@@ -31,6 +31,9 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 	// forEach callback: (value: T, value2: T, set: Set<T>) => void
 	forEachCallbackType := types.NewSimpleFunction([]types.Type{tType, tType, setType}, types.Void)
 
+	iteratorOf := func(t types.Type) types.Type {
+		return types.NewSimpleFunction(nil, types.NewInstantiatedType(ctx.iterators().Set, []types.Type{t}))
+	}
 	setInstanceType := types.NewObjectType()
 	// add returns the collection itself, for chaining.
 	setInstanceType.
@@ -39,10 +42,10 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("clear", types.NewSimpleFunction([]types.Type{}, types.Void)).
 		WithProperty("forEach", types.NewSimpleFunction([]types.Type{forEachCallbackType}, types.Void)).
-		WithProperty("keys", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                           // IterableIterator<T>
-		WithProperty("values", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                         // IterableIterator<T>
-		WithProperty("entries", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                        // IterableIterator<[T, T]>
-		WithProperty("__COMPUTED_PROPERTY__", types.NewSimpleFunction(nil, types.NewInstantiatedType(types.IterableIteratorGeneric, []types.Type{tType}))). // [Symbol.iterator]()
+		WithProperty("keys", iteratorOf(tType)).
+		WithProperty("values", iteratorOf(tType)).
+		WithProperty("entries", iteratorOf(&types.TupleType{ElementTypes: []types.Type{tType, tType}})).
+		WithProperty("__COMPUTED_PROPERTY__", iteratorOf(tType)). // [Symbol.iterator]()
 		// ES2024 Set methods
 		WithProperty("union", types.NewSimpleFunction([]types.Type{setType}, setType)).
 		WithProperty("intersection", types.NewSimpleFunction([]types.Type{setType}, setType)).
@@ -65,10 +68,10 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("clear", types.NewSimpleFunction([]types.Type{}, types.Void)).
 		WithProperty("forEach", types.NewSimpleFunction([]types.Type{forEachCallbackType}, types.Void)).
-		WithProperty("keys", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("values", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("entries", types.NewSimpleFunction([]types.Type{}, types.Any)).
-		WithProperty("__COMPUTED_PROPERTY__", types.NewSimpleFunction(nil, types.NewInstantiatedType(types.IterableIteratorGeneric, []types.Type{tType}))).
+		WithProperty("keys", iteratorOf(tType)).
+		WithProperty("values", iteratorOf(tType)).
+		WithProperty("entries", iteratorOf(&types.TupleType{ElementTypes: []types.Type{tType, tType}})).
+		WithProperty("__COMPUTED_PROPERTY__", iteratorOf(tType)). // [Symbol.iterator]()
 		WithProperty("union", types.NewSimpleFunction([]types.Type{setType}, setType)).
 		WithProperty("intersection", types.NewSimpleFunction([]types.Type{setType}, setType)).
 		WithProperty("difference", types.NewSimpleFunction([]types.Type{setType}, setType)).
@@ -96,13 +99,15 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 
 	// ReadonlySet<T>: Set<T> without the mutating methods
 	readonlyBody := types.NewObjectType()
-	for name, propType := range setInstanceType.Props() {
+	for _, name := range setInstanceType.PropertyNames() {
 		switch name {
 		case "add", "delete", "clear":
 		default:
-			readonlyBody.WithProperty(name, propType)
+			readonlyBody.WithProperty(name, setInstanceType.Props()[name])
 		}
 	}
+	readonlyBody.IsInterface = true
+	readonlyBody.GenericName, readonlyBody.GenericArgs = "ReadonlySet", []types.Type{tType}
 	readonlySet := &types.GenericType{Name: "ReadonlySet", TypeParameters: []*types.TypeParameter{tParam}, Body: readonlyBody}
 	if err := ctx.DefineTypeAlias("ReadonlySet", readonlySet); err != nil {
 		return err
