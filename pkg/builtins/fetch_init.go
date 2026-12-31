@@ -137,22 +137,25 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("json", types.NewSimpleFunction([]types.Type{}, types.Any)).        // Returns Promise<any>
 		WithProperty("text", types.NewSimpleFunction([]types.Type{}, types.Any))         // Returns Promise<string>
 
+	_, urlType := urlTypes()
+	stringOrURL := types.NewUnionType(types.String, urlType)
+
 	// Request constructor type
 	requestConstructorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.String}, requestType).                  // Request(url)
-		WithSimpleCallSignature([]types.Type{types.String, requestInitType}, requestType). // Request(url, init)
-		WithSimpleCallSignature([]types.Type{requestType}, requestType).                   // Request(request)
-		WithSimpleCallSignature([]types.Type{requestType, requestInitType}, requestType).  // Request(request, init)
+		WithSimpleCallSignature([]types.Type{stringOrURL}, requestType).                  // Request(url)
+		WithSimpleCallSignature([]types.Type{stringOrURL, requestInitType}, requestType). // Request(url, init)
+		WithSimpleCallSignature([]types.Type{requestType}, requestType).                  // Request(request)
+		WithSimpleCallSignature([]types.Type{requestType, requestInitType}, requestType). // Request(request, init)
 		WithProperty("prototype", requestType)
 
 	if err := ctx.DefineGlobal("Request", requestConstructorType); err != nil {
 		return err
 	}
 
-	// fetch function type: (url: string | Request, init?: RequestInit) => Promise<Response>
+	// fetch function type: (url: string | URL | Request, init?: RequestInit) => Promise<Response>
 	// Second parameter is optional
 	fetchType := types.NewOptionalFunction(
-		[]types.Type{types.NewUnionType(types.String, requestType), requestInitType},
+		[]types.Type{types.NewUnionType(types.String, urlType, requestType), requestInitType},
 		types.Any,
 		[]bool{false, true}, // url/request is required, init is optional
 	)
