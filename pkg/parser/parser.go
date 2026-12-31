@@ -8913,6 +8913,13 @@ func (p *Parser) parseSwitchCase() *SwitchCase {
 	return caseClause
 }
 
+// typeKeywords are the types TypeScript spells with a keyword, of those lexed
+// as identifiers.
+var typeKeywords = map[string]bool{
+	"any": true, "bigint": true, "boolean": true, "never": true, "number": true,
+	"object": true, "string": true, "symbol": true, "unknown": true,
+}
+
 // --- NEW: parseTypeIdentifier used for simple type names ---
 // This function ONLY parses an identifier and returns it. It does not check for '=>'.
 func (p *Parser) parseTypeIdentifier() Expression {
@@ -8953,6 +8960,11 @@ func (p *Parser) parseTypeIdentifier() Expression {
 
 	// Save the identifier
 	ident := &Identifier{Token: p.curToken, Value: p.curToken.Literal}
+
+	// A keyword takes no type arguments: `x as number < 2` compares.
+	if typeKeywords[ident.Value] && !p.peekTokenIs(lexer.DOT) {
+		return ident
+	}
 
 	// Check if this could be a generic type reference.
 	// Per TypeScript ASI: '<' must be on the same line as the identifier.

@@ -1,6 +1,8 @@
 package checker
 
 import (
+	"slices"
+
 	"github.com/nooga/paserati/pkg/types"
 	"github.com/nooga/paserati/pkg/vm"
 )
@@ -11,8 +13,24 @@ import (
 // any-typed here (a use that reaches a missing runtime global fails when it
 // runs, not when it is checked).
 
+// hostGlobals are the names lib.dom declares as both a type and a value that
+// server runtimes have as well, so ordinary programs use them.
+var hostGlobals = []string{
+	"EventTarget", "ErrorEvent", "WebAssembly",
+	"BroadcastChannel", "MessageChannel", "MessagePort",
+	"TransformStreamDefaultController", "WritableStreamDefaultController", "WritableStreamDefaultWriter",
+	"ReadableStreamDefaultReader", "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest",
+	"ReadableByteStreamController", "ReadableStreamDefaultController",
+	"ByteLengthQueuingStrategy", "CountQueuingStrategy",
+	"TextEncoderStream", "TextDecoderStream", "CompressionStream", "DecompressionStream",
+	"Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver",
+	"PerformanceObserverEntryList", "PerformanceResourceTiming", "URLPattern",
+	"Crypto", "CryptoKey", "SubtleCrypto", "Navigator", "Storage",
+}
+
 // ambientValueGlobals are `declare var`/`declare function` names from lib.dom.
 var ambientValueGlobals = []string{
+	"crypto",
 	"window", "self", "document", "navigator", "location", "history", "screen",
 	"localStorage", "sessionStorage", "performance", "frames", "parent", "top",
 	"setTimeout", "clearTimeout", "setInterval", "clearInterval",
@@ -35,7 +53,10 @@ var ambientTypeGlobals = []string{
 	"PropertyDescriptorMap",
 	"ArrayBufferLike", "ArrayBufferView", "CallableFunction", "NewableFunction",
 	"PromiseConstructorLike", "CloseEvent", "MessageEvent",
-	"EventTarget", "EventListener", "AddEventListenerOptions", "RequestInit", "ResponseInit",
+	"EventListener", "EventListenerObject", "EventListenerOrEventListenerObject",
+	"EventListenerOptions", "AddEventListenerOptions", "EventInit", "CustomEventInit",
+	"RequestInit", "ResponseInit", "RequestInfo", "HeadersInit", "BodyInit", "RequestMode", "RequestCredentials",
+	"BlobPart", "BlobPropertyBag", "BufferSource", "UnderlyingSource", "StructuredSerializeOptions", "TimerHandler",
 	"HTMLElement", "HTMLCanvasElement", "HTMLDivElement", "HTMLSpanElement",
 	"HTMLAnchorElement", "HTMLImageElement", "HTMLInputElement", "HTMLButtonElement",
 	"HTMLFormElement", "HTMLTableElement", "HTMLSelectElement", "HTMLTextAreaElement",
@@ -48,13 +69,14 @@ var ambientTypeGlobals = []string{
 // declareAmbientLibGlobals binds the lib names above that the builtin
 // initializers did not already provide.
 func declareAmbientLibGlobals(env *Environment) {
-	for _, name := range ambientValueGlobals {
+	for _, name := range slices.Concat(ambientValueGlobals, hostGlobals) {
 		if _, _, found := env.Resolve(name); !found {
 			env.Define(name, types.Any, false)
 		}
 	}
 	declareConstructorInterfaces(env)
-	for _, name := range ambientTypeGlobals {
+	declareDOMException(env)
+	for _, name := range slices.Concat(ambientTypeGlobals, hostGlobals) {
 		if _, found := env.ResolveType(name); !found {
 			env.DefineTypeAlias(name, types.Any)
 		}
@@ -80,6 +102,41 @@ func declareAmbientLibGlobals(env *Environment) {
 		pd.OptionalProps()["set"] = true
 		env.DefineTypeAlias("PropertyDescriptor", pd)
 	}
+}
+
+// declareDOMException declares lib.dom's DOMException, what an aborted fetch
+// rejects with: `e instanceof DOMException` narrows a caught error.
+func declareDOMException(env *Environment) {
+	if _, _, found := env.Resolve("DOMException"); found {
+		return
+	}
+	exception := types.NewObjectType().
+		WithProperty("name", types.String).
+		WithProperty("message", types.String).
+		WithProperty("code", types.Number).
+		WithOptionalProperty("stack", types.String).
+		WithOptionalProperty("cause", types.Unknown)
+	constructor := types.NewObjectType().
+		WithConstructSignature(&types.Signature{
+			ParameterNames: []string{"message", "name"},
+			ParameterTypes: []types.Type{types.String, types.String},
+			OptionalParams: []bool{true, true},
+			ReturnType:     exception,
+		})
+	for _, name := range []string{
+		"INDEX_SIZE_ERR", "DOMSTRING_SIZE_ERR", "HIERARCHY_REQUEST_ERR", "WRONG_DOCUMENT_ERR", "INVALID_CHARACTER_ERR",
+		"NO_DATA_ALLOWED_ERR", "NO_MODIFICATION_ALLOWED_ERR", "NOT_FOUND_ERR", "NOT_SUPPORTED_ERR", "INUSE_ATTRIBUTE_ERR",
+		"INVALID_STATE_ERR", "SYNTAX_ERR", "INVALID_MODIFICATION_ERR", "NAMESPACE_ERR", "INVALID_ACCESS_ERR",
+		"VALIDATION_ERR", "TYPE_MISMATCH_ERR", "SECURITY_ERR", "NETWORK_ERR", "ABORT_ERR", "URL_MISMATCH_ERR",
+		"QUOTA_EXCEEDED_ERR", "TIMEOUT_ERR", "INVALID_NODE_TYPE_ERR", "DATA_CLONE_ERR",
+	} {
+		exception.SetProperty(name, types.Number)
+		constructor.SetProperty(name, types.Number)
+	}
+	exception.DisplayName = "DOMException"
+	constructor.SetProperty("prototype", exception)
+	env.Define("DOMException", constructor, false)
+	env.DefineTypeAlias("DOMException", exception)
 }
 
 // declareConstructorInterfaces declares the interfaces of the built-in
@@ -287,10 +344,10 @@ func declareLegacyDecoratorTypes(env *Environment) {
 	})
 }
 
-// ambientTypeStubs is ambientTypeGlobals as a set.
+// ambientTypeStubs is the set of types declareAmbientLibGlobals may stub.
 var ambientTypeStubs = func() map[string]bool {
-	m := make(map[string]bool, len(ambientTypeGlobals))
-	for _, name := range ambientTypeGlobals {
+	m := make(map[string]bool, len(ambientTypeGlobals)+len(hostGlobals))
+	for _, name := range slices.Concat(ambientTypeGlobals, hostGlobals) {
 		m[name] = true
 	}
 	return m
