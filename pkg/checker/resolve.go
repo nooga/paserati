@@ -4551,6 +4551,7 @@ func cloneSignaturesWithTypes(signatures []*types.Signature, rewrite func(types.
 			OptionalParams:    append([]bool(nil), sig.OptionalParams...),
 			IsVariadic:        sig.IsVariadic,
 			StrictVariance:    sig.StrictVariance,
+			ParamOfTypeParam:  sig.NoteReplacedParams(paramTypes),
 			IsMethodDecl:      sig.IsMethodDecl,
 			RestParameterType: rewrite(sig.RestParameterType),
 		}
@@ -5925,6 +5926,7 @@ func (c *Checker) substituteTypesPreservingInferVisited(typ types.Type, substitu
 					OptionalParams:    sig.OptionalParams,
 					IsVariadic:        sig.IsVariadic,
 					StrictVariance:    sig.StrictVariance,
+					ParamOfTypeParam:  sig.NoteReplacedParams(newParamTypes),
 					IsMethodDecl:      sig.IsMethodDecl,
 					RestParameterType: c.substituteTypesPreservingInferVisited(sig.RestParameterType, substitution, visited),
 				}
@@ -6261,6 +6263,8 @@ type instantiationCache struct {
 	// outside holds the generic interfaces waiting for a base that are
 	// declared outside any generic scope: they are closed by construction.
 	outside map[*types.GenericType]bool
+	// lib holds the generics the built-ins declare.
+	lib map[*types.GenericType]bool
 }
 
 // earlyInstance is an instantiation made before its generic's declaration
@@ -6281,7 +6285,22 @@ func newInstantiationCache() *instantiationCache {
 		refilled: map[*types.GenericType][]*types.ObjectType{},
 		awaiting: map[*types.ObjectType]int{},
 		outside:  map[*types.GenericType]bool{},
+		lib:      map[*types.GenericType]bool{},
 	}
+}
+
+// addLib records the generics the built-ins declare.
+func (ic *instantiationCache) addLib(generics []*types.GenericType) {
+	for _, g := range generics {
+		if !ic.lib[g] {
+			ic.complete[g], ic.lib[g] = true, true
+		}
+	}
+}
+
+// libGeneric reports whether g is one the built-ins declare.
+func (c *Checker) libGeneric(g *types.GenericType) bool {
+	return c.instCache.lib[g]
 }
 
 // reopen forgets g's instantiations: a declaration merging into g is about
@@ -6889,6 +6908,7 @@ func (c *Checker) substituteSignatures(sigs []*types.Signature, substitution map
 			OptionalParams:    sig.OptionalParams,
 			IsVariadic:        sig.IsVariadic,
 			StrictVariance:    sig.StrictVariance,
+			ParamOfTypeParam:  sig.NoteReplacedParams(params),
 			IsMethodDecl:      sig.IsMethodDecl,
 			RestParameterType: sub(sig.RestParameterType),
 			ThisType:          sub(sig.ThisType),

@@ -1523,13 +1523,13 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 	}
 	strict := r.StrictFunctionTypes && target.StrictVariance
 
-	related := func(sp, tp Type) bool {
+	related := func(i int, sp, tp Type) bool {
 		if callback != notCallback {
 			// A callback's parameters are output positions of the method or
 			// function it is passed to.
 			return r.isAssignable(tp, sp)
 		}
-		return r.paramRelated(sp, tp, strict)
+		return r.paramRelated(source, target, i, sp, tp, strict)
 	}
 
 	targetHasRest := target.RestParameterType != nil
@@ -1547,13 +1547,13 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 		if sp == nil || tp == nil {
 			continue
 		}
-		if !related(sp, tp) {
+		if !related(i, sp, tp) {
 			return false
 		}
 	}
 	if source.RestParameterType != nil && targetHasRest {
 		sp, tp := sigRestElement(source), sigRestElement(target)
-		if sp != nil && tp != nil && !related(sp, tp) {
+		if sp != nil && tp != nil && !related(n, sp, tp) {
 			return false
 		}
 	}
@@ -1743,25 +1743,22 @@ func (r *Relation) objectAssignable(sourceObj, targetObj *ObjectType, checkWeak 
 	return true
 }
 
-// paramRelated compares one pair of parameter types. Under strict variance the
-// target parameter must be assignable to the source parameter; otherwise
-// either direction suffices. Parameters that are themselves callbacks are
-// related with their own parameters compared bivariantly.
-func (r *Relation) paramRelated(sp, tp Type, strict bool) bool {
-	sourceCallback, targetCallback := soleCallSignature(sp), soleCallSignature(tp)
-	callbacks := sourceCallback != nil && targetCallback != nil
-	if strict {
-		if callbacks {
-			return r.signatureRelated(targetCallback, sourceCallback, false, strictCallback)
+// paramRelated compares the parameters of source and target at position i, of
+// types sp and tp. Under strict variance the target parameter must be
+// assignable to the source parameter; otherwise either direction suffices.
+// Parameters both declared as callbacks are related as signatures, with their
+// own parameters compared as what the callback is given.
+func (r *Relation) paramRelated(source, target *Signature, i int, sp, tp Type, strict bool) bool {
+	sourceCallback, sourceNullable := callbackParameter(source, i, sp)
+	targetCallback, targetNullable := callbackParameter(target, i, tp)
+	if sourceCallback != nil && targetCallback != nil && sourceNullable == targetNullable {
+		mode := bivariantCallback
+		if strict {
+			mode = strictCallback
 		}
-		return r.isAssignable(tp, sp)
+		return r.signatureRelated(targetCallback, sourceCallback, false, mode)
 	}
-	if callbacks && r.signatureRelated(targetCallback, sourceCallback, false, bivariantCallback) {
-		return true
-	}
-	// FIXME: tsc relates two callbacks by the rule above alone, unless the
-	// parameter was declared as a bare type parameter; that is not recorded.
-	return r.isAssignable(tp, sp) || r.isAssignable(sp, tp)
+	return r.isAssignable(tp, sp) || !strict && r.isAssignable(sp, tp)
 }
 
 // soleCallSignature is the signature of a function type that is nothing else.

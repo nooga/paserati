@@ -95,6 +95,12 @@ type Signature struct {
 	// is declared with `this` in it (see ThisMembers).
 	MentionsThis bool
 
+	// ParamOfTypeParam marks, by position (the last for every one from the
+	// 64th), the parameters whose declared type is a type parameter that has
+	// been replaced: a function there is a value like any other, not a
+	// callback the signature declares (tsc's isInstantiatedGenericParameter).
+	ParamOfTypeParam uint64
+
 	// erased caches eraseSignature(erasedOf); it is valid only
 	// while erasedOf is this signature.
 	erased, erasedOf *Signature

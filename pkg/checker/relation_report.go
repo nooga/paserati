@@ -701,12 +701,19 @@ func (c *Checker) elaborate(expr parser.Expression, source, target types.Type, h
 		}
 		srcReturn := srcObj.CallSigs()[0].ReturnType
 		tgtReturn := types.NewUnionType(tgtReturns...)
-		if e.IsAsync {
-			// An async body is related by its awaited value.
-			srcReturn = c.getAwaitedType(srcReturn)
-			tgtReturn = c.getAwaitedType(tgtReturn)
+		if tgtReturn == types.Void || tgtReturn == types.Any {
+			return false
 		}
-		if tgtReturn == types.Void || tgtReturn == types.Any || c.assignableToFresh(body, srcReturn, tgtReturn) {
+		if e.IsAsync {
+			// The body's value is related inside its promise, so nothing in
+			// it is pointed at.
+			if c.isAssignableWithExpansion(srcReturn, tgtReturn) {
+				return false
+			}
+			c.reportLeaf(body, nil, srcReturn, tgtReturn, headAssign)
+			return true
+		}
+		if c.assignableToFresh(body, srcReturn, tgtReturn) {
 			return false
 		}
 		if !c.elaborate(body, srcReturn, tgtReturn, headAssign) {

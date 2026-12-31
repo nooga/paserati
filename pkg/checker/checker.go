@@ -412,6 +412,14 @@ type Checker struct {
 	// generator function whose body is being checked (Generator<Y, R, N>),
 	// nil outside one or without an annotation.
 	currentGeneratorAnnotation types.Type
+
+	// currentGeneratorContext is the contextual return type of the enclosing
+	// generator when it has no annotation.
+	currentGeneratorContext types.Type
+
+	// immediateReturnContext is the contextual return type of an arrow
+	// function called where it is written.
+	immediateReturnContext map[*parser.ArrowFunctionLiteral]types.Type
 	// functionLiteralContext holds the contextual parameter types a function
 	// expression is checked with (see visitWithContext).
 	functionLiteralContext map[*parser.FunctionLiteral][]types.Type
@@ -1005,6 +1013,7 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 		generatorFunctions:         make(map[string]bool),
 		resolvingTypeAliases:       make(map[string]bool),
 	}
+	c.instCache.addLib(globalEnv.libGenerics)
 	c.rel.ExpandMapped = c.expandIfMappedType
 	c.rel.ConditionalConstraint = func(ct *types.ConditionalType) types.Type { return c.baseConstraint(ct, 0) }
 	c.rel.ApparentMapped = c.apparentMappedType
@@ -3756,6 +3765,9 @@ func (c *Checker) visit(node parser.Node) {
 		// Add to inferred types - widen literal types for better inference
 		// This is especially important for generators where the return type becomes TReturn parameter
 		widenedReturnType := c.rel.GetWidenedType(actualReturnType)
+		if c.inAsyncFunction && c.uncheckedReturns {
+			actualReturnType = c.getAwaitedType(actualReturnType)
+		}
 		if c.uncheckedReturns && c.rel.IsAssignable(actualReturnType, c.currentExpectedReturnType) {
 			// A literal the contextual return type admits is not widened.
 			widenedReturnType = actualReturnType
@@ -5702,6 +5714,13 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		debugPrintf("// [Checker VisitContext] Node: %T, Expected: %s\n", node, context.ExpectedType.String())
 	}
 
+	switch node.(type) {
+	case *parser.ArrowFunctionLiteral, *parser.FunctionLiteral:
+		if one := c.intersectedFunctionContext(context.ExpectedType); one != context.ExpectedType {
+			context = context.retyped(one)
+		}
+	}
+
 	// A union expected type (`number[] | null`, `Options | undefined`,
 	// `(() => void) | null`) contextually types a literal through the one
 	// constituent the literal could be, so `[]` against `number[] | null` is
@@ -5766,6 +5785,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 				}
 				c.functionLiteralContext[fn] = ctxTypes
 			}
+			c.noteFunctionReturnContext(fn, contextualReturnTypeOf(context.ExpectedType))
 		}
 		c.visit(node)
 	case *parser.FunctionLiteral:
@@ -5777,12 +5797,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 			}
 			c.functionLiteralContext[node] = ctxTypes
 		}
-		if rt := contextualReturnTypeOf(context.ExpectedType); rt != nil && len(node.TypeParameters) == 0 {
-			if c.functionLiteralReturnContext == nil {
-				c.functionLiteralReturnContext = map[*parser.FunctionLiteral]types.Type{}
-			}
-			c.functionLiteralReturnContext[node] = rt
-		}
+		c.noteFunctionReturnContext(node, contextualReturnTypeOf(context.ExpectedType))
 		// A contextual signature with a `this` parameter types the
 		// function's `this`.
 		if thisType := contextualThisType(context.ExpectedType); thisType != nil && node.Token != nil && node.Token.Literal == "function" {
@@ -6106,7 +6121,10 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 				(c.typeContainsTypeParameter(expectedReturnTypeForBodyCheck) || waitsForTypeParameter(expectedReturnTypeForBodyCheck, 0))
 			// Nor is one with an annotated parameter (elaborateArrowFunction).
 			annotated := slices.ContainsFunc(node.Parameters, func(p *parser.Parameter) bool { return p != nil && p.TypeAnnotation != nil })
-			if (c.uncheckedArrows[node] || blockBody && !node.IsAsync || inferring || annotated) && node.ReturnTypeAnnotation == nil {
+			// A JSDoc @type on a JavaScript function is its annotation.
+			// FIXME: so are those of arrows with a block body that are not async.
+			async := node.IsAsync && !c.inJavaScriptFile()
+			if (c.uncheckedArrows[node] || blockBody && !node.IsAsync || async || inferring || annotated) && node.ReturnTypeAnnotation == nil {
 				if _, predicate := expectedReturnTypeForBodyCheck.(*types.TypePredicateType); !predicate {
 					ctx.InferUnderContext = true
 				}
@@ -6116,11 +6134,16 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 				// what the parameter is inferred from, or related to.
 				ctx.InferUnderContext, ctx.KeepBodyType = true, true
 			}
+			if node.IsAsync && ctx.InferUnderContext {
+				var ofParameter bool
+				expectedReturnTypeForBodyCheck, ofParameter = c.contextualBodyReturn(expectedReturnTypeForBodyCheck, true, false)
+				ctx.KeepBodyType = ctx.KeepBodyType || ofParameter
+			}
 			finalReturnType := c.checkFunctionBody(ctx, expectedReturnTypeForBodyCheck)
 			// A return type inferred from an async body is the awaited value:
 			// wrap it, as checkArrowFunctionLiteral does. The contextual
 			// return type itself is already the whole return type.
-			if node.IsAsync && (finalReturnType == nil || finalReturnType != expectedReturnTypeForBodyCheck) {
+			if node.IsAsync && (finalReturnType == nil || ctx.InferUnderContext || finalReturnType != expectedReturnTypeForBodyCheck) {
 				inner := finalReturnType
 				if inner == nil {
 					inner = types.Void

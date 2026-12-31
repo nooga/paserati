@@ -457,6 +457,7 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 
 	c.noteIndirectCallCallee(node.Function)
 	c.noteImmediateFunction(node.Function)
+	c.noteImmediateReturnContext(node)
 	var funcNodeType types.Type
 	isConstructCall := node.Function == c.presetCallee && c.presetCalleeType != nil
 	if isConstructCall {
@@ -571,34 +572,16 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 
 	// Handle GenericType (for generic methods in interfaces)
 	// When calling a generic method, extract the body (the callable function type)
+	if u, ok := funcNodeType.(*types.UnionType); ok {
+		funcNodeType = genericMethodsCallable(u)
+	}
 	if genericType, ok := funcNodeType.(*types.GenericType); ok {
 		// The body should be the callable function type
 		if bodyObj, ok := genericType.Body.(*types.ObjectType); ok && bodyObj.IsCallable() {
 			if checkerDebug {
 				debugPrintf("// [Checker CallExpr] Calling generic method, using body type: %s\n", bodyObj.String())
 			}
-			funcNodeType = bodyObj
-			// The method's own type parameters (and their defaults) go with
-			// its signatures: `then<TResult1 = T, TResult2 = never>(...)`.
-			if sigs := bodyObj.CallSigs(); len(sigs) > 0 && len(genericType.TypeParameters) > 0 {
-				withParams := make([]*types.Signature, len(sigs))
-				changed := false
-				for i, sig := range sigs {
-					withParams[i] = sig
-					if len(sig.TypeParameters) == 0 {
-						cp := *sig
-						cp.TypeParameters = genericType.TypeParameters
-						withParams[i] = &cp
-						changed = true
-					}
-				}
-				if changed {
-					callable := types.NewObjectType()
-					callable.Materialize()
-					callable.CallSignatures = withParams
-					funcNodeType = callable
-				}
-			}
+			funcNodeType = genericMethodCallable(genericType, bodyObj)
 		} else {
 			c.addError(node, fmt.Sprintf("cannot call generic type '%s' (body is not callable)", funcNodeType.String()))
 			node.SetComputedType(types.Any)
@@ -630,7 +613,11 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 	if unionType, isUnion := funcNodeType.(*types.UnionType); isUnion {
 		if sigs, ok := c.unionSignatures(unionType, false); ok {
 			if len(sigs) == 0 {
-				c.addErrorWithCode(node.Function, "TS2349", fmt.Sprintf("This expression is not callable.\n  Each member of the union type '%s' has signatures, but none of those signatures are compatible with each other.", unionType.String()))
+				var at parser.Node = node.Function
+				if member, ok := at.(*parser.MemberExpression); ok {
+					at = member.Property
+				}
+				c.addErrorWithCode(at, "TS2349", fmt.Sprintf("This expression is not callable.\n  Each member of the union type '%s' has signatures, but none of those signatures are compatible with each other.", unionType.String()))
 				for _, argNode := range node.Arguments {
 					c.visit(argNode)
 				}
@@ -1213,11 +1200,9 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 			}
 		}
 		for i := range sensitive {
-			if len(withArity) == 1 {
-				if paramType := parameterTypeAt(withArity[0], i); paramType != nil {
-					c.visitFailedCallback(node.Arguments[i], paramType)
-					continue
-				}
+			if paramType := c.failedCallbackContext(node, withArity, argTypes, sensitive, i); paramType != nil {
+				c.visitFailedCallback(node.Arguments[i], paramType)
+				continue
 			}
 			c.visit(node.Arguments[i])
 		}
@@ -1291,6 +1276,35 @@ func dropUncarried(sig *types.Signature, argTypes []types.Type, solution map[*ty
 			}
 		}
 	}
+}
+
+// failedCallbackContext is the parameter type that types callback i of a call
+// that fits none of the overloads withArity, which take as many arguments:
+// that of the only one, or of the first whose other parameters take the
+// arguments and which takes a function there, whose parameters tsc fixes when
+// it tries that overload. nil when there is none.
+func (c *Checker) failedCallbackContext(node *parser.CallExpression, withArity []*types.Signature, argTypes []types.Type, sensitive map[int]bool, i int) types.Type {
+	if len(withArity) == 1 {
+		return parameterTypeAt(withArity[0], i)
+	}
+	for _, sig := range withArity {
+		paramType := parameterTypeAt(sig, i)
+		fn, ok := types.RemoveNullishTypes(paramType).(*types.ObjectType)
+		if !ok || len(fn.CallSigs()) != 1 {
+			continue
+		}
+		fits := true
+		for j, t := range argTypes {
+			if pt := parameterTypeAt(sig, j); !sensitive[j] && pt != nil && !c.overloadArgMatches(node, j, t, pt) {
+				fits = false
+				break
+			}
+		}
+		if fits {
+			return paramType
+		}
+	}
+	return nil
 }
 
 // visitFailedCallback checks a callback of a call that fits no overload: its
@@ -2319,15 +2333,11 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 	// same generic (an async callback's Promise<number> against T |
 	// Promise<T>), named by its generic arguments.
 	if pIsInst && aObj != nil && len(aObj.GenericArgs) == len(pInst.TypeArguments) &&
-		(aObj.Instantiates == pInst.Generic || aObj.Instantiates == nil && pInst.Generic == types.PromiseGeneric && aObj.GenericName == "Promise") {
+		aObj.Instantiates == pInst.Generic {
 		for i, pArg := range pInst.TypeArguments {
 			constraints = append(constraints, c.collectConstraintsFromTypeSeen(pArg, aObj.GenericArgs[i], seen)...)
 		}
 		return constraints
-	}
-	if pObj != nil && aObj != nil && pObj.GenericName == "Promise" && aObj.GenericName == "Promise" &&
-		pObj.Instantiates == nil && aObj.Instantiates == nil && len(pObj.GenericArgs) == 1 && len(aObj.GenericArgs) == 1 {
-		return append(constraints, c.collectConstraintsFromTypeSeen(pObj.GenericArgs[0], aObj.GenericArgs[0], seen)...)
 	}
 	if pIsInst || aIsInst {
 		if pIsInst {
@@ -2359,6 +2369,16 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 			return c.collectConstraintsFromTypeSeen(pPred.Type, aPred.Type, seen)
 		}
 		return constraints
+	}
+
+	// A generic method (Promise's then) infers through its signature.
+	if pg, ok := paramType.(*types.GenericType); ok && pg.InstanceType == nil {
+		if ag, ok := argType.(*types.GenericType); ok && ag.InstanceType == nil {
+			argType = ag.Body
+		}
+		if body, ok := pg.Body.(*types.ObjectType); ok && body.IsCallable() {
+			return append(constraints, c.collectConstraintsFromTypeSeen(body, argType, seen)...)
+		}
 	}
 
 	switch pType := paramType.(type) {
@@ -2472,7 +2492,8 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		// arguments, as tsc does for two references to one type: their
 		// members are the generic's with those arguments, and walking them
 		// follows `next(): Grow<Wrap<T>>` to ever deeper instantiations.
-		if aType, isObject := argType.(*types.ObjectType); isObject && pType.ClosedInstance && aType.ClosedInstance &&
+		if aType, isObject := argType.(*types.ObjectType); isObject &&
+			(pType.ClosedInstance && aType.ClosedInstance || pType.Instantiates != nil && c.libGeneric(pType.Instantiates)) &&
 			pType.Instantiates == aType.Instantiates && len(pType.GenericArgs) == len(aType.GenericArgs) {
 			for i, pa := range pType.GenericArgs {
 				constraints = append(constraints, c.collectConstraintsFromTypeSeen(pa, aType.GenericArgs[i], seen)...)
@@ -3263,6 +3284,7 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 		OptionalParams:    sig.OptionalParams, // Copy as-is
 		IsVariadic:        sig.IsVariadic,
 		StrictVariance:    sig.StrictVariance,
+		ParamOfTypeParam:  sig.NoteReplacedParams(newParamTypes),
 		IsMethodDecl:      sig.IsMethodDecl,
 		RestParameterType: newRestParamType,
 		ThisType:          substituteThis(sig.ThisType, substitute),
@@ -3398,6 +3420,7 @@ func (c *Checker) substituteInSignature(sig *types.Signature, solution map[*type
 		OptionalParams:    sig.OptionalParams, // Copy as-is
 		IsVariadic:        sig.IsVariadic,
 		StrictVariance:    sig.StrictVariance,
+		ParamOfTypeParam:  sig.NoteReplacedParams(newParamTypes),
 		IsMethodDecl:      sig.IsMethodDecl,
 		RestParameterType: newRestParamType,
 		ThisType:          substituteThis(sig.ThisType, substitute),

@@ -1605,7 +1605,7 @@ func (c *Checker) checkTaggedTemplateExpression(node *parser.TaggedTemplateExpre
 			}
 		}
 	}
-	call := &parser.CallExpression{Token: node.Token, Function: node.Tag, Arguments: args}
+	call := &parser.CallExpression{Token: node.Token, Function: node.Tag, TypeArguments: node.TypeArguments, Arguments: args}
 	c.visit(call)
 	result := call.GetComputedType()
 	if result == nil {
@@ -4026,6 +4026,9 @@ func (c *Checker) yieldResultType() types.Type {
 			return args[2]
 		}
 	}
+	if next := generatorContext(c.currentGeneratorContext, c.inAsyncFunction, 2); next != nil {
+		return next
+	}
 	return types.Any
 }
 
@@ -4064,8 +4067,9 @@ func (c *Checker) checkYieldExpression(node *parser.YieldExpression) {
 	var yieldedType types.Type = types.Undefined
 	declaredYield := c.declaredYieldType()
 	if node.Value != nil {
-		if declaredYield != nil && !node.Delegate {
-			c.visitWithContext(node.Value, &ContextualType{ExpectedType: declaredYield, IsContextual: true})
+		yieldContext := c.contextualYieldType()
+		if yieldContext != nil && !node.Delegate {
+			c.visitWithContext(node.Value, &ContextualType{ExpectedType: yieldContext, IsContextual: true})
 		} else {
 			c.visit(node.Value)
 		}
@@ -4184,6 +4188,9 @@ func (c *Checker) checkYieldExpression(node *parser.YieldExpression) {
 		} else {
 			// Regular yield expression
 			yieldedType = valueType
+			if declaredYield == nil {
+				yieldedType = c.keepYieldedLiteral(valueType, yieldContext)
+			}
 		}
 	}
 

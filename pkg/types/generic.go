@@ -92,23 +92,32 @@ func (g *GenericType) String() string {
 }
 
 func (g *GenericType) Equals(other Type) bool {
-	if o, ok := other.(*GenericType); ok {
-		if g == o {
-			return true
-		}
-		if g.Name != o.Name || len(g.TypeParameters) != len(o.TypeParameters) {
-			return false
-		}
-		// Anonymous generic function types (`<T>(x: T) => T[]`) all share
-		// the name "Function"; they are related structurally instead.
-		if g.Name == "Function" {
-			return false
-		}
-		// For now, just compare names and arity
-		// Full structural comparison would require checking body types
+	return g.equalsIn(other, nil)
+}
+
+func (g *GenericType) equalsIn(other Type, s *equalsState) bool {
+	o, ok := other.(*GenericType)
+	if !ok {
+		return false
+	}
+	if g == o || g.Body == o.Body && g.Name == o.Name && len(g.TypeParameters) == len(o.TypeParameters) {
 		return true
 	}
-	return false
+	if g.Name != o.Name || len(g.TypeParameters) != len(o.TypeParameters) {
+		return false
+	}
+	// Anonymous generic function types (`<T>(x: T) => T[]`) all share
+	// the name "Function"; they are related structurally instead.
+	if g.Name == "Function" {
+		return false
+	}
+	// So are two instances of one generic method: the then of Promise<number>
+	// and that of Promise<string> differ in what was substituted.
+	if fn, ok := g.Body.(*ObjectType); ok && g.InstanceType == nil && fn.IsCallable() {
+		return slices.Equal(g.TypeParameters, o.TypeParameters) && equalsIn(g.Body, o.Body, s)
+	}
+	// FIXME: two declarations of one name are taken for the same.
+	return true
 }
 
 func (g *GenericType) typeNode() {}
@@ -135,7 +144,7 @@ func (i *InstantiatedType) Equals(other Type) bool {
 
 func (i *InstantiatedType) equalsIn(other Type, s *equalsState) bool {
 	if o, ok := other.(*InstantiatedType); ok {
-		if !i.Generic.Equals(o.Generic) || len(i.TypeArguments) != len(o.TypeArguments) {
+		if !i.Generic.equalsIn(o.Generic, s) || len(i.TypeArguments) != len(o.TypeArguments) {
 			return false
 		}
 		for idx, arg := range i.TypeArguments {
@@ -175,6 +184,12 @@ func (i *InstantiatedType) Substitute() Type {
 		return i.substituted
 	}
 	i.substituted = substituteType(i.Generic.Body, substitutions)
+	if obj, ok := i.substituted.(*ObjectType); ok && obj.Instantiates == nil && obj != i.Generic.Body &&
+		obj.GenericName == i.Generic.Name && len(obj.GenericArgs) == len(i.TypeArguments) {
+		// An instance knows its generic, so two of one are related, and
+		// inferred from, argument by argument.
+		obj.Instantiates = i.Generic
+	}
 	return i.substituted
 }
 
@@ -464,14 +479,46 @@ func init() {
 	promiseT := NewTypeParameter("T", 0, nil)
 	promiseTType := &TypeParameterType{Parameter: promiseT}
 
+	orNullish := func(t Type) Type { return NewUnionType(t, Undefined, Null) }
+	// interface PromiseLike<T> {
+	//   then<TResult1 = T, TResult2 = never>(
+	//     onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null,
+	//     onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null,
+	//   ): PromiseLike<TResult1 | TResult2>;
+	// }
+	likeT := NewTypeParameter("T", 0, nil)
+	likeTType := &TypeParameterType{Parameter: likeT}
+	likeGeneric := &GenericType{Name: "PromiseLike", TypeParameters: []*TypeParameter{likeT}}
+	likeOf := func(t Type) Type { return NewInstantiatedType(likeGeneric, []Type{t}) }
+	likeResult1 := &TypeParameter{Name: "TResult1", Default: likeTType, Index: 0}
+	likeResult2 := &TypeParameter{Name: "TResult2", Default: Never, Index: 1}
+	lr1, lr2 := &TypeParameterType{Parameter: likeResult1}, &TypeParameterType{Parameter: likeResult2}
+	likeFulfilled := NewFunctionType(&Signature{ParameterNames: []string{"value"}, ParameterTypes: []Type{likeTType}, ReturnType: NewUnionType(lr1, likeOf(lr1))})
+	likeRejected := NewFunctionType(&Signature{ParameterNames: []string{"reason"}, ParameterTypes: []Type{Any}, ReturnType: NewUnionType(lr2, likeOf(lr2))})
+	likeBody := NewObjectType()
+	likeBody.IsInterface = true
+	likeBody.WithProperty("then", &GenericType{
+		Name:           "then",
+		TypeParameters: []*TypeParameter{likeResult1, likeResult2},
+		Body: NewFunctionType(&Signature{
+			ParameterNames: []string{"onfulfilled", "onrejected"},
+			ParameterTypes: []Type{orNullish(likeFulfilled), orNullish(likeRejected)},
+			OptionalParams: []bool{true, true},
+			ReturnType:     likeOf(NewUnionType(lr1, lr2)),
+		}),
+	})
+	likeBody.GenericName = "PromiseLike"
+	likeBody.GenericArgs = []Type{likeTType}
+	likeGeneric.Body = likeBody
+	// FIXME: an object literal implementing then by hand (`{ then(ok) {...} }`)
+	// does not relate to the generic then, which tsc accepts.
+	PromiseLikeGeneric = likeGeneric
+
 	// Promise<T>'s methods as lib.es5 declares them. The body names
 	// Promise itself, so the generic is made first and filled in after.
 	promiseGeneric := &GenericType{Name: "Promise", TypeParameters: []*TypeParameter{promiseT}}
 	promiseOf := func(t Type) Type { return NewInstantiatedType(promiseGeneric, []Type{t}) }
-	// FIXME: PromiseLike<T> is not modelled; a callback's T | PromiseLike<T>
-	// is T | Promise<T>.
-	awaitable := func(t Type) Type { return NewUnionType(t, promiseOf(t)) }
-	orNullish := func(t Type) Type { return NewUnionType(t, Undefined, Null) }
+	awaitable := func(t Type) Type { return NewUnionType(t, likeOf(t)) }
 	promiseBody := NewObjectType()
 
 	// then<TResult1 = T, TResult2 = never>(
@@ -525,40 +572,6 @@ func init() {
 	promiseBody.GenericArgs = []Type{promiseTType}
 	promiseGeneric.Body = promiseBody
 	PromiseGeneric = promiseGeneric
-
-	// interface PromiseLike<T> {
-	//   then<TResult1 = T, TResult2 = never>(
-	//     onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null,
-	//     onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null,
-	//   ): PromiseLike<TResult1 | TResult2>;
-	// }
-	likeT := NewTypeParameter("T", 0, nil)
-	likeTType := &TypeParameterType{Parameter: likeT}
-	likeGeneric := &GenericType{Name: "PromiseLike", TypeParameters: []*TypeParameter{likeT}}
-	likeOf := func(t Type) Type { return NewInstantiatedType(likeGeneric, []Type{t}) }
-	likeResult1 := &TypeParameter{Name: "TResult1", Default: likeTType, Index: 0}
-	likeResult2 := &TypeParameter{Name: "TResult2", Default: Never, Index: 1}
-	lr1, lr2 := &TypeParameterType{Parameter: likeResult1}, &TypeParameterType{Parameter: likeResult2}
-	likeFulfilled := NewFunctionType(&Signature{ParameterNames: []string{"value"}, ParameterTypes: []Type{likeTType}, ReturnType: NewUnionType(lr1, likeOf(lr1))})
-	likeRejected := NewFunctionType(&Signature{ParameterNames: []string{"reason"}, ParameterTypes: []Type{Any}, ReturnType: NewUnionType(lr2, likeOf(lr2))})
-	likeBody := NewObjectType()
-	likeBody.IsInterface = true
-	likeBody.WithProperty("then", &GenericType{
-		Name:           "then",
-		TypeParameters: []*TypeParameter{likeResult1, likeResult2},
-		Body: NewFunctionType(&Signature{
-			ParameterNames: []string{"onfulfilled", "onrejected"},
-			ParameterTypes: []Type{orNullish(likeFulfilled), orNullish(likeRejected)},
-			OptionalParams: []bool{true, true},
-			ReturnType:     likeOf(NewUnionType(lr1, lr2)),
-		}),
-	})
-	likeBody.GenericName = "PromiseLike"
-	likeBody.GenericArgs = []Type{likeTType}
-	likeGeneric.Body = likeBody
-	// FIXME: an object literal implementing then by hand (`{ then(ok) {...} }`)
-	// does not relate to the generic then, which tsc accepts.
-	PromiseLikeGeneric = likeGeneric
 
 	// Create Generator<T, TReturn, TNext> generic type
 	t := NewTypeParameter("T", 0, nil)
@@ -710,6 +723,7 @@ func substituteSignatureMemo(sig *Signature, substitutions map[*TypeParameter]Ty
 		OptionalParams:    sig.OptionalParams, // Copy as-is
 		IsVariadic:        sig.IsVariadic,
 		StrictVariance:    sig.StrictVariance,
+		ParamOfTypeParam:  sig.NoteReplacedParams(newParamTypes),
 		IsMethodDecl:      sig.IsMethodDecl,
 		RestParameterType: newRestParamType,
 		ThisType:          newThisType,
