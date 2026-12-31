@@ -67,7 +67,7 @@ func orPromiseLike(t types.Type) types.Type {
 // later (interface PromiseConstructor).
 func addPromiseStatics(ctor *types.ObjectType, withResolvers *types.GenericType) {
 	settled := func(t types.Type) types.Type {
-		return types.NewInstantiatedType(promiseSettledResult, []types.Type{t})
+		return types.InstantiateAlias(promiseSettledResult, t)
 	}
 	same := func(t types.Type) types.Type { return t }
 
