@@ -73,6 +73,9 @@ func (c *Checker) keepContextualLiterals(t, widened, context types.Type, depth i
 // the parameter intersects T with more (`M & Record<Exclude<keyof M, K>, never>`
 // over an unknown K gives no context in tsc either).
 func (c *Checker) contextualMember(context types.Type, name string) types.Type {
+	if ia, ok := context.(*types.IndexedAccessType); ok {
+		context = c.elementConstraint(ia)
+	}
 	if objs := c.targetObjects(context); len(objs) > 0 {
 		if t, ok := c.targetPropertyType(objs, name); ok {
 			return t

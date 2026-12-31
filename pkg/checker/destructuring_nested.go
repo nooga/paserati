@@ -9,9 +9,7 @@ import (
 )
 
 // nestedObjectPatternRestType is the type a rest binding inside a nested object
-// pattern receives: an object of the source's properties minus the ones the
-// pattern extracted by name. Mirrors the top-level RestProperty case in
-// checkObjectDestructuringDeclaration.
+// pattern receives.
 //
 // A nested pattern is a raw ObjectLiteral, so its rest arrives as a
 // SpreadElement in ObjectProperty.Key rather than in a RestProperty field -
@@ -20,29 +18,7 @@ func (c *Checker) nestedObjectPatternRestType(source types.Type, pattern *parser
 	if c.rel.GetWidenedType(source) == types.Any {
 		return types.Any
 	}
-	objType, ok := source.(*types.ObjectType)
-	if !ok {
-		return &types.ObjectType{Properties: make(map[string]types.Type)}
-	}
-	extracted := make(map[string]struct{})
-	for _, prop := range pattern.Properties {
-		if prop == nil {
-			continue
-		}
-		if keyIdent, ok := prop.Key.(*parser.Identifier); ok {
-			extracted[keyIdent.Value] = struct{}{}
-		} else if numLit, ok := prop.Key.(*parser.NumberLiteral); ok {
-			extracted[numLit.Token.Literal] = struct{}{}
-		}
-		// Computed keys and the rest element itself contribute nothing.
-	}
-	remaining := make(map[string]types.Type)
-	for name, t := range spreadableProps(objType) {
-		if _, wasExtracted := extracted[name]; !wasExtracted {
-			remaining[name] = t
-		}
-	}
-	return &types.ObjectType{Properties: remaining}
+	return c.objectRestType(source, nestedPatternKeys(pattern))
 }
 
 // unwrapNestedPatternTarget peels the wrappers a *nested* destructuring target

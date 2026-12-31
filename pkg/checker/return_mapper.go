@@ -152,7 +152,7 @@ func (c *Checker) keepContextLiterals(t, context types.Type, depth int) types.Ty
 			return types.NewUnionType(members...)
 		}
 	case *types.ObjectType:
-		if !tt.ObjectLiteral {
+		if !tt.ObjectLiteral && !tt.SpreadLiteral {
 			return t
 		}
 		var kept map[string]types.Type

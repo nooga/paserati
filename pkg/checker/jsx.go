@@ -416,6 +416,20 @@ func (c *Checker) jsxAttributesObject(node *parser.JSXElement, ns *jsxNamespace)
 	return obj
 }
 
+// dropHyphenated drops the hyphenated names from fields if node holds the
+// attributes of a JSX element: a spread gives them too, and they are not
+// checked against the props type either.
+func (c *Checker) dropHyphenated(node *parser.ObjectLiteral, fields map[string]types.Type) {
+	if _, isJSX := c.jsxAttributes[node]; !isJSX {
+		return
+	}
+	for name := range fields {
+		if strings.Contains(name, "-") {
+			delete(fields, name)
+		}
+	}
+}
+
 // jsxAttributeValue is the expression an attribute's value is: `true` for a
 // bare name, nil for an empty `{}`.
 func jsxAttributeValue(attr *parser.JSXAttribute) parser.Expression {

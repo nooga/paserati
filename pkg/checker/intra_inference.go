@@ -75,9 +75,9 @@ func (c *Checker) argumentContext(inf *argInference, arg parser.Expression, t ty
 	if open.solution == nil {
 		open.solution = map[*types.TypeParameter]types.Type{}
 	}
-	sig := &types.Signature{TypeParameters: inf.params}
+	sig := &types.Signature{TypeParameters: inf.params, ParameterTypes: []types.Type{t}}
 	c.applyTypeParameterDefaults(sig, open.solution)
-	c.applyTypeParameterConstraints(sig, open.solution)
+	c.applyTypeParameterConstraints(sig, 1, open.solution)
 	return c.inferred(open, t)
 }
 
@@ -188,7 +188,7 @@ func (c *Checker) annotatedCallbackInferences(sig *types.Signature, args []parse
 	var got []types.Type
 	var taken []types.Type
 	for i, arg := range args {
-		if i >= len(argTypes) || i >= len(sig.ParameterTypes) || !c.isLikelyFunctionArgument(arg) {
+		if i >= len(argTypes) || i >= len(sig.ParameterTypes) || !c.isLikelyFunctionArgument(arg, sig.ParameterTypes[i]) {
 			continue
 		}
 		obj, ok := types.RemoveNullUndefined(sig.ParameterTypes[i]).(*types.ObjectType)

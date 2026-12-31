@@ -242,6 +242,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 				ExpectedType: expectedElemType,
 				IsContextual: true,
 				Asserted:     context.Asserted,
+				OfParameter:  context.OfParameter,
 			})
 
 			actualElemType := elemNode.GetComputedType()
@@ -267,12 +268,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 				if elemTypes[i] = elemNode.GetComputedType(); elemTypes[i] == nil {
 					elemTypes[i] = types.Any
 				}
-				var ctx types.Type
-				if i < len(tupleType.ElementTypes) {
-					ctx = tupleType.ElementTypes[i]
-				} else if arr, ok := tupleType.RestElementType.(*types.ArrayType); ok {
-					ctx = arr.ElementType
-				}
+				ctx := tupleElementAt(tupleType, i)
 				if mentionsTypeofType(ctx) {
 					// A hoisted function read before `type K = typeof k`
 					// resolves: the element keeps its contextual type,
@@ -298,6 +294,8 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 				for i, elemNode := range node.Elements {
 					if elemTypes[i] = elemNode.GetComputedType(); elemTypes[i] == nil {
 						elemTypes[i] = types.Any
+					} else if context.OfParameter {
+						elemTypes[i] = c.widenKept(c.keepContextLiterals(elemTypes[i], tupleElementAt(tupleType, i), 0))
 					}
 				}
 				node.SetComputedType(&types.TupleType{ElementTypes: elemTypes})
@@ -396,6 +394,18 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 	// For other expected types, fall back to regular array literal checking
 	debugPrintf("// [Checker ArrayLitContext] Expected type is not array or tuple (%T). Using regular array checking.\n", expectedType)
 	c.checkArrayLiteral(node)
+}
+
+// tupleElementAt is the type of t's element at i, one of its rest included, or
+// nil.
+func tupleElementAt(t *types.TupleType, i int) types.Type {
+	if i < len(t.ElementTypes) {
+		return t.ElementTypes[i]
+	}
+	if arr, ok := t.RestElementType.(*types.ArrayType); ok {
+		return arr.ElementType
+	}
+	return nil
 }
 
 // unionTupleMembers is the tuple types (readonly unwrapped) of a union
@@ -553,8 +563,8 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 	fields := make(map[string]types.Type)
 	spreadOptional := map[string]bool{}
 	var names objectLiteralNames
-	var genericSpreads []types.Type // spread type parameters, as in checkObjectLiteral
-	spreadsAny := false             // `{ ...anyValue }` is any
+	var generic genericSpreads
+	spreadsAny := false // `{ ...anyValue }` is any
 
 	for _, prop := range node.Properties {
 		var keyName string
@@ -579,11 +589,12 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 			if widenedType == types.Any {
 				spreadsAny = true
 			}
-			if isGenericSpreadOperand(argType) && c.apparentType(argType) != types.Any {
-				genericSpreads = append(genericSpreads, argType)
+			if c.isGenericObject(argType, 0) && c.apparentType(argType) != types.Any {
+				generic.add(prop, argType)
 				continue
 			}
 			c.mergeSpreadOperand(fields, spreadOptional, widenedType)
+			c.dropHyphenated(node, fields)
 			continue
 		case *parser.ComputedPropertyName:
 			c.markContextualYield(key.Expr)
@@ -699,11 +710,8 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 		}
 		resultType.OptionalProperties[key] = true
 	}
-	if len(genericSpreads) > 0 {
-		if len(fields) > 0 {
-			genericSpreads = append(genericSpreads, resultType)
-		}
-		node.SetComputedType(types.NewIntersectionType(genericSpreads...))
+	if len(generic.operands) > 0 {
+		node.SetComputedType(c.withGenericSpreads(node, &generic, resultType))
 		return
 	}
 	node.SetComputedType(resultType)
@@ -746,6 +754,7 @@ func (c *Checker) mergeSpread(fields map[string]types.Type, optional map[string]
 			debugPrintf("// [Checker ObjectLit Spread] Merging properties from spread object: %s\n", spreadType.String())
 		}
 		for propName, propType := range spreadableProps(spreadType) {
+			propType = types.SpreadMember(spreadType, propType)
 			if !mayLack && !spreadType.IsPropertyOptional(propName) {
 				fields[propName] = propType // Later properties override earlier ones
 				delete(optional, propName)
@@ -891,23 +900,6 @@ func isSpreadableMember(obj *types.ObjectType, name string) bool {
 	return true
 }
 
-// isGenericSpreadOperand reports whether a spread operand is a type
-// parameter, or an intersection with one (`T & { error: unknown }` after
-// `'error' in x`): it spreads as itself rather than by its properties.
-func isGenericSpreadOperand(t types.Type) bool {
-	switch tt := t.(type) {
-	case *types.TypeParameterType:
-		return true
-	case *types.IntersectionType:
-		for _, part := range tt.Types {
-			if _, ok := part.(*types.TypeParameterType); ok {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // checkObjectLiteral checks the type of an object literal expression.
 func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 	defer c.checkSpreadOverrides(node)
@@ -917,7 +909,7 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 	var names objectLiteralNames
 	getters, setters := map[string]bool{}, map[string]bool{} // the accessors, by name
 	spreadsAny := false                                      // `{ ...anyValue }` is any, as in tsc
-	var genericSpreads []types.Type
+	var generic genericSpreads
 	spreadOptional := map[string]bool{}
 
 	// --- NEW: Create preliminary object type for 'this' context ---
@@ -953,18 +945,17 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 			if widenedType == types.Any {
 				spreadsAny = true
 			}
-			// A type parameter spreads as itself: `{ ...item, error }` is
-			// `T & { error: ... }` (tsc's getSpreadType on a generic type).
-			if isGenericSpreadOperand(argType) && widenedType != types.Any {
+			if c.isGenericObject(argType, 0) && widenedType != types.Any {
 				if !c.mergeSpreadOperand(map[string]types.Type{}, map[string]bool{}, widenedType) {
-					c.addErrorWithCode(key.Argument, errors.TS2698, "Spread types may only be created from object types.")
+					c.addErrorWithCode(key, errors.TS2698, "Spread types may only be created from object types.")
 				}
-				genericSpreads = append(genericSpreads, argType)
+				generic.add(prop, argType)
 				continue
 			}
 			if !c.mergeSpreadOperand(fields, spreadOptional, widenedType) {
-				c.addErrorWithCode(key.Argument, errors.TS2698, "Spread types may only be created from object types.")
+				c.addErrorWithCode(key, errors.TS2698, "Spread types may only be created from object types.")
 			}
+			c.dropHyphenated(node, fields)
 			// Skip the rest of the property processing for spread elements
 			continue
 		case *parser.ComputedPropertyName:
@@ -1462,11 +1453,8 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 		return
 	}
 
-	if len(genericSpreads) > 0 {
-		if len(objType.Props()) > 0 || len(objType.IndexSignatures) > 0 {
-			genericSpreads = append(genericSpreads, objType)
-		}
-		node.SetComputedType(types.NewIntersectionType(genericSpreads...))
+	if len(generic.operands) > 0 {
+		node.SetComputedType(c.withGenericSpreads(node, &generic, objType))
 		return
 	}
 
@@ -2090,12 +2078,13 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 		case *types.IntersectionType:
 			// Handle property access on intersection types
 			var propType types.Type
-			if apparent, ok := c.withThisFor(c.conditionalMembersConstrained(c.apparentType(obj)), obj, propertyName).(*types.IntersectionType); ok {
+			known := c.genericMembersConstrained(c.apparentType(obj))
+			if apparent, ok := c.withThisFor(known, obj, propertyName).(*types.IntersectionType); ok {
 				propType = c.getPropertyTypeFromIntersection(apparent, propertyName)
 			} else {
-				propType = c.getPropertyTypeFromType(c.apparentType(obj), propertyName, false)
+				propType = c.getPropertyTypeFromType(known, propertyName, false)
 			}
-			if propType == types.Never {
+			if propType == types.Never && (!c.typeHasProperty(known, propertyName) || c.hasConflictingDiscriminant(obj)) {
 				c.addErrorWithCode(node.Property, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propertyName, obj.String()))
 			}
 			propType = c.bindReceiver(propType, obj)
@@ -2186,10 +2175,18 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 				if checkerDebug {
 					debugPrintf("// [Checker MemberExpr] Mapped type expansion failed, result: %T %s\n", expandedType, expandedType.String())
 				}
-				// FIXME: a mapped type that does not expand (generic keys,
-				// `as` clauses) has its properties unresolved; tsc reads them
-				// through the mapped type's constraint. Treated as any.
+				// FIXME: any where the members known are not modelled.
 				resultType = types.Any
+				if known := c.knownMappedMembers(obj); known != nil {
+					if t := c.getPropertyTypeFromType(known, propertyName, false); t != nil && t != types.Never {
+						resultType = t
+					} else if methodType := c.env.GetPrimitivePrototypeMethodType("object", propertyName); methodType != nil {
+						resultType = methodType
+					} else {
+						c.reportPropertyNotFound(node.Property, node.Object, propertyName, obj.String())
+						resultType = types.Never
+					}
+				}
 			}
 		case *types.InstantiatedType:
 			// Handle property access on instantiated generic types (like Map<K,V>)
@@ -2651,7 +2648,7 @@ func (c *Checker) checkIndexExpression(node *parser.IndexExpression) {
 	expandedObj, _ := leftType.(*types.ObjectType)
 	_, generic := node.Left.GetComputedType().(*types.TypeParameterType)
 	generic = generic || unexpanded != leftType && expandedObj != nil && types.IsEmptyObjectType(expandedObj)
-	if leftType == types.NonPrimitive {
+	if leftType == types.NonPrimitive || leftType == types.Unknown && !c.strictNullChecks {
 		leftType = types.NewObjectType() // the apparent type of `object` is {}
 	}
 
@@ -3471,7 +3468,7 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 										}
 
 										if !c.rel.IsAssignable(argType, variadicElementType) {
-											c.addErrorWithCode(argNode, errors.TS2345, c.argumentNotAssignableMessage(argType, variadicElementType))
+											c.reportRestArgument(argNode, argType, variadicElementType)
 										}
 									}
 								}
@@ -5136,6 +5133,7 @@ func objectLiteralKeyOrder(node *parser.ObjectLiteral) []string {
 func markObjectLiteral(t *types.ObjectType, node *parser.ObjectLiteral) {
 	for _, p := range node.Properties {
 		if _, spread := p.Key.(*parser.SpreadElement); spread {
+			t.SpreadLiteral = true
 			return
 		}
 	}

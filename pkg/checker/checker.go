@@ -573,6 +573,9 @@ type Checker struct {
 	// returnsOfParameter: that contextual type is the constraint of a type
 	// parameter (FunctionCheckContext.KeepBodyType).
 	returnsOfParameter bool
+
+	// inferContra: inference is in a parameter of a function type.
+	inferContra bool
 	// funcLitVariables maps a top-level function expression initializer to
 	// the variable it initializes.
 	funcLitVariables map[*parser.FunctionLiteral]string
@@ -1037,6 +1040,7 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 	c.rel.ConditionalConstraint = func(ct *types.ConditionalType) types.Type { return c.baseConstraint(ct, 0) }
 	c.rel.ApparentMapped = c.apparentMappedType
 	c.rel.MappedTemplate = c.mappedTemplate
+	c.rel.KnownMembers = c.knownMembers
 	c.rel.Settle = c.settleType
 	c.rel.IndexedConstraint = c.indexedAccessConstraint
 	c.rel.OpenElement = c.openElement
@@ -5560,6 +5564,7 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 	if expectedType != nil {
 		destructureType = expectedType
 	}
+	patternSource := destructureType
 	destructureType = c.destructurableObject(destructureType)
 
 	// A source that may be null or undefined (strictNullChecks) has none of
@@ -5685,37 +5690,9 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 
 	// Handle rest property if present
 	if node.RestProperty != nil {
-		// Rest property gets an object type containing all remaining properties
-		var restType types.Type
-
-		if destructureType == types.Any {
-			// If RHS is Any, rest property is also Any
-			restType = types.Any
-		} else if objType != nil {
-			// Create a new object type excluding the destructured properties
-			extractedProps := make(map[string]struct{})
-			for _, prop := range node.Properties {
-				if keyIdent, ok := prop.Key.(*parser.Identifier); ok {
-					extractedProps[keyIdent.Value] = struct{}{}
-				}
-				// Skip computed properties (can't determine statically)
-			}
-
-			// Build remaining properties map
-			remainingProps := make(map[string]types.Type)
-			props := spreadableProps(objType)
-			for _, propName := range types.SortedPropertyNames(props) {
-				propType := props[propName]
-				if _, wasExtracted := extractedProps[propName]; !wasExtracted {
-					remainingProps[propName] = propType
-				}
-			}
-
-			// Create object type with remaining properties
-			restType = &types.ObjectType{Properties: remainingProps}
-		} else {
-			// For other types, rest gets an empty object type
-			restType = &types.ObjectType{Properties: make(map[string]types.Type)}
+		var restType types.Type = types.Any
+		if destructureType != types.Any {
+			restType = c.objectRestType(patternSource, declaredPatternKeys(node.Properties))
 		}
 
 		// Define the rest variable. Like every other binding of the pattern, a

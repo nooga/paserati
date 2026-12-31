@@ -529,17 +529,7 @@ func (c *Checker) reportLeaf(node parser.Node, expr parser.Expression, source, t
 		}
 	}
 
-	if weak, callable := c.lacksCommonProperties(source, target); weak {
-		if t := types.RemoveNullUndefined(target); t != nil {
-			_, tgtStr = c.getAssignmentErrorTypes(shown, t)
-		}
-		if callable {
-			c.addErrorAtStart(node, errors.TS2560, fmt.Sprintf(
-				"Value of type '%s' has no properties in common with type '%s'. Did you mean to call it?", srcStr, tgtStr))
-			return
-		}
-		c.addErrorAtStart(node, errors.TS2559, fmt.Sprintf(
-			"Type '%s' has no properties in common with type '%s'.", srcStr, tgtStr))
+	if c.reportNothingInCommon(node, source, target, shown) {
 		return
 	}
 
@@ -556,6 +546,35 @@ func (c *Checker) reportLeaf(node parser.Node, expr parser.Expression, source, t
 	}
 }
 
+// reportNothingInCommon reports that source, shown as shown, shares no property
+// with the weak type target, if that is so.
+func (c *Checker) reportNothingInCommon(node parser.Node, source, target, shown types.Type) bool {
+	weak, callable := c.lacksCommonProperties(source, target)
+	if !weak {
+		return false
+	}
+	if t := types.RemoveNullUndefined(target); t != nil {
+		target = t
+	}
+	srcStr, tgtStr := c.getAssignmentErrorTypes(shown, target)
+	if callable {
+		c.addErrorAtStart(node, errors.TS2560, fmt.Sprintf(
+			"Value of type '%s' has no properties in common with type '%s'. Did you mean to call it?", srcStr, tgtStr))
+	} else {
+		c.addErrorAtStart(node, errors.TS2559, fmt.Sprintf(
+			"Type '%s' has no properties in common with type '%s'.", srcStr, tgtStr))
+	}
+	return true
+}
+
+// reportRestArgument reports that arg, an argument for a rest parameter with
+// elements of type element, is not assignable to it.
+func (c *Checker) reportRestArgument(arg parser.Expression, given, element types.Type) {
+	if !c.reportNothingInCommon(arg, given, element, given) {
+		c.addErrorWithCode(arg, errors.TS2345, c.argumentNotAssignableMessage(given, element))
+	}
+}
+
 // lacksCommonProperties reports whether target is a weak type (all its
 // properties are optional) that source shares no property with, which tsc
 // reports as such whatever the check; and whether calling source would have
@@ -565,11 +584,17 @@ func (c *Checker) lacksCommonProperties(source, target types.Type) (weak, callab
 	if target == nil {
 		return false, false
 	}
-	tgt, ok := c.resolveStructural(target).(*types.ObjectType)
-	if !ok || !types.IsWeakObject(tgt) {
+	tgt, ok := c.weakTarget(target)
+	if !ok {
 		return false, false
 	}
-	switch src := c.rel.GetWidenedType(c.resolveStructural(source)).(type) {
+	known := c.rel.GetWidenedType(c.resolveStructural(source))
+	if inter, ok := known.(*types.IntersectionType); ok {
+		if obj := c.rel.KnownObject(inter); obj != nil {
+			known = obj
+		}
+	}
+	switch src := known.(type) {
 	case *types.ObjectType:
 		if !types.ObjectHasMembers(src) || types.ObjectsShareProperty(src, tgt) {
 			return false, false
@@ -591,6 +616,23 @@ func (c *Checker) lacksCommonProperties(source, target types.Type) (weak, callab
 		}
 	}
 	return false, false
+}
+
+// weakTarget is the object of the members of t if t is a weak type: an object
+// with only optional properties, or an intersection of them.
+func (c *Checker) weakTarget(t types.Type) (*types.ObjectType, bool) {
+	switch tt := c.resolveStructural(t).(type) {
+	case *types.ObjectType:
+		return tt, types.IsWeakObject(tt)
+	case *types.IntersectionType:
+		for _, m := range tt.Types {
+			if _, ok := c.weakTarget(m); !ok {
+				return nil, false
+			}
+		}
+		return c.structuralObject(tt)
+	}
+	return nil, false
 }
 
 // elaborate descends into an expression that is not assignable and reports

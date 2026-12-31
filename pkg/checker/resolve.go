@@ -1995,6 +1995,7 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 
 	// Return a unified Signature
 	sig := &types.Signature{
+		TypeParameters:    c.signatureTypeParameters(node.TypeParameters),
 		ParameterNames:    parameterNameStrings(node.Parameters, node.RestParameter),
 		ParameterTypes:    paramTypes,
 		ReturnType:        resolvedReturnType, // Use the value assigned outside the if

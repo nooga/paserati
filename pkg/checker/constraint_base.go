@@ -320,12 +320,12 @@ func (c *Checker) apparentContextualType(t types.Type) types.Type {
 	return t
 }
 
-// conditionalMembersConstrained replaces the conditional members of an
-// intersection with their base constraints, the apparent type a member is
+// genericMembersConstrained replaces the conditional and generic mapped members
+// of an intersection with what is known of them, the apparent type a member is
 // read from: `InstanceType<Response> & { req: ... }` (@types/node's
 // RequestListener) while Response is not inferred yet reads Response's
 // constraint's instances.
-func (c *Checker) conditionalMembersConstrained(t types.Type) types.Type {
+func (c *Checker) genericMembersConstrained(t types.Type) types.Type {
 	it, ok := t.(*types.IntersectionType)
 	if !ok {
 		return t
@@ -337,6 +337,12 @@ func (c *Checker) conditionalMembersConstrained(t types.Type) types.Type {
 		if _, isCond := m.(*types.ConditionalType); isCond {
 			if base := c.baseConstraint(m, 0); base != nil && base != types.Unknown {
 				members[i] = base
+				changed = true
+			}
+		}
+		if mt, isMapped := members[i].(*types.MappedType); isMapped {
+			if known := c.knownMappedMembers(mt); known != nil {
+				members[i] = known
 				changed = true
 			}
 		}

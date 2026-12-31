@@ -183,6 +183,12 @@ func (c *Checker) destructurableObject(t types.Type) types.Type {
 			return c.destructurableObject(constraint)
 		}
 	}
+	if ia, ok := t.(*types.IndexedAccessType); ok {
+		// T[K] is read through what it is known to be.
+		if known := c.elementConstraint(ia); known != types.Type(ia) {
+			return c.destructurableObject(known)
+		}
+	}
 	if eff := c.resolveStructural(types.GetEffectiveType(t)); eff != nil {
 		if _, ok := eff.(*types.IntersectionType); ok {
 			t = eff
