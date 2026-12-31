@@ -32,14 +32,14 @@ func (w *WeakSetInitializer) InitTypes(ctx *TypeContext) error {
 	// Create WeakSet instance type with methods
 	// Note: WeakSet has no size, forEach, values, keys, entries (by ECMAScript design)
 	weakSetInstanceType := types.NewObjectType()
-	// add returns the collection itself, for chaining.
+	defineChaining(weakSetInstanceType, "add", tType)
 	weakSetInstanceType.
-		WithProperty("add", types.NewSimpleFunction([]types.Type{tType}, weakSetInstanceType)).
 		WithProperty("has", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{tType}, types.Boolean))
 
 	// Now set the body of the generic type
 	weakSetType.Body = weakSetInstanceType
+	weakSetInstanceType.GenericName, weakSetInstanceType.GenericArgs = "WeakSet", []types.Type{tType}
 
 	// Create WeakSet.prototype type for runtime (same structure)
 	weakSetProtoType := types.NewObjectType().

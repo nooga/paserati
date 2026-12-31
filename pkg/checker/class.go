@@ -2833,6 +2833,11 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 		// A class that extends itself through its bases (TS2506) has none.
 		return
 	}
+	// The members of an interface constructed by the base (Map's set) return
+	// the class where they return `this`, as a class's own do.
+	if view, ok := c.withThisArgument(superInstanceType, &types.TypeParameterType{Parameter: types.PolymorphicThis}).(*types.ObjectType); ok {
+		superInstanceType = view
+	}
 	instanceType.BaseTypes = append(instanceType.Bases(), superInstanceType)
 	c.inheritBaseIndexSignatures(instanceType, superInstanceType)
 
