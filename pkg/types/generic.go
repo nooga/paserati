@@ -679,16 +679,40 @@ func substituteMemberSignature(sig *Signature, substitutions map[*TypeParameter]
 			for _, tp := range sig.TypeParameters {
 				delete(inner, tp)
 			}
-			out := substituteSignatureMemo(sig, inner, make(map[*ObjectType]*ObjectType))
+			memo := make(map[*ObjectType]*ObjectType)
+			out := substituteSignatureMemo(sig, inner, memo)
 			out.TypeParameters = sig.TypeParameters
+			out.OuterSubstitution = outerSubstitution(sig, inner, memo)
 			return out
 		}
 	}
 	out := substituteSignatureMemo(sig, substitutions, memo)
 	if out != nil {
 		out.TypeParameters = sig.TypeParameters
+		out.OuterSubstitution = outerSubstitution(sig, substitutions, memo)
 	}
 	return out
+}
+
+// outerSubstitution is the OuterSubstitution of sig once substitutions
+// instantiate the type it is a member of: what they, and those before them,
+// replace in the constraints and defaults of sig's own type parameters.
+func outerSubstitution(sig *Signature, substitutions map[*TypeParameter]Type, memo map[*ObjectType]*ObjectType) map[string]Type {
+	mentioned := slices.ContainsFunc(sig.TypeParameters, func(tp *TypeParameter) bool {
+		return tp != nil && (tp.Constraint != nil && mentionsTypeParameter(tp.Constraint, substitutions, make(map[Type]bool)) ||
+			tp.Default != nil && mentionsTypeParameter(tp.Default, substitutions, make(map[Type]bool)))
+	})
+	if len(sig.OuterSubstitution) == 0 && !mentioned {
+		return nil
+	}
+	outer := make(map[string]Type, len(sig.OuterSubstitution)+len(substitutions))
+	for p, t := range substitutions {
+		outer[p.Name] = t
+	}
+	for name, t := range sig.OuterSubstitution {
+		outer[name] = substituteTypeMemo(t, substitutions, memo)
+	}
+	return outer
 }
 
 func substituteSignatureMemo(sig *Signature, substitutions map[*TypeParameter]Type, memo map[*ObjectType]*ObjectType) *Signature {

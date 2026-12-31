@@ -1376,10 +1376,11 @@ func (r *Relation) instantiateSignatureInContextOf(source, target *Signature) *S
 			continue
 		}
 		t, ok := inferred[tp]
-		if ok && t != nil && (tp.Constraint == nil || r.isAssignable(t, tp.Constraint)) {
+		constraint := r.constraintIn(source, tp)
+		if ok && t != nil && (constraint == nil || r.isAssignable(t, constraint)) {
 			subs[tp] = t
-		} else if tp.Constraint != nil {
-			subs[tp] = tp.Constraint
+		} else if constraint != nil {
+			subs[tp] = constraint
 		} else {
 			subs[tp] = Unknown
 		}
@@ -1389,17 +1390,27 @@ func (r *Relation) instantiateSignatureInContextOf(source, target *Signature) *S
 	return out
 }
 
+// constraintIn is the constraint of tp, a type parameter sig declares, as sig
+// was instantiated: in Events<Mine>, the K of `on<K extends keyof E>` is
+// constrained by keyof Mine.
+func (r *Relation) constraintIn(sig *Signature, tp *TypeParameter) Type {
+	if tp.Constraint == nil || len(sig.OuterSubstitution) == 0 || r.SubstituteNames == nil {
+		return tp.Constraint
+	}
+	return r.SubstituteNames(tp.Constraint, sig.OuterSubstitution)
+}
+
 // canonicalSignature replaces a generic signature's type parameters with
 // fresh canonical ones, which relate only to themselves, and returns the
 // substitution it made.
-func canonicalSignature(sig *Signature) (*Signature, map[*TypeParameter]Type) {
+func (r *Relation) canonicalSignature(sig *Signature) (*Signature, map[*TypeParameter]Type) {
 	if sig == nil || len(sig.TypeParameters) == 0 {
 		return sig, nil
 	}
 	subs := make(map[*TypeParameter]Type, len(sig.TypeParameters))
 	fresh := make([]*TypeParameter, len(sig.TypeParameters))
 	for i, tp := range sig.TypeParameters {
-		fresh[i] = &TypeParameter{Name: tp.Name, Constraint: tp.Constraint, Default: tp.Default, Index: tp.Index, Canonical: true}
+		fresh[i] = &TypeParameter{Name: tp.Name, Constraint: r.constraintIn(sig, tp), Default: tp.Default, Index: tp.Index, Canonical: true}
 		subs[tp] = &TypeParameterType{Parameter: fresh[i]}
 	}
 	out := substituteSignature(sig, subs)
@@ -1547,11 +1558,11 @@ func (r *Relation) pairTypeParameters(source, target *Signature) func() {
 		if sp == nil || tp == nil {
 			continue
 		}
-		allowed := typeParameterConstraint(&TypeParameterType{Parameter: sp})
-		if allowed == nil {
+		allowed := r.constraintIn(source, sp)
+		if allowed == nil || allowed == Any || allowed == Unknown {
 			continue
 		}
-		if given := typeParameterConstraint(&TypeParameterType{Parameter: tp}); given == nil || !r.isAssignable(given, allowed) {
+		if given := r.constraintIn(target, tp); given == nil || given == Any || !r.isAssignable(given, allowed) {
 			delete(r.counterparts, sp)
 			delete(r.counterparts, tp)
 		}
@@ -1589,7 +1600,7 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 		defer r.pairTypeParameters(source, target)()
 	case callback == notCallback && (len(target.TypeParameters) == 0 || !sigMentionsGenericInstance(source)):
 		var subs map[*TypeParameter]Type
-		target, subs = canonicalSignature(target)
+		target, subs = r.canonicalSignature(target)
 		if len(subs) > 0 && len(source.TypeParameters) == 0 {
 			// A function contextually typed by target has target's own type
 			// parameters in its parameters and return type.
