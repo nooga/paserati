@@ -577,6 +577,18 @@ type Checker struct {
 	// currentBody is the block whose statements are being checked, or the body
 	// of the function whose rest parameter is.
 	currentBody parser.Node
+	// functionName is the name of the innermost function that is not an arrow
+	// whose body is being checked.
+	functionName string
+	// newTargets are the types of new.target in constructors.
+	newTargets map[*parser.NewTargetExpression]types.Type
+	// contextRetries is how many calls fitsInContext is checking an
+	// argument of.
+	contextRetries int
+	// typedCallbacks are the types of the callbacks of the overloaded call
+	// being resolved whose parameters an overload has given types: the ones
+	// after it do not give them others.
+	typedCallbacks map[parser.Expression]types.Type
 	// aliasDepth is how many consts aliasedConditionEnv is looking through.
 	aliasDepth int
 	// patternCount numbers the patterns whose bindings narrow each other (see
@@ -2565,6 +2577,11 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		c.nonArrowFunctionDepth++
 		outerInArrow := c.innermostFunctionIsArrow
 		c.innermostFunctionIsArrow = false
+		outerFunctionName := c.functionName
+		c.functionName = ""
+		if funcLit.Name != nil {
+			c.functionName = funcLit.Name.Value
+		}
 
 		if c.currentExpectedReturnType == nil {
 			c.currentInferredReturnTypes = []types.Type{} // Allocate only if inference needed
@@ -2838,6 +2855,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		c.activeLabels = outerActiveLabels
 		c.functionNestingDepth--
 		c.nonArrowFunctionDepth--
+		c.functionName = outerFunctionName
 		c.innermostFunctionIsArrow = outerInArrow
 	}
 	debugPrintf("// --- Checker - Pass 3: Complete ---\n")
@@ -3876,6 +3894,11 @@ func (c *Checker) visit(node parser.Node) {
 		if c.rel.KeepsTypeParameter(actualReturnType) {
 			widenedReturnType = actualReturnType
 		}
+		if node.ReturnValue != nil {
+			if lit, ok := c.memberLiteral(node.ReturnValue, actualReturnType).(*types.LiteralType); ok && lit.Regular {
+				actualReturnType, widenedReturnType = lit, lit
+			}
+		}
 		if c.inAsyncFunction && c.uncheckedReturns {
 			actualReturnType = c.getAwaitedType(actualReturnType)
 		}
@@ -4134,11 +4157,7 @@ func (c *Checker) visit(node parser.Node) {
 		c.checkSuperExpression(node)
 
 	case *parser.NewTargetExpression:
-		// new.target is only valid in functions that can be called as constructors
-		// For now, we'll type it as undefined in all contexts
-		// TODO: Properly track constructor context and return the constructor function type
-		node.SetComputedType(types.Undefined)
-		debugPrintf("// [Checker NewTargetExpr] Typed as undefined (TODO: implement proper constructor context)\n")
+		node.SetComputedType(c.newTargetType(node))
 
 	case *parser.ImportMetaExpression:
 		c.checkImportMetaFormat(node)
@@ -5079,6 +5098,8 @@ func (c *Checker) visit(node parser.Node) {
 		c.nonArrowFunctionDepth++
 		outerInArrow := c.innermostFunctionIsArrow
 		c.innermostFunctionIsArrow = false
+		outerFunctionName := c.functionName
+		c.functionName = ""
 		if resolvedReturnType == nil {
 			c.currentInferredReturnTypes = []types.Type{}
 		}
@@ -5188,6 +5209,7 @@ func (c *Checker) visit(node parser.Node) {
 		c.activeLabels = outerActiveLabelsSM
 		c.functionNestingDepth--
 		c.nonArrowFunctionDepth--
+		c.functionName = outerFunctionName
 		c.innermostFunctionIsArrow = outerInArrow
 
 	// --- NEW: Handle SpreadElement ---
@@ -6329,7 +6351,7 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 			// A JSDoc @type on a JavaScript function is its annotation.
 			// FIXME: so are those of arrows with a block body that are not async.
 			async := node.IsAsync && !c.inJavaScriptFile()
-			if (c.uncheckedArrows[node] || blockBody && !node.IsAsync || async || inferring || annotated) && node.ReturnTypeAnnotation == nil {
+			if (c.uncheckedArrows[node] || c.contextRetries > 0 || blockBody && !node.IsAsync || async || inferring || annotated) && node.ReturnTypeAnnotation == nil {
 				if _, predicate := expectedReturnTypeForBodyCheck.(*types.TypePredicateType); !predicate {
 					ctx.InferUnderContext = true
 				}

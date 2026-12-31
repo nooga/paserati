@@ -675,6 +675,7 @@ func (c *Checker) checkClassDeclaration(node *parser.ClassDeclaration) {
 	instanceType.DisplayName, constructorType.DisplayName = classDisplayName(node.Name.Value), "typeof "+classDisplayName(node.Name.Value)
 	c.inheritStaticMembers(constructorType, instanceType)
 	c.noteCycleClassConstructor(instanceType, constructorType, node.Body)
+	c.noteNewTargets(node.Body, constructorType)
 
 	// A class extending a type parameter T is a `typeof C & T`: its value is
 	// also the constructor it was mixed into (tsc's mixin classes).
@@ -888,6 +889,7 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 	constructorType.DisplayName = "typeof " + classDisplayName(node.Name.Value)
 	c.inheritStaticMembers(constructorType, instanceType)
 	c.noteCycleClassConstructor(instanceType, constructorType, node.Body)
+	c.noteNewTargets(node.Body, constructorType)
 
 	// 8. Create the GenericType for the class
 	genericClassType := &types.GenericType{

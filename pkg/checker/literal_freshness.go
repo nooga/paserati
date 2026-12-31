@@ -13,6 +13,9 @@ import (
 // written there or inferred from one; a declared or asserted literal type
 // (`"a" as const`, a variable of type "a") stays.
 func (c *Checker) literalWidens(expr parser.Node, t *types.LiteralType) bool {
+	if t.Regular {
+		return false
+	}
 	if c.isWideningLiteral(t) || isFreshLiteralExpression(expr) {
 		return true
 	}
@@ -101,7 +104,30 @@ func (c *Checker) memberLiteral(expr parser.Node, t types.Type) types.Type {
 	if !ok || lit.Regular || c.literalWidens(expr, lit) {
 		return t
 	}
-	return &types.LiteralType{Value: lit.Value, Regular: true}
+	return regularLiteral(lit)
+}
+
+// wideningLiteral is t, marked as widening if it is a literal type that is not
+// marked as not doing so.
+func (c *Checker) wideningLiteral(t types.Type) types.Type {
+	lit, ok := t.(*types.LiteralType)
+	if !ok || lit.Regular {
+		return t
+	}
+	w := &types.LiteralType{Value: lit.Value}
+	if c.wideningLiterals == nil {
+		c.wideningLiterals = map[*types.LiteralType]bool{}
+	}
+	c.wideningLiterals[w] = true
+	return w
+}
+
+// regularLiteral is t, marked as not widening if it is a literal type.
+func regularLiteral(t types.Type) types.Type {
+	if lit, ok := t.(*types.LiteralType); ok && !lit.Regular {
+		return &types.LiteralType{Value: lit.Value, Regular: true}
+	}
+	return t
 }
 
 // keepRegularLiterals marks the properties of an object literal whose literal

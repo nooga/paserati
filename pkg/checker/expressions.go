@@ -646,6 +646,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 				ExpectedType: expectedPropType,
 				IsContextual: true,
 				Asserted:     context.Asserted,
+				OfParameter:  context.OfParameter,
 			})
 		} else {
 			// No expected type for this property - regular visit
@@ -1883,6 +1884,15 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 		}
 	}
 
+	switch widenedObjectType.(type) {
+	case *types.ConditionalType, *types.IndexedAccessType, *types.KeyofType, *types.IntersectionType:
+		// A path or key computed from a type parameter: `PathOf<T>`,
+		// `keyof T & string`.
+		if c.onlyStrings(widenedObjectType, 0) {
+			widenedObjectType = types.String
+		}
+	}
+
 	if tp, ok := objectType.(*types.TypeParameterType); ok {
 		// The members of a type parameter's constraint, whose `this` is the
 		// type parameter.
@@ -3055,6 +3065,7 @@ func (c *Checker) checkIndexExpression(node *parser.IndexExpression) {
 // checkOptionalChainingExpression handles optional chaining property access (e.g., obj?.prop)
 func (c *Checker) checkOptionalChainingExpression(node *parser.OptionalChainingExpression) {
 	c.visit(node.Object)
+	defer c.withinChain(node.Object, node.Continuation)()
 	// The access is typed as `obj.prop` on the non-nullish object.
 	result, short := c.checkOptionalLink(node.Object.GetComputedType(), func(base *parser.ChainBase) parser.Expression {
 		base.Receiver, base.Operand = node.Object, node.Object
@@ -3066,6 +3077,7 @@ func (c *Checker) checkOptionalChainingExpression(node *parser.OptionalChainingE
 // checkOptionalIndexExpression handles optional computed property access (e.g., obj?.[expr])
 func (c *Checker) checkOptionalIndexExpression(node *parser.OptionalIndexExpression) {
 	c.visit(node.Object)
+	defer c.withinChain(node.Object, node.Index, node.Continuation)()
 	// The access is typed as `obj[expr]` on the non-nullish object.
 	result, short := c.checkOptionalLink(node.Object.GetComputedType(), func(base *parser.ChainBase) parser.Expression {
 		base.Operand = node.Object
@@ -3077,6 +3089,7 @@ func (c *Checker) checkOptionalIndexExpression(node *parser.OptionalIndexExpress
 // checkOptionalCallExpression handles optional function calls (e.g., func?.())
 func (c *Checker) checkOptionalCallExpression(node *parser.OptionalCallExpression) {
 	c.visit(node.Function)
+	defer c.withinChain(node.Function, append(slices.Clone(node.Arguments), node.Continuation)...)()
 	var receiver parser.Expression
 	switch fn := node.Function.(type) {
 	case *parser.MemberExpression:

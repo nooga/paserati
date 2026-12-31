@@ -775,6 +775,10 @@ func (c *Checker) callTargetAcceptsTypeArguments(funcNodeType types.Type) bool {
 
 // checkOverloadedCallUnified handles function calls to overloaded functions using unified ObjectType
 func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objType *types.ObjectType) {
+	outerCallbacks := c.typedCallbacks
+	c.typedCallbacks = map[parser.Expression]types.Type{}
+	defer func() { c.typedCallbacks = outerCallbacks }()
+
 	// Visit all arguments first. A context-sensitive one (a callback with
 	// untyped parameters) is typed by the overload chosen for it, as tsc
 	// does: visited here only to choose, without its diagnostics.
@@ -1674,7 +1678,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			argType = &types.ArrayType{ElementType: c.getSpreadElementType(argType)}
 			spreadElement.SetComputedType(argType)
 		}
-		argType = c.inConstContext(argNode, argType, parameterTypeAt(genericSig, i))
+		argType = c.memberLiteral(argNode, c.inConstContext(argNode, argType, parameterTypeAt(genericSig, i)))
 		if lit, ok := argNode.(*parser.ArrayLiteral); ok && len(lit.Elements) == 0 && c.strictNullChecks && isBareTypeParameter(parameterTypeAt(genericSig, i)) {
 			if arr, ok := argType.(*types.ArrayType); ok && arr.ElementType == types.Unknown {
 				argType = &types.ArrayType{ElementType: types.Never} // any other candidate is wider
@@ -2318,13 +2322,7 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 			inferredType = argType
 			keepsLiteral = true
 			if paramType == c.inferTopParam && !c.isWideningLiteral(argType) {
-				lit := argType.(*types.LiteralType)
-				w := &types.LiteralType{Value: lit.Value}
-				if c.wideningLiterals == nil {
-					c.wideningLiterals = map[*types.LiteralType]bool{}
-				}
-				c.wideningLiterals[w] = true
-				inferredType = w
+				inferredType = c.wideningLiteral(argType)
 			}
 		}
 		if argTP, argIsTP := argType.(*types.TypeParameterType); argIsTP && argTP.Parameter != nil &&
@@ -2479,7 +2477,11 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 
 				// Collect constraints from return type (covariant)
 				if pSig.ReturnType != nil && aSig.ReturnType != nil {
-					returnConstraints := c.collectConstraintsFromTypeSeen(pSig.ReturnType, aSig.ReturnType, seen)
+					returned := aSig.ReturnType
+					if !c.isWideningLiteral(returned) {
+						returned = regularLiteral(returned) // declared
+					}
+					returnConstraints := c.collectConstraintsFromTypeSeen(pSig.ReturnType, returned, seen)
 					constraints = append(constraints, returnConstraints...)
 				}
 			}
@@ -3602,7 +3604,7 @@ func (c *Checker) withOptionalParameters(sig *types.Signature) *types.Signature 
 }
 
 func (c *Checker) overloadArgMatches(node *parser.CallExpression, j int, argType, paramType types.Type) bool {
-	if !c.rel.IsAssignable(argType, paramType) {
+	if !c.rel.IsAssignable(argType, paramType) && !c.fitsInContext(node, j, paramType) {
 		return false
 	}
 	if c.overloadStrictAny && argType == types.Any && paramType != types.Any && paramType != types.Unknown {
@@ -3617,6 +3619,44 @@ func (c *Checker) overloadArgMatches(node *parser.CallExpression, j int, argType
 		}
 	}
 	return true
+}
+
+// fitsInContext reports whether argument j of the call, a literal or a
+// function checked without context so far, fits paramType when that is its
+// context: `{ open: [] }` for a Record<string, Order[]>, a tuple, a callback
+// that returns one.
+func (c *Checker) fitsInContext(node *parser.CallExpression, j int, paramType types.Type) bool {
+	const maxDepth = 2 // of calls in arguments, which every overload checks again
+	if j >= len(node.Arguments) || c.contextRetries >= maxDepth || paramType == nil || c.typeContainsTypeParameter(paramType) {
+		return false
+	}
+	arg := node.Arguments[j]
+	isFunction := c.isContextSensitiveFunction(arg)
+	if fn, ok := types.RemoveNullishTypes(paramType).(*types.ObjectType); isFunction {
+		if !ok || !fn.IsCallable() {
+			return false
+		}
+		if typed, ok := c.typedCallbacks[arg]; ok {
+			return c.rel.IsAssignable(typed, paramType)
+		}
+	} else if !isObjectOrArrayLiteral(arg) {
+		return false
+	}
+	c.contextRetries++
+	defer func() { c.contextRetries-- }()
+	without := arg.GetComputedType()
+	c.speculate(func() {
+		c.visitWithContext(arg, &ContextualType{ExpectedType: paramType, IsContextual: true, OfParameter: true})
+	})
+	t := arg.GetComputedType()
+	if isFunction && t != nil && c.typedCallbacks != nil {
+		c.typedCallbacks[arg] = t
+	}
+	if t != nil && c.rel.IsAssignable(t, paramType) {
+		return true
+	}
+	arg.SetComputedType(without)
+	return false
 }
 
 // isLiteralLike reports whether t is a literal or enum member type, or a union
