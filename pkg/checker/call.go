@@ -509,7 +509,7 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 		return
 	}
 
-	funcNodeType = c.stripNullishCallee(node, funcNodeType)
+	funcNodeType = c.stripNullishCallee(node, c.openMembers(funcNodeType))
 	// A callee typed by an alias imported from a module in an import cycle
 	// before it was declared (`formatter: AnyProcedureErrorFormatter`).
 	if ref, ok := funcNodeType.(*types.GenericTypeAliasForwardReference); ok {
@@ -3280,7 +3280,7 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 			}
 			check, ext := substitute(typ.CheckType), substitute(typ.ExtendsType)
 			trueT, falseT := substitute(typ.TrueType), substitute(typ.FalseType)
-			if resolved := c.computeConditionalType(check, ext, trueT, falseT); resolved != nil {
+			if resolved := c.computeInstantiated(typ, check, ext, trueT, falseT); resolved != nil {
 				return resolved
 			}
 			return &types.ConditionalType{CheckType: check, ExtendsType: ext, TrueType: trueT, FalseType: falseT, Distributed: c.distribute(root, args)}

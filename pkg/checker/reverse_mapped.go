@@ -14,6 +14,23 @@ import (
 
 // reverseMappedConstraint infers T from argType when pType maps over keyof T.
 func (c *Checker) reverseMappedConstraint(pType *types.MappedType, argType types.Type) (TypeParameterConstraint, bool) {
+	if inter, ok := pType.ConstraintType.(*types.IntersectionType); ok {
+		// `[K in keyof T & keyof Options]` infers through its keyof T.
+		var ofParam *types.KeyofType
+		for _, m := range inter.Types {
+			if keyof, ok := m.(*types.KeyofType); ok {
+				if _, ok := keyof.OperandType.(*types.TypeParameterType); ok && ofParam == nil {
+					ofParam = keyof
+				}
+			}
+		}
+		if ofParam == nil {
+			return TypeParameterConstraint{}, false
+		}
+		clone := *pType
+		clone.ConstraintType = ofParam
+		pType = &clone
+	}
 	keyof, ok := pType.ConstraintType.(*types.KeyofType)
 	if !ok || pType.NameType != nil {
 		return TypeParameterConstraint{}, false
@@ -98,10 +115,18 @@ func (c *Checker) reverseMappedMember(pType *types.MappedType, t *types.TypePara
 	placeholder := &types.TypeParameter{Name: "__reverse_" + t.Name}
 	template := c.replaceMappedIndexedAccess(pType.ValueType, pType, t, &types.TypeParameterType{Parameter: placeholder}, map[types.Type]types.Type{})
 	var found []types.Type
+	// The placeholder is not a parameter of the signature being inferred.
+	defer func(sig *types.Signature) { c.inferSig = sig }(c.inferSig)
+	c.inferSig = &types.Signature{TypeParameters: []*types.TypeParameter{placeholder}}
+	defer delete(c.inferMentions, c.inferSig)
 	for _, con := range c.collectConstraintsFromTypeSeen(template, member, map[constraintTypePair]bool{}) {
 		if con.TypeParameter == placeholder && con.InferredType != nil {
 			found = append(found, con.InferredType)
 		}
+	}
+	if len(found) > 0 && found[0] == types.Any && !c.holdsAny(member) {
+		// An unannotated parameter tells nothing (`contains(k) {}`).
+		found = nil
 	}
 	switch len(found) {
 	case 0:
@@ -110,6 +135,18 @@ func (c *Checker) reverseMappedMember(pType *types.MappedType, t *types.TypePara
 		return found[0]
 	}
 	return types.NewUnionType(found...)
+}
+
+// holdsAny reports whether t is any or an object with a member that is.
+func (c *Checker) holdsAny(t types.Type) bool {
+	if obj, ok := t.(*types.ObjectType); ok {
+		for _, p := range obj.Props() {
+			if p == types.Any {
+				return true
+			}
+		}
+	}
+	return t == types.Any
 }
 
 // isMappedIndexedAccess reports whether x is T[K] for the mapped type's K.
@@ -180,6 +217,14 @@ func (c *Checker) replaceMappedIndexedAccess(x types.Type, pType *types.MappedTy
 			args[i] = rec(a)
 		}
 		return &types.InstantiatedType{Generic: tt.Generic, TypeArguments: args}
+	case *types.KeyofType:
+		return &types.KeyofType{OperandType: rec(tt.OperandType)}
+	case *types.IndexedAccessType:
+		return &types.IndexedAccessType{ObjectType: rec(tt.ObjectType), IndexType: rec(tt.IndexType)}
+	case *types.MappedType:
+		cp := *tt
+		cp.ConstraintType, cp.ValueType, cp.NameType = rec(tt.ConstraintType), rec(tt.ValueType), rec(tt.NameType)
+		return &cp
 	case *types.ObjectType:
 		cp := types.NewObjectType()
 		memo[x] = cp

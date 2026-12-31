@@ -48,6 +48,16 @@ type Relation struct {
 	// an indexed access no other rule relates is related through it.
 	IndexedConstraint func(*IndexedAccessType) Type
 
+	// OpenElement reports whether source is a T[K] of which nothing is
+	// known, T being unconstrained, and target a type without type
+	// parameters. (T[K] is still related to every generic target: what tsc
+	// knows of two generic types is not all modelled.)
+	OpenElement func(source *IndexedAccessType, target Type) bool
+
+	// IndexedWriteConstraint is what every T[K] takes, whatever T and K turn
+	// out to be; nil when nothing is known to be taken.
+	IndexedWriteConstraint func(*IndexedAccessType) Type
+
 	// ConstraintsDeferred reports whether IndexedConstraint answers nil for
 	// now. The checker supplies it.
 	ConstraintsDeferred func() bool

@@ -311,6 +311,10 @@ type Identifier struct {
 	// AwaitMissingOperand marks an `await` that tsc parses as an await
 	// expression with no operand (TS1109), so it names no binding.
 	AwaitMissingOperand bool
+	// StableKey numbers the declaration of an identifier used as the key of
+	// an element access that nothing reassigns, 0 for any other (populated
+	// by the type checker).
+	StableKey int
 }
 
 func (i *Identifier) expressionNode()      {}

@@ -555,6 +555,10 @@ type Checker struct {
 	uncheckedArrows map[*parser.ArrowFunctionLiteral]bool
 	// returnContextArrows are arrow arguments whose contextual return type
 	// is guessed from the type the call's result is to have.
+	// openRef is the reference being narrowed through its constraint
+	// openRefBase (narrowOpenRef).
+	openRef             string
+	openRefBase         types.Type
 	returnContextArrows map[*parser.ArrowFunctionLiteral]bool
 	// inferenceArrows are arrow arguments of a generic call visited before
 	// any of its type parameters is inferred: a contextual return type that
@@ -1027,6 +1031,8 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 	c.rel.MappedTemplate = c.mappedTemplate
 	c.rel.Settle = c.settleType
 	c.rel.IndexedConstraint = c.indexedAccessConstraint
+	c.rel.OpenElement = c.openElement
+	c.rel.IndexedWriteConstraint = c.indexedWriteConstraint
 	c.rel.ConstraintsDeferred = func() bool { return c.inIndexedConstraint }
 	c.rel.GenericComplete = func(g *types.GenericType) bool { return c.instCache.complete[g] }
 	c.rel.ResolveClassRef = c.resolveParameterizedForwardReference
@@ -1817,7 +1823,7 @@ func (c *Checker) checkVarLikeInitializerAndRefine(varName *parser.Identifier, t
 // Check analyzes the given program AST for type errors.
 func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	c.program = program
-	c.constAliases = collectConstAliases(program)
+	c.constAliases, _ = collectConstAliases(program)
 	c.expandoNames = collectExpandoNames(program)
 	c.jsCtors, c.jsFuncThis, c.jsLiteralThis = nil, nil, nil
 	c.jsSource = program.Source != nil && parser.IsJavaScriptName(program.Source.Name)
@@ -1922,6 +1928,9 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	}
 
 	c.collectUnassignedReads(program)
+	if program != nil && !c.inDeclarationFile() {
+		markStableKeys(program)
+	}
 	c.varOnlyDecls = collectVarOnlyDecls(program)
 
 	// --- Pass 0: Pre-register all interface names as forward references ---
@@ -2467,8 +2476,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 			c.currentGeneratorAnnotation = funcSignature.ReturnType
 			c.currentExpectedReturnType = generatorBodyReturnType(funcSignature.ReturnType)
 		}
-		defer func(prev map[string]bool) { c.stableParams = prev }(c.stableParams)
-		c.stableParams = stableParameters(funcLit.Parameters, funcLit.Body)
+		defer c.enterConditionScope(funcLit.Parameters, funcLit.Body)()
 		c.currentInferredReturnTypes = nil
 		c.currentInferredYieldTypes = []types.Type{} // Always collect yield types for generators
 		c.inAsyncFunction = funcLit.IsAsync
@@ -3021,7 +3029,7 @@ func (c *Checker) resolveTypeofInType(t types.Type) types.Type {
 			debugPrintf("// [resolveTypeofInType] Re-evaluating conditional type after typeof resolution\n")
 			// Re-evaluate the conditional type with resolved typeof types;
 			// it stays a conditional while it cannot be decided yet.
-			if resolved := c.computeConditionalType(resolvedCheckType, resolvedExtendsType, resolvedTrueType, resolvedFalseType); resolved != nil {
+			if resolved := c.computeInstantiated(typ, resolvedCheckType, resolvedExtendsType, resolvedTrueType, resolvedFalseType); resolved != nil {
 				return resolved
 			}
 			return &types.ConditionalType{CheckType: resolvedCheckType, ExtendsType: resolvedExtendsType, TrueType: resolvedTrueType, FalseType: resolvedFalseType}
@@ -4732,7 +4740,13 @@ func (c *Checker) visit(node parser.Node) {
 		}
 		c.visit(node.Argument)
 		c.checkReadonlyAssignmentTarget(node.Argument)
-		node.SetComputedType(c.checkUpdateOperand(node.Argument, node.Argument.GetComputedType()))
+		operandType := node.Argument.GetComputedType()
+		if index, ok := node.Argument.(*parser.IndexExpression); ok {
+			if write := c.elementWriteType(index); write != nil {
+				operandType = write
+			}
+		}
+		node.SetComputedType(c.checkUpdateOperand(node.Argument, operandType))
 
 	// --- NEW: Array/Index Type Checking ---
 	case *parser.ArrayLiteral:
@@ -4929,8 +4943,7 @@ func (c *Checker) visit(node parser.Node) {
 		outerActiveLabelsSM := c.activeLabels
 
 		// 3. Set context for body check
-		defer func(prev map[string]bool) { c.stableParams = prev }(c.stableParams)
-		c.stableParams = stableParameters(node.Parameters, node.Body)
+		defer c.enterConditionScope(node.Parameters, node.Body)()
 		c.currentExpectedReturnType = resolvedReturnType
 		c.currentInferredReturnTypes = nil
 		outerCrossTargetsSM := c.crossFunctionTargets
@@ -5693,6 +5706,16 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 	if context == nil || context.ExpectedType == nil {
 		c.visit(node)
 		return
+	}
+
+	if ia, ok := context.ExpectedType.(*types.IndexedAccessType); ok {
+		// A literal or function is typed by what every T[K] is.
+		switch node.(type) {
+		case *parser.ArrayLiteral, *parser.ObjectLiteral, *parser.ArrowFunctionLiteral, *parser.FunctionLiteral:
+			if known := c.elementConstraint(ia); known != types.Any && known != types.Type(ia) {
+				context = context.retyped(known)
+			}
+		}
 	}
 
 	// An array literal is contextually typed by a readonly array or tuple
