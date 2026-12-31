@@ -142,6 +142,10 @@ func (r *Relation) isAssignable(source, target Type) bool {
 	if source == nil || target == nil {
 		return false
 	}
+	source, target = Unwrap(source), Unwrap(target)
+	if isLate(source) || isLate(target) {
+		return true // not known yet, so nothing is known to be wrong
+	}
 
 	// Every Type is a pointer, so the pair itself is the key.
 	pairKey := assignPair{r.instances.identity(source), r.instances.identity(target)}

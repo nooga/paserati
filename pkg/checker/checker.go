@@ -809,6 +809,14 @@ type Checker struct {
 	// (hoisted_inits.go).
 	pendingInits map[string]*pendingInit
 
+	// See late_getters.go: the variables being initialized, innermost last,
+	// the getters waiting for them, and those whose bodies are being checked.
+	openInits      []*openInit
+	lateGetters    []*lateGetter
+	runningGetters []*lateGetter
+	unsettled      unsettledWork
+	memberFills    memberFills
+
 	// --- Loop/switch/label context (reset when entering a new function scope) ---
 	loopDepth    int             // depth of enclosing iteration statements in current function
 	switchDepth  int             // depth of enclosing switch statements in current function
@@ -1661,6 +1669,11 @@ func (c *Checker) checkVarLikeInitializerAndRefine(varName *parser.Identifier, t
 		}
 	}
 
+	var open *openInit
+	if typeAnnotation == nil {
+		open = c.openInitializer(varName, globalEnv)
+	}
+
 	// Use contextual typing if we have a type annotation (not Any)
 	if typeAnnotation != nil && variableType != types.Any {
 		if checkerDebug {
@@ -1754,6 +1767,8 @@ func (c *Checker) checkVarLikeInitializerAndRefine(varName *parser.Identifier, t
 			}
 		}
 
+		finalInferredType = open.typed(finalInferredType)
+
 		// Update the environment only if the refined type is different from the current one
 		if variableType != finalInferredType {
 			if checkerDebug {
@@ -1769,6 +1784,8 @@ func (c *Checker) checkVarLikeInitializerAndRefine(varName *parser.Identifier, t
 				debugPrintf("// [Checker Pass 5] Type for '%s' already refined to %s. No update needed.\n", varName.Value, variableType.String())
 			}
 		}
+
+		c.closeInitializer(open, finalInferredType)
 
 		// See flow_narrowing.go: a widened literal keeps its
 		// exact narrow type for straight-line reads that follow.
@@ -2593,6 +2610,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 					actualReturnType = types.Never
 				}
 			} else {
+				c.readJoined(c.currentInferredReturnTypes...)
 				actualReturnType = returnTypeOfReturns(c.currentInferredReturnTypes)
 			}
 			if checkerDebug {
@@ -3205,6 +3223,7 @@ func (c *Checker) visit(node parser.Node) {
 
 			// 2. Handle Initializer (if present)
 			var computedInitializerType types.Type
+			var open *openInit
 			if declarator.Value != nil {
 				// Use contextual typing if we have a declared type
 				if declaredType != nil {
@@ -3213,6 +3232,7 @@ func (c *Checker) visit(node parser.Node) {
 						IsContextual: true,
 					})
 				} else {
+					open = c.openInitializer(declarator.Name, c.env)
 					c.visit(declarator.Value) // Regular visit if no type annotation
 				}
 
@@ -3286,6 +3306,7 @@ func (c *Checker) visit(node parser.Node) {
 				}
 			}
 
+			finalVariableType = open.typed(finalVariableType)
 			// 4. UPDATE variable type in the current environment with the final type
 			currentType, _, _ := c.env.Resolve(declarator.Name.Value)
 			if checkerDebug {
@@ -3302,6 +3323,7 @@ func (c *Checker) visit(node parser.Node) {
 			// Set computed type on the Name Identifier node itself and the declarator
 			declarator.Name.SetComputedType(finalVariableType)
 			declarator.ComputedType = finalVariableType
+			c.closeInitializer(open, finalVariableType)
 		}
 
 	case *parser.ConstStatement:
@@ -3374,6 +3396,7 @@ func (c *Checker) visit(node parser.Node) {
 
 			// 2. Handle Initializer (Must be present for const)
 			var computedInitializerType types.Type
+			var open *openInit
 			if declarator.Value != nil {
 				// Use contextual typing if we have a declared type
 				if declaredType != nil {
@@ -3382,6 +3405,7 @@ func (c *Checker) visit(node parser.Node) {
 						IsContextual: true,
 					})
 				} else {
+					open = c.openInitializer(declarator.Name, c.env)
 					c.visit(declarator.Value) // Regular visit if no type annotation
 				}
 				computedInitializerType = declarator.Value.GetComputedType()
@@ -3442,6 +3466,7 @@ func (c *Checker) visit(node parser.Node) {
 				}
 			}
 
+			finalType = open.typed(finalType)
 			// 4. Define (or, if pre-defined above for self-reference support, update)
 			// the variable's final type in the current environment.
 			if preDefined {
@@ -3454,6 +3479,7 @@ func (c *Checker) visit(node parser.Node) {
 			// Set computed type on the Name Identifier node itself and the declarator
 			declarator.Name.SetComputedType(finalType)
 			declarator.ComputedType = finalType
+			c.closeInitializer(open, finalType)
 		}
 
 	case *parser.VarStatement:
@@ -3527,6 +3553,7 @@ func (c *Checker) visit(node parser.Node) {
 
 			// 2. Handle Initializer (if present)
 			var computedInitializerType types.Type
+			var open *openInit
 			if declarator.Value != nil {
 				// Use contextual typing if we have a declared type
 				if declaredType != nil {
@@ -3535,6 +3562,7 @@ func (c *Checker) visit(node parser.Node) {
 						IsContextual: true,
 					})
 				} else {
+					open = c.openInitializer(declarator.Name, funcScope)
 					c.visit(declarator.Value) // Regular visit if no type annotation
 				}
 
@@ -3615,6 +3643,7 @@ func (c *Checker) visit(node parser.Node) {
 				c.recordFirstVarDecl(funcScope, declarator.Name.Value, finalVariableType, reliableDecl, declarator.TypeAnnotation, declarator.Value)
 			}
 
+			finalVariableType = open.typed(finalVariableType)
 			// 4. UPDATE variable type in function scope with the final type
 			currentType, _, _ := funcScope.Resolve(declarator.Name.Value)
 			if checkerDebug {
@@ -3631,6 +3660,7 @@ func (c *Checker) visit(node parser.Node) {
 			// Set computed type on the Name Identifier node itself and the declarator
 			declarator.Name.SetComputedType(finalVariableType)
 			declarator.ComputedType = finalVariableType
+			c.closeInitializer(open, finalVariableType)
 		}
 
 	case *parser.ArrayDestructuringDeclaration:
@@ -4071,7 +4101,11 @@ func (c *Checker) visit(node parser.Node) {
 		}
 		isFromWith := false
 		if found {
+			circular := c.noteCircularInitializer(node.Value)
 			c.checkBlockScopedUse(node)
+			if circular {
+				delete(c.tdzReads, node) // an any variable is not checked for assignment (TS2454)
+			}
 			typ = c.checkNamespaceUsedAsValue(node, typ)
 			c.checkTypeOnlyImportUse(node)
 			c.checkUMDGlobalUse(node, typ)
@@ -4615,6 +4649,7 @@ func (c *Checker) visit(node parser.Node) {
 		if consType == altType {
 			resultType = consType
 		} else {
+			c.readJoined(consType, altType)
 			resultType = c.rel.UnionWithSubtypeReduction(consType, altType)
 		}
 
@@ -4955,6 +4990,7 @@ func (c *Checker) visit(node parser.Node) {
 			if len(c.currentInferredReturnTypes) == 0 {
 				actualReturnType = types.Void // Functions with no return statements have void return type
 			} else {
+				c.readJoined(c.currentInferredReturnTypes...)
 				actualReturnType = returnTypeOfReturns(c.currentInferredReturnTypes)
 			}
 			if checkerDebug {

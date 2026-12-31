@@ -91,6 +91,7 @@ func (c *Checker) checkArrayLiteral(node *parser.ArrayLiteral) {
 	if len(generalizedElementTypes) == 0 {
 		finalElementType = types.Unknown
 	} else {
+		c.readJoined(generalizedElementTypes...)
 		// Use NewUnionType to flatten/uniquify GENERALIZED element types
 		finalElementType = types.NewUnionType(c.withoutBasedLiterals(generalizedElementTypes)...)
 		// NewUnionType should simplify if all generalized types are identical
@@ -1321,6 +1322,14 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 			if methodDef.Kind == "setter" && methodDef.Value != nil {
 				c.markParametersContextual(methodDef.Value.Parameters, nil) // typed by the getter
 			}
+			if methodDef.Kind == "getter" {
+				if late := c.lateGetter(methodDef, litThis); late != nil {
+					getters[keyName] = true
+					fields[keyName] = late
+					preliminaryObjType.SetProperty(keyName, late)
+					continue
+				}
+			}
 			c.visit(prop.Value)
 			valueType := prop.Value.GetComputedType()
 			if valueType == nil {
@@ -1353,6 +1362,10 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 				debugPrintf("// [Checker ObjectLit] Stored method definition as '%s'\n", keyName)
 			}
 		}
+	}
+
+	if slices.ContainsFunc(node.Properties, func(p *parser.ObjectProperty) bool { _, spread := p.Key.(*parser.SpreadElement); return spread }) {
+		c.readBySpread(fields)
 	}
 
 	// Restore outer this context
@@ -2512,6 +2525,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 	}
 
 	// 5. Set the computed type on the MemberExpression node itself
+	resultType = c.readMember(resultType)
 	node.SetComputedType(resultType)
 	if checkerDebug {
 		debugPrintf("// [Checker MemberExpr] ObjectType: %s, Property: %s, ResultType: %s\n", objectType.String(), propertyName, resultType.String())

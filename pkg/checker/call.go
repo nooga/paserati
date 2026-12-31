@@ -2120,7 +2120,7 @@ func shouldWidenForAccumulator(typeParamName string, argType types.Type) bool {
 
 // collectConstraintsFromType recursively collects constraints by matching parameter and argument types
 func (c *Checker) collectConstraintsFromType(paramType, argType types.Type) []TypeParameterConstraint {
-	return c.collectConstraintsFromTypeSeen(paramType, argType, make(map[constraintTypePair]bool))
+	return c.collectConstraintsFromTypeSeen(paramType, types.Unwrap(argType), make(map[constraintTypePair]bool))
 }
 
 // maxInferNesting is how deep one generic's instantiations may nest on each
@@ -3032,6 +3032,7 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 				saved := c.env
 				c.env = env
 				defer func() { c.env = saved }()
+				c.noteFilled(typ, newObj, solutionByName(solution), env)
 				c.speculate(func() { c.fillSubstitutedMembers(typ, newObj, solution, substitute) })
 			})
 			return newObj
@@ -3262,6 +3263,7 @@ func (c *Checker) fillSubstitutedMembers(typ, newObj *types.ObjectType, solution
 	newObj.ReadOnlyProperties = typ.ReadOnlyProps()
 	newObj.StringKeys = typ.StringKeyNames()
 	newObj.BaseTypes = typ.Bases()
+	defer c.lateMembers(typ, newObj, substitute)()
 	if len(typ.Bases()) > 0 {
 		// Inherited members are read through the bases.
 		newObj.BaseTypes = make([]types.Type, len(typ.Bases()))
@@ -3270,6 +3272,10 @@ func (c *Checker) fillSubstitutedMembers(typ, newObj *types.ObjectType, solution
 		}
 	}
 	for _, name := range typ.PropertyNames() {
+		if late, ok := newObj.Properties[name].(*types.LateType); ok {
+			newObj.SetProperty(name, types.Unwrap(late))
+			continue
+		}
 		newObj.SetProperty(name, substitute(typ.Props()[name]))
 	}
 	typ.CopyWriteTypes(newObj, substitute)

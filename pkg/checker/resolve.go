@@ -2171,6 +2171,9 @@ func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArg
 			clear(c.instCache.inst)
 		}
 		c.instCache.inst[key] = instantiatedType
+		if obj, ok := instantiatedType.(*types.ObjectType); c.unsettled.getters > 0 && (!ok || obj.Instantiates != genericType) {
+			c.unsettled.aliases = append(c.unsettled.aliases, key)
+		}
 	}
 
 	if checkerDebug {
@@ -3340,6 +3343,7 @@ func (c *Checker) expandConcreteMapped(t types.Type) types.Type {
 // Enhanced to handle infer types for type inference
 func (c *Checker) computeConditionalType(checkType, extendsType, trueType, falseType types.Type) types.Type {
 	defer c.suspendIndexedConstraint()()
+	checkType, extendsType = types.Unwrap(checkType), types.Unwrap(extendsType)
 	if checkType == nil || extendsType == nil || trueType == nil || falseType == nil {
 		return nil // a part failed to resolve: nothing to decide
 	}
@@ -3525,6 +3529,7 @@ func (c *Checker) withOptionalUndefined(obj *types.ObjectType, name string, prop
 }
 
 func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) types.Type {
+	objectType = types.Unwrap(objectType)
 	// `(typeof X)[K]` written before X had a type: index X's type now.
 	if _, ok := objectType.(*types.TypeofType); ok {
 		objectType = c.resolveTypeofTypeIfNeeded(objectType)
@@ -6503,6 +6508,7 @@ func (c *Checker) substituteMembersLazily(typ, result *types.ObjectType, substit
 		// resolves in that scope); what it reports was reported there.
 		saved := c.env
 		c.env = env
+		c.noteFilled(typ, ot, subst, env)
 		c.speculate(func() { c.substituteMembers(typ, ot, subst, visited) })
 		c.env = saved
 	})
@@ -6515,6 +6521,13 @@ func (c *Checker) substituteMembers(typ, result *types.ObjectType, substitution 
 	result.OptionalProperties = make(map[string]bool, len(typ.OptionalProps()))
 	result.ReadOnlyProperties = make(map[string]bool, len(typ.ReadOnlyProps()))
 	result.StringKeys = typ.StringKeyNames()
+	for propName, isOptional := range typ.OptionalProps() {
+		result.OptionalProperties[propName] = isOptional
+	}
+	for propName, isReadOnly := range typ.ReadOnlyProps() {
+		result.ReadOnlyProperties[propName] = isReadOnly
+	}
+	defer c.lateMembers(typ, result, sub)()
 	// Inherited members come from the bases: ZodObject<..., Output>
 	// reads _output through `extends ZodType<Output, ...>`.
 	if bases := typ.Bases(); len(bases) > 0 {
@@ -6534,16 +6547,14 @@ func (c *Checker) substituteMembers(typ, result *types.ObjectType, substitution 
 			result.SetProperty(propName, types.Any)
 			continue
 		}
+		if late, ok := result.Properties[propName].(*types.LateType); ok {
+			result.SetProperty(propName, types.Unwrap(late))
+			continue
+		}
 		result.SetProperty(propName, sub(prop))
 	}
 	for _, propName := range overThis {
 		result.SetProperty(propName, c.substituteTypes(typ.Props()[propName], substitution))
-	}
-	for propName, isOptional := range typ.OptionalProps() {
-		result.OptionalProperties[propName] = isOptional
-	}
-	for propName, isReadOnly := range typ.ReadOnlyProps() {
-		result.ReadOnlyProperties[propName] = isReadOnly
 	}
 	typ.CopyWriteTypes(result, sub)
 	if sigs := typ.IndexSigs(); sigs != nil {

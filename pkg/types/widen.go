@@ -26,6 +26,9 @@ func (tp *TypeParameter) SetConstraint(constraint Type) {
 // GetWidenedType converts literal types to their corresponding primitive base types.
 // Other types are returned unchanged.
 func (r *Relation) GetWidenedType(t Type) Type {
+	if late, ok := t.(*LateType); ok && late.Known != nil {
+		t = Unwrap(t)
+	}
 	// Without strictNullChecks the null and undefined types widen to any
 	// (an initializer of `null` declares an `any` variable).
 	if !r.StrictNullChecks && (t == Null || t == Undefined) {
