@@ -898,6 +898,7 @@ func (c *Checker) inferFinalReturnType(expectedReturnType types.Type, functionNa
 		return types.Void // Functions with no return statements have void return type
 	}
 
+	c.readJoined(c.currentInferredReturnTypes...)
 	finalType := returnTypeOfReturns(c.currentInferredReturnTypes)
 	if checkerDebug {
 		debugPrintf("// [Checker Function Common] Inferred return type for '%s': %s\n", functionName, finalType.String())

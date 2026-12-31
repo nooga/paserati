@@ -209,6 +209,7 @@ const (
 	TS7008  = "TS7008"  // Member implicitly has an 'any' type
 	TS7010  = "TS7010"  // implicitly any return type
 	TS7022  = "TS7022"  // implicitly any: referenced in its own initializer
+	TS7023  = "TS7023"  // implicitly any return type: referenced in a return expression
 	TS7057  = "TS7057"  // yield implicitly results in any
 	TS18014 = "TS18014" // private identifier shadowed by an inner class
 	TS18046 = "TS18046" // 'X' is of type 'unknown'

@@ -15,15 +15,23 @@ var nodeInterface = reflect.TypeOf((*parser.Node)(nil)).Elem()
 // function and class bodies (code that runs later); fn returning false
 // stops the walk below that node.
 func forEachEagerNode(node parser.Node, fn func(parser.Node) bool) {
+	forEachNode(node, func(n parser.Node) bool {
+		switch n.(type) {
+		case *parser.FunctionLiteral, *parser.ArrowFunctionLiteral, *parser.ClassExpression, *parser.ShorthandMethod:
+			return false
+		}
+		return fn(n)
+	})
+}
+
+// forEachNode calls fn on node and all its descendants; fn returning false
+// stops the walk below that node.
+func forEachNode(node parser.Node, fn func(parser.Node) bool) {
 	if node == nil {
 		return
 	}
 	v := reflect.ValueOf(node)
 	if v.Kind() == reflect.Ptr && v.IsNil() {
-		return
-	}
-	switch node.(type) {
-	case *parser.FunctionLiteral, *parser.ArrowFunctionLiteral, *parser.ClassExpression, *parser.ShorthandMethod:
 		return
 	}
 	if !fn(node) {
@@ -53,7 +61,7 @@ func walkNodeFields(v reflect.Value, fn func(parser.Node) bool) {
 				continue
 			}
 			if n, ok := f.Interface().(parser.Node); ok {
-				forEachEagerNode(n, fn)
+				forEachNode(n, fn)
 			} else if f.Kind() == reflect.Ptr && f.Elem().Kind() == reflect.Struct && f.Type().Elem().PkgPath() == nodeInterface.PkgPath() {
 				walkNodeFields(f, fn)
 			}
@@ -64,7 +72,9 @@ func walkNodeFields(v reflect.Value, fn func(parser.Node) bool) {
 					continue
 				}
 				if n, ok := e.Interface().(parser.Node); ok {
-					forEachEagerNode(n, fn)
+					forEachNode(n, fn)
+				} else if e.Kind() == reflect.Ptr && e.Elem().Kind() == reflect.Struct {
+					walkNodeFields(e, fn) // an object literal's property, a declarator
 				}
 			}
 		}

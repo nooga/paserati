@@ -111,10 +111,11 @@ func (c *Checker) inferPending(p *pendingInit, name string) {
 	c.env = p.env
 	initializer := p.declarator.Value
 	var inferred types.Type
+	open := c.openInitializer(p.declarator.Name, p.env)
 	c.speculate(func() {
 		c.visit(initializer)
 		if computed := initializer.GetComputedType(); computed != nil {
-			inferred = c.widenedDeclarationType(initializer, computed, p.declarator.Name, p.env)
+			inferred = open.typed(c.widenedDeclarationType(initializer, computed, p.declarator.Name, p.env))
 		}
 	})
 	c.restoreFunctionContext(saved)
@@ -126,6 +127,7 @@ func (c *Checker) inferPending(p *pendingInit, name string) {
 	} else {
 		c.untypedInits[p] = true
 	}
+	c.closeInitializer(open, inferred)
 }
 
 // definingEnv is the nearest scope that declares name.

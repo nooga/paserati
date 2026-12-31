@@ -270,6 +270,9 @@ func NewUnionType(ts ...Type) Type {
 		if t == nil {
 			return
 		}
+		if late, ok := t.(*LateType); ok && late.Known != nil {
+			t = Unwrap(t)
+		}
 		if union, ok := t.(*UnionType); ok {
 			// Flatten nested unions
 			for _, member := range union.Types {
