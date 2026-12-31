@@ -35,9 +35,8 @@ func (w *WeakMapInitializer) InitTypes(ctx *TypeContext) error {
 	// Note: WeakMap has no size, forEach, keys, values, entries (by ECMAScript design)
 	computeValueType := types.NewSimpleFunction([]types.Type{kType}, vType)
 	weakMapInstanceType := types.NewObjectType()
-	// set returns the collection itself, for chaining.
+	defineChaining(weakMapInstanceType, "set", kType, vType)
 	weakMapInstanceType.
-		WithProperty("set", types.NewSimpleFunction([]types.Type{kType, vType}, weakMapInstanceType)).
 		WithProperty("get", types.NewSimpleFunction([]types.Type{kType}, types.NewUnionType(vType, types.Undefined))).
 		WithProperty("getOrInsert", types.NewSimpleFunction([]types.Type{kType, vType}, vType)).
 		WithProperty("getOrInsertComputed", types.NewSimpleFunction([]types.Type{kType, computeValueType}, vType)).
@@ -46,6 +45,7 @@ func (w *WeakMapInitializer) InitTypes(ctx *TypeContext) error {
 
 	// Now set the body of the generic type
 	weakMapType.Body = weakMapInstanceType
+	weakMapInstanceType.GenericName, weakMapInstanceType.GenericArgs = "WeakMap", []types.Type{kType, vType}
 
 	// Create WeakMap.prototype type for runtime (same structure)
 	weakMapProtoType := types.NewObjectType().

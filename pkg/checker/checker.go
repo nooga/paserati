@@ -4770,7 +4770,10 @@ func (c *Checker) visit(node parser.Node) {
 		if t := node.GetComputedType(); t != nil && node.Object != nil {
 			switch recv := node.Object.GetComputedType().(type) {
 			case *types.ObjectType:
-				if recv.IsClassInstance() {
+				if _, isSuper := node.Object.(*parser.SuperExpression); isSuper && c.currentClassInstanceType != nil {
+					// A base member called through super gets this instance.
+					node.SetComputedType(c.bindReceiver(t, c.currentClassInstanceType))
+				} else if recv.IsClassInstance() {
 					node.SetComputedType(c.bindReceiver(t, recv))
 				}
 			case *types.TypeParameterType:

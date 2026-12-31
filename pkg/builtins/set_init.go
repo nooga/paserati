@@ -38,9 +38,8 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 		return types.NewSimpleFunction(nil, types.NewInstantiatedType(ctx.iterators().Set, []types.Type{t}))
 	}
 	setInstanceType := types.NewObjectType()
-	// add returns the collection itself, for chaining.
+	defineChaining(setInstanceType, "add", tType)
 	setInstanceType.
-		WithProperty("add", types.NewSimpleFunction([]types.Type{tType}, setInstanceType)).
 		WithProperty("has", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("clear", types.NewSimpleFunction([]types.Type{}, types.Void)).

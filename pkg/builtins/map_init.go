@@ -35,9 +35,8 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 		return types.NewSimpleFunction(nil, types.NewInstantiatedType(ctx.iterators().Map, []types.Type{t}))
 	}
 	mapInstanceType := types.NewObjectType()
-	// set returns the collection itself, for chaining.
+	defineChaining(mapInstanceType, "set", kType, vType)
 	mapInstanceType.
-		WithProperty("set", types.NewSimpleFunction([]types.Type{kType, vType}, mapInstanceType)).
 		WithProperty("get", types.NewSimpleFunction([]types.Type{kType}, types.NewUnionType(vType, types.Undefined))).
 		WithProperty("getOrInsert", types.NewSimpleFunction([]types.Type{kType, vType}, vType)).
 		WithProperty("getOrInsertComputed", types.NewSimpleFunction([]types.Type{kType, computeValueType}, vType)).
