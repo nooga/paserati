@@ -679,7 +679,7 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 								continue
 							}
 
-							if !argErr && !c.rel.IsAssignable(argType, variadicElementType) {
+							if !argErr && !c.assignableToFresh(argNode, argType, variadicElementType) {
 								argErr = true
 								c.reportRestArgument(argNode, argType, variadicElementType)
 							}
@@ -1975,6 +1975,14 @@ func (c *Checker) applyTypeParameterConstraints(sig *types.Signature, args int, 
 	}
 }
 
+// How sure an inference is, in the order of tsc's InferencePriority: what a
+// parameter type says of T itself comes before the whole T a conditional
+// type may end in, and that before the T a mapped type was made from.
+const (
+	confidenceNakedBranch = 95
+	confidenceHomomorphic = 92
+)
+
 // TypeParameterConstraint represents a constraint on a type parameter
 type TypeParameterConstraint struct {
 	TypeParameter *types.TypeParameter
@@ -2614,8 +2622,15 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		// A conditional still waiting for its type parameters is inferred
 		// to through both branches, as tsc's inferToConditionalType does
 		// (trpc's create(opts?: ValidateShape<TOptions, ...>)).
-		constraints = append(constraints, c.collectConstraintsFromTypeSeen(pType.TrueType, argType, seen)...)
-		constraints = append(constraints, c.collectConstraintsFromTypeSeen(pType.FalseType, argType, seen)...)
+		for _, branch := range []types.Type{pType.TrueType, pType.FalseType} {
+			found := c.collectConstraintsFromTypeSeen(branch, argType, seen)
+			if _, naked := branch.(*types.TypeParameterType); naked {
+				for i := range found {
+					found[i].Confidence = min(found[i].Confidence, confidenceNakedBranch)
+				}
+			}
+			constraints = append(constraints, found...)
+		}
 
 	case *types.IndexedAccessType:
 		// R['_def']['ctx'] from S['_def']['ctx']: object from object and

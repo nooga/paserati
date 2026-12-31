@@ -172,7 +172,8 @@ func (c *Checker) targetObjects(target types.Type) []*types.ObjectType {
 			switch mm := m.(type) {
 			case *types.ObjectType:
 				out = append(out, mm)
-			case *types.ArrayType, *types.TupleType, *types.TypeParameterType:
+			case *types.ArrayType, *types.TupleType, *types.TypeParameterType,
+				*types.MappedType, *types.ConditionalType, *types.IndexedAccessType, *types.GenericTypeAliasForwardReference:
 				return nil
 			case *types.IntersectionType:
 				// `{ id } & (A | B)`: its parts' properties are known.
@@ -310,6 +311,7 @@ func (c *Checker) findExcessProperty(expr parser.Expression, target types.Type) 
 				return nil // spreads make the literal non-fresh
 			}
 		}
+		target = c.discriminatedTarget(e, target)
 		objs := c.targetObjects(target)
 		if len(objs) == 0 {
 			return nil
@@ -318,9 +320,6 @@ func (c *Checker) findExcessProperty(expr parser.Expression, target types.Type) 
 			if len(o.GetEffectiveProperties()) == 0 && len(o.IndexSigs()) == 0 &&
 				len(o.CallSigs()) == 0 && len(o.ConstructSigs()) == 0 {
 				return nil // {} accepts anything
-			}
-			if len(o.GetEffectiveProperties()) == 0 && len(o.IndexSigs()) == 0 {
-				return nil // function-like targets: be conservative
 			}
 		}
 		for _, p := range e.Properties {
@@ -569,9 +568,60 @@ func (c *Checker) reportNothingInCommon(node parser.Node, source, target, shown 
 // reportRestArgument reports that arg, an argument for a rest parameter with
 // elements of type element, is not assignable to it.
 func (c *Checker) reportRestArgument(arg parser.Expression, given, element types.Type) {
+	if _, isSpread := arg.(*parser.SpreadElement); !isSpread {
+		c.reportNotAssignable(arg, arg, given, element, headArgument)
+		return
+	}
 	if !c.reportNothingInCommon(arg, given, element, given) {
 		c.addErrorWithCode(arg, errors.TS2345, c.argumentNotAssignableMessage(given, element))
 	}
+}
+
+// discriminatedTarget is target reduced to the members the unit-typed
+// properties of an object literal select (tsc's
+// discriminateTypeByDiscriminableItems): a property only another member has
+// is excess in `{ type: "add", id: 1 }`.
+func (c *Checker) discriminatedTarget(e *parser.ObjectLiteral, target types.Type) types.Type {
+	union, ok := c.resolveStructural(target).(*types.UnionType)
+	if !ok {
+		return target
+	}
+	kept := make([]types.Type, 0, len(union.Types))
+	for _, m := range union.Types {
+		if _, isPrimitive := m.(*types.Primitive); !isPrimitive && !types.IsUnitType(m) {
+			kept = append(kept, m)
+		}
+	}
+	members := len(kept)
+	for _, p := range e.Properties {
+		name, ok := staticPropertyName(p.Key)
+		if !ok || p.Value == nil {
+			continue
+		}
+		value := p.Value.GetComputedType()
+		if value == nil || !types.IsUnitType(value) || !types.Discriminates(union, name) {
+			continue
+		}
+		var fitting []types.Type
+		matched := false
+		for _, m := range kept {
+			t, has := c.targetPropertyType(c.targetObjects(m), name)
+			switch {
+			case !has || t == nil:
+				fitting = append(fitting, m) // says nothing of name
+			case c.rel.IsAssignable(value, t):
+				fitting = append(fitting, m)
+				matched = true
+			}
+		}
+		if matched {
+			kept = fitting
+		}
+	}
+	if len(kept) == members || len(kept) == 0 {
+		return target
+	}
+	return types.NewUnionType(kept...)
 }
 
 // lacksCommonProperties reports whether target is a weak type (all its

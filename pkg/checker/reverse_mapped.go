@@ -65,7 +65,7 @@ func (c *Checker) reverseMappedConstraint(pType *types.MappedType, argType types
 	if reversed == nil {
 		return TypeParameterConstraint{}, false
 	}
-	return TypeParameterConstraint{TypeParameter: tp.Parameter, InferredType: reversed, Confidence: 100}, true
+	return TypeParameterConstraint{TypeParameter: tp.Parameter, InferredType: reversed, Confidence: confidenceHomomorphic}, true
 }
 
 // reverseMappedType is the T whose mapping through pType gives source, or
