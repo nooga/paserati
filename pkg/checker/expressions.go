@@ -1768,6 +1768,26 @@ func declaredReference(resolved types.Type) types.Type {
 	return resolved
 }
 
+// narrowedMember is the type guards and assignments leave the reference
+// `a.b`, or nil if none did.
+func (c *Checker) narrowedMember(node *parser.MemberExpression) types.Type {
+	key := expressionToNarrowingKey(node)
+	if key == "" {
+		return nil
+	}
+	for env := c.env; env != nil; env = env.outer {
+		if narrowed, exists := env.narrowings[key]; exists {
+			return narrowed
+		}
+		if excluded, exists := env.narrowings[key+"__complement"]; exists {
+			if narrowed := c.memberTypeWithout(node, excluded); narrowed != nil {
+				return narrowed
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 	if prop, ok := node.Property.(*parser.Identifier); ok && prop.Value == "" {
 		// `obj.` with the name missing (TS1003 from the parser): tsc checks
@@ -1784,20 +1804,9 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 		node.SetComputedType(types.Any)
 		return
 	}
-	// Check if there's a narrowed type for this member expression
-	if memberKey := expressionToNarrowingKey(node); memberKey != "" {
-		for env := c.env; env != nil; env = env.outer {
-			if narrowedType, exists := env.narrowings[memberKey]; exists {
-				node.SetComputedType(narrowedType)
-				return
-			}
-			if excluded, exists := env.narrowings[memberKey+"__complement"]; exists {
-				if narrowedType := c.memberTypeWithout(node, excluded); narrowedType != nil {
-					node.SetComputedType(narrowedType)
-					return
-				}
-			}
-		}
+	if narrowed := c.narrowedMember(node); narrowed != nil {
+		node.SetComputedType(narrowed)
+		return
 	}
 
 	// 1. Visit the object part

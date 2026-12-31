@@ -79,7 +79,56 @@ func (c *Checker) enterConditionScope(params []*parser.Parameter, body parser.No
 		maps.Copy(aliases, own)
 		c.constAliases = aliases
 	}
-	return func() { c.stableParams, c.constAliases = outerParams, outerAliases }
+	outerLocals := c.stableLocals
+	c.stableLocals = c.withStableLocals(outerParams, params, body)
+	return func() { c.stableParams, c.constAliases, c.stableLocals = outerParams, outerAliases, outerLocals }
+}
+
+// withStableLocals are the variables nothing assigns in the function with the
+// given parameters and body: those of the functions around it (outerParams are
+// the parameters of the innermost) and what it declares with let or as a catch
+// clause's.
+func (c *Checker) withStableLocals(outerParams map[string]bool, params []*parser.Parameter, body parser.Node) map[string]bool {
+	stable := maps.Clone(c.stableLocals)
+	if stable == nil {
+		stable = map[string]bool{}
+	}
+	maps.Copy(stable, outerParams)
+	for _, p := range params {
+		if p != nil && p.Name != nil {
+			delete(stable, p.Name.Value) // shadowed
+		}
+	}
+	written := map[string]bool{}
+	mark := markSyntacticWrite(written)
+	forEachDescendant(body, func(n parser.Node) {
+		switch n := n.(type) {
+		case *parser.LetStatement:
+			for _, name := range parser.DeclaredNames(n) {
+				stable[name] = true
+			}
+		case *parser.TryStatement:
+			if n.CatchClause != nil {
+				if name, ok := n.CatchClause.Parameter.(*parser.Identifier); ok {
+					stable[name.Value] = true
+				}
+			}
+		case *parser.AssignmentExpression:
+			if name, ok := n.Left.(*parser.Identifier); ok {
+				written[name.Value] = true
+			}
+		case *parser.UpdateExpression:
+			if name, ok := n.Argument.(*parser.Identifier); ok {
+				written[name.Value] = true
+			}
+		default:
+			mark(n)
+		}
+	})
+	for name := range written {
+		delete(stable, name)
+	}
+	return stable
 }
 
 // conditionReferencesStable reports whether every variable the condition
@@ -92,11 +141,14 @@ func (c *Checker) conditionReferencesStable(expr parser.Expression) bool {
 			return
 		}
 		t, isConst, found := c.env.Resolve(id.Value)
-		if !found || isConst || c.stableParams[id.Value] {
+		if !found || isConst || c.stableParams[id.Value] || c.stableLocals[id.Value] {
 			return
 		}
-		if obj, ok := t.(*types.ObjectType); ok && obj.IsCallable() {
-			return // a function declaration
+		if _, ok := c.destructured(id.Value); ok {
+			return // a parameter nothing assigns to
+		}
+		if obj, ok := t.(*types.ObjectType); ok && (obj.IsCallable() || len(obj.ConstructSigs()) > 0) {
+			return // a function or class declaration
 		}
 		stable = false
 	})
@@ -155,6 +207,109 @@ func (c *Checker) constantRef(ref parser.Expression) bool {
 	return t == nil || c.isReadonlyProperty(types.RemoveNullishTypes(t), name, 0) && c.constantRef(object)
 }
 
+// noteConstInitializers records the initializers of a const statement with the
+// scope that declares its names.
+func (c *Checker) noteConstInitializers(node *parser.ConstStatement) {
+	for _, d := range node.Declarations {
+		if d == nil || d.Name == nil || d.Value == nil || d.TypeAnnotation != nil {
+			continue
+		}
+		if c.env.constInitializers == nil {
+			c.env.constInitializers = map[string]parser.Expression{}
+		}
+		c.env.constInitializers[d.Name.Value] = d.Value
+		c.noteDiscriminantConst(d.Name.Value, d.Value)
+	}
+}
+
+// constInitializer is what the unannotated const name in scope was
+// initialised with.
+func (c *Checker) constInitializer(name string) (parser.Expression, bool) {
+	for e := c.env; e != nil; e = e.outer {
+		if init, ok := e.constInitializers[name]; ok {
+			return init, true
+		}
+		if _, declared := e.symbols[name]; declared && (e.declares || e.isFunctionScope) {
+			break
+		}
+	}
+	init, ok := c.constAliases[name]
+	return init, ok
+}
+
+// aliasedConditionEnv narrows by the condition the const name was initialised
+// with holding, or not: `const ok = id !== undefined; if (ok)`. nil if name is
+// not such a const or that says nothing.
+func (c *Checker) aliasedConditionEnv(holds bool, name string) *Environment {
+	const maxDepth = 5 // as tsc's
+	if c.aliasDepth >= maxDepth {
+		return nil
+	}
+	_, isConst, found := c.env.Resolve(name)
+	if !found || !isConst {
+		return nil
+	}
+	init, ok := c.constInitializer(name)
+	if !ok {
+		return nil
+	}
+	switch init.(type) {
+	case *parser.InfixExpression, *parser.PrefixExpression, *parser.CallExpression, *parser.Identifier,
+		*parser.MemberExpression, *parser.IndexExpression, *parser.OptionalChainingExpression:
+	default:
+		return nil // not a condition
+	}
+	init = c.stableCondition(init, holds)
+	if init == nil {
+		return nil
+	}
+	c.aliasDepth++
+	defer func() { c.aliasDepth-- }()
+	if holds {
+		return c.applyTypeNarrowingWithFallback(init)
+	}
+	return c.invertedConditionEnv(init)
+}
+
+// stableCondition is what still counts of cond, evaluated earlier, holding
+// or not: the parts whose variables cannot have changed since. nil if nothing
+// does.
+func (c *Checker) stableCondition(cond parser.Expression, holds bool) parser.Expression {
+	switch e := cond.(type) {
+	case *parser.PrefixExpression:
+		if e.Operator != "!" {
+			break
+		}
+		operand := c.stableCondition(e.Right, !holds)
+		if operand == nil || operand == e.Right {
+			break
+		}
+		return &parser.PrefixExpression{Token: e.Token, Operator: e.Operator, Right: operand}
+	case *parser.InfixExpression:
+		if e.Operator != "&&" && e.Operator != "||" {
+			break
+		}
+		left, right := c.stableCondition(e.Left, holds), c.stableCondition(e.Right, holds)
+		switch {
+		case left != nil && right != nil:
+			if left == e.Left && right == e.Right {
+				return e
+			}
+			return &parser.InfixExpression{Token: e.Token, Left: left, Operator: e.Operator, Right: right}
+		case (e.Operator == "&&") != holds:
+			return nil // either side may be why
+		case left != nil:
+			return left
+		default:
+			return right
+		}
+	}
+	if !c.conditionReferencesStable(cond) || !c.testsConstantRef(cond) {
+		return nil
+	}
+	return cond
+}
+
 // resolveAliasedCondition replaces `ok` (or `!ok`) by the condition `ok` was
 // initialised with when it can be relied on, and otherwise returns cond.
 func (c *Checker) resolveAliasedCondition(cond parser.Expression) parser.Expression {
@@ -162,7 +317,7 @@ func (c *Checker) resolveAliasedCondition(cond parser.Expression) parser.Express
 }
 
 func (c *Checker) resolveAliasedConditionDepth(cond parser.Expression, depth int) parser.Expression {
-	if depth > 4 || len(c.constAliases) == 0 {
+	if depth > 4 {
 		return cond
 	}
 	switch e := cond.(type) {
@@ -171,7 +326,7 @@ func (c *Checker) resolveAliasedConditionDepth(cond parser.Expression, depth int
 		if !found || !isConst {
 			return cond
 		}
-		init, ok := c.constAliases[e.Value]
+		init, ok := c.constInitializer(e.Value)
 		if !ok || !c.conditionReferencesStable(init) || !c.testsConstantRef(init) {
 			return cond
 		}

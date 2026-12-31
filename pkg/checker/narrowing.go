@@ -23,6 +23,7 @@ type TypeGuard struct {
 	Optional          bool              // the discriminant is read with `?.`: a nullish object gives undefined
 	Chain             parser.Expression // an optional chain the condition proves to have run to its end
 	ChainWhenHolds    bool              // whether it proves that by holding, or by failing
+	Falsy             string            // the variable the condition says is falsy, for what else that implies
 	Also              *TypeGuard        // a second narrowing the same condition implies (`x.p === undefined` also discriminates x)
 }
 
@@ -195,6 +196,7 @@ func (c *Checker) detectReferenceGuard(condition parser.Expression) *TypeGuard {
 		}
 		if ident, ok := prefixExpr.Right.(*parser.Identifier); ok {
 			if guard := c.falsyNullishGuard(ident.Value); guard != nil {
+				guard.Falsy = ident.Value
 				return guard
 			}
 		}
@@ -698,6 +700,9 @@ func (c *Checker) applyTypeNarrowing(guard *TypeGuard) *Environment {
 	}
 	if guard.Also != nil {
 		return c.applyGuardPair(guard, c.applyTypeNarrowing)
+	}
+	if guard.Falsy != "" {
+		return c.applyFalsyGuard(guard, guard.IsNegated, c.applyTypeNarrowing)
 	}
 
 	// If the guard is negated (e.g., x !== undefined), we need complement narrowing:
@@ -1215,6 +1220,9 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 	}
 	if guard.Also != nil {
 		return c.applyGuardPair(guard, c.applyInvertedTypeNarrowing)
+	}
+	if guard.Falsy != "" {
+		return c.applyFalsyGuard(guard, !guard.IsNegated, c.applyInvertedTypeNarrowing)
 	}
 
 	// If the guard is negated (e.g., x !== undefined), the else branch means
@@ -1903,6 +1911,11 @@ func (c *Checker) applyTypeNarrowingFromCondition(condition parser.Expression) *
 					literalTypes = append(literalTypes, g.NarrowedType)
 				}
 			}
+			if allSameVar && guards[0].Also != nil {
+				if env := c.applyOrUnionNarrowing(infixExpr); env != nil {
+					return env // of all the guards imply
+				}
+			}
 			if allSameVar && len(literalTypes) == len(guards) {
 				// Narrow to the union of all literal types
 				var narrowedType types.Type
@@ -1946,6 +1959,11 @@ func (c *Checker) applyTypeNarrowingFromCondition(condition parser.Expression) *
 	if prefix, ok := condition.(*parser.PrefixExpression); ok && prefix.Operator == "!" {
 		if env := c.discriminantTruthEnv(false, prefix.Right); env != nil {
 			return env
+		}
+		if ident, ok := prefix.Right.(*parser.Identifier); ok {
+			if env := c.impliedTruthEnv(false, ident.Value); env != nil {
+				return env
+			}
 		}
 	}
 
@@ -2082,8 +2100,10 @@ func (c *Checker) applyInvertedTruthinessNarrowing(condition parser.Expression) 
 	if isMemberOrOptionalChaining(condition) {
 		return c.discriminantTruthEnv(false, condition)
 	}
-	// Handle bare x pattern: if (x) { return } => x is falsy after (null/undefined)
-	// This is less common and less useful, skip for now
+	// if (error) { return } => what error being falsy implies. FIXME: x itself is not narrowed to its falsy members.
+	if ident, ok := condition.(*parser.Identifier); ok {
+		return c.impliedTruthEnv(false, ident.Value)
+	}
 	return nil
 }
 
@@ -2093,8 +2113,13 @@ func (c *Checker) memberDiscriminantElse(condition parser.Expression) *Environme
 	if isMemberOrOptionalChaining(condition) {
 		return c.discriminantTruthEnv(false, condition)
 	}
+	if ident, ok := condition.(*parser.Identifier); ok {
+		return c.impliedTruthEnv(false, ident.Value)
+	}
 	if prefix, ok := condition.(*parser.PrefixExpression); ok && prefix.Operator == "!" {
 		switch operand := prefix.Right.(type) {
+		case *parser.Identifier:
+			return c.applyTruthinessNarrowing(operand.Value)
 		case *parser.MemberExpression, *parser.IndexExpression:
 			return c.applyMemberTruthinessNarrowing(prefix.Right)
 		case *parser.OptionalChainingExpression:
@@ -2104,10 +2129,24 @@ func (c *Checker) memberDiscriminantElse(condition parser.Expression) *Environme
 	return nil
 }
 
-// applyTruthinessNarrowing handles bare identifier checks like "if (x)"
-// This eliminates null and undefined from union types
+// applyTruthinessNarrowing handles bare identifier checks like "if (x)", for x
+// and for what was destructured along with it.
 func (c *Checker) applyTruthinessNarrowing(varName string) *Environment {
-	if env, open := c.narrowOpenRef(varName, func() *Environment { return c.applyTruthinessNarrowing(varName) }); open {
+	env := c.narrowTruthy(varName)
+	saved := c.env
+	defer func() { c.env = saved }()
+	if env != nil {
+		c.env = env
+	}
+	if also := c.impliedTruthEnv(true, varName); also != nil {
+		return also
+	}
+	return env
+}
+
+// narrowTruthy eliminates null and undefined from union types.
+func (c *Checker) narrowTruthy(varName string) *Environment {
+	if env, open := c.narrowOpenRef(varName, func() *Environment { return c.narrowTruthy(varName) }); open {
 		return env
 	}
 	originalType, isConst, found := c.env.Resolve(varName)
@@ -3224,7 +3263,7 @@ func (c *Checker) invertedConditionEnv(cond parser.Expression) *Environment {
 	if guard := c.detectTypeGuard(cond); guard != nil {
 		return c.applyInvertedTypeNarrowing(guard)
 	}
-	return nil
+	return c.memberDiscriminantElse(cond)
 }
 
 // unknownWithoutNullish is unknown, seen as `{} | null | undefined`, without
@@ -3365,6 +3404,23 @@ func (c *Checker) applyGuardPair(guard *TypeGuard, apply func(*TypeGuard) *Envir
 	c.env = saved
 	if also != nil {
 		return also
+	}
+	return env
+}
+
+// applyFalsyGuard applies guard, on a variable found truthy or falsy, and
+// what else that implies.
+func (c *Checker) applyFalsyGuard(guard *TypeGuard, truthy bool, apply func(*TypeGuard) *Environment) *Environment {
+	own := *guard
+	own.Falsy = ""
+	env := apply(&own)
+	saved := c.env
+	defer func() { c.env = saved }()
+	if env != nil {
+		c.env = env
+	}
+	if implied := c.impliedTruthEnv(truthy, guard.Falsy); implied != nil {
+		return implied
 	}
 	return env
 }
