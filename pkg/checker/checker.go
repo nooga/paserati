@@ -574,6 +574,14 @@ type Checker struct {
 	// parameter (FunctionCheckContext.KeepBodyType).
 	returnsOfParameter bool
 
+	// currentBody is the block whose statements are being checked, or the body
+	// of the function whose rest parameter is.
+	currentBody parser.Node
+	// aliasDepth is how many consts aliasedConditionEnv is looking through.
+	aliasDepth int
+	// patternCount numbers the patterns whose bindings narrow each other (see
+	// recordPattern).
+	patternCount int
 	// restArity is the number of arguments given for the rest parameters whose
 	// types are being inferred (`...a: T`).
 	restArity map[*types.TypeParameter]int
@@ -807,6 +815,9 @@ type Checker struct {
 	// that its body never assigns.
 	constAliases map[string]parser.Expression
 	stableParams map[string]bool
+	// stableLocals are the other variables in scope nothing assigns (see
+	// withStableLocals).
+	stableLocals map[string]bool
 	// predicateSite is where the function being checked may infer a type
 	// predicate (see enterPredicateSite).
 	predicateSite *predicateSite
@@ -1859,6 +1870,16 @@ func (c *Checker) checkVarLikeInitializerAndRefine(varName *parser.Identifier, t
 func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	c.program = program
 	c.constAliases, _ = collectConstAliases(program)
+	c.stableLocals = c.withStableLocals(nil, nil, program)
+	if !programHasModuleSyntax(program) {
+		for _, statement := range program.Statements {
+			if let, ok := statement.(*parser.LetStatement); ok {
+				for _, name := range parser.DeclaredNames(let) {
+					delete(c.stableLocals, name) // other scripts may assign to it
+				}
+			}
+		}
+	}
 	c.expandoNames = collectExpandoNames(program)
 	c.jsCtors, c.jsFuncThis, c.jsLiteralThis = nil, nil, nil
 	c.jsSource = program.Source != nil && parser.IsJavaScriptName(program.Source.Name)
@@ -2654,7 +2675,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				}
 			} else if funcLit.RestParameter.Pattern != nil {
 				// Destructuring rest parameter like ...[x, y] or ...{a, b}
-				c.bindRestPattern(funcLit.RestParameter, funcSignature.RestParameterType)
+				c.bindRestPattern(funcLit.RestParameter, funcSignature.RestParameterType, funcLit.Body)
 			}
 			// Set computed type on the RestParameter node itself
 			funcLit.RestParameter.ComputedType = funcSignature.RestParameterType
@@ -3424,6 +3445,7 @@ func (c *Checker) visit(node parser.Node) {
 
 	case *parser.ConstStatement:
 		c.reportImplicitAnyAmbientVars(node.Declare, node.Declarations)
+		c.noteConstInitializers(node)
 		// Process all constant declarations in the statement
 		for i, declarator := range node.Declarations {
 			// Set current declarator in legacy fields for backward compatibility
@@ -3884,6 +3906,8 @@ func (c *Checker) visit(node parser.Node) {
 			// A body the parser could not produce (it reported why).
 			return
 		}
+		defer func(outer parser.Node) { c.currentBody = outer }(c.currentBody)
+		c.currentBody = node
 		// --- UPDATED: Handle Block Scope & Hoisting ---
 		debugPrintf("// [Checker Visit Block] Entering Block. Current Env: %p\n", c.env)
 		if c.env == nil {
@@ -4309,6 +4333,7 @@ func (c *Checker) visit(node parser.Node) {
 			if declared, ok := c.readDeclaredTypeIfUnassigned(node); ok {
 				typ = declared
 			}
+			typ = c.dependentType(node.Value, typ)
 			typ = c.resolveDeferredTypeofIndex(typ, true)
 
 			typ = c.settleReturn(typ, c.lateCallee == parser.Expression(node))
@@ -4541,12 +4566,6 @@ func (c *Checker) visit(node parser.Node) {
 		// 2. Check Consequence block with type narrowing (supports compound conditions)
 		originalEnv := c.env
 		condition := node.Condition
-		if aliased := c.resolveAliasedCondition(condition); aliased != condition &&
-			c.detectTypeGuard(condition) == nil && c.applyTypeNarrowingWithFallback(condition) == nil &&
-			c.applyInvertedTruthinessNarrowing(condition) == nil {
-			// `const ok = id !== undefined; if (ok)`: the condition `ok` stands for.
-			condition = aliased
-		}
 		narrowedEnv := c.applyTypeNarrowingWithFallback(condition)
 		typeGuard := c.detectTypeGuard(condition)
 
@@ -5458,9 +5477,6 @@ func (c *Checker) checkArrayDestructuringDeclaration(node *parser.ArrayDestructu
 
 	// Extract element types based on the destructure type
 	var elementTypes []types.Type
-	// FIXME: a union of tuples destructures through the iterable path below
-	// (elements any) rather than per position as tsc does; the precise
-	// types need tsc's narrowing of dependent destructured variables first.
 	if arrayType, ok := destructureType.(*types.ArrayType); ok {
 		// For arrays, all elements have the same type
 		for range node.Elements {
@@ -5478,6 +5494,8 @@ func (c *Checker) checkArrayDestructuringDeclaration(node *parser.ArrayDestructu
 		for range node.Elements {
 			elementTypes = append(elementTypes, elemType)
 		}
+	} else if perPosition := c.unionOfTuplesElements(destructureType, node.Elements); perPosition != nil {
+		elementTypes = perPosition
 	} else if c.isSpreadableIterableType(destructureType) {
 		// Iterable protocol values (objects with Symbol.iterator, strings, etc.)
 		// destructure element-wise using the iterator's declared value type.
@@ -5493,6 +5511,8 @@ func (c *Checker) checkArrayDestructuringDeclaration(node *parser.ArrayDestructu
 			elementTypes = append(elementTypes, types.Any)
 		}
 	}
+
+	defer func() { c.recordPattern(arrayPatternBindings(node), node.IsConst, node.Value, destructureType) }()
 
 	// Process each destructuring element
 	for i, element := range node.Elements {
@@ -5548,6 +5568,46 @@ func (c *Checker) checkArrayDestructuringDeclaration(node *parser.ArrayDestructu
 	}
 }
 
+// unionOfTuplesElements are the types of the elements of a pattern that
+// destructures t, a union of tuples and arrays. nil when t is something else,
+// a tuple is too short for the pattern, or it has a rest element.
+func (c *Checker) unionOfTuplesElements(t types.Type, pattern []*parser.DestructuringElement) []types.Type {
+	union, ok := t.(*types.UnionType)
+	if !ok {
+		return nil
+	}
+	elements := make([]types.Type, len(pattern))
+	for i, element := range pattern {
+		if element == nil {
+			elements[i] = types.Undefined
+			continue
+		}
+		if element.IsRest {
+			return nil // FIXME: typed by the iterable path
+		}
+		parts := make([]types.Type, len(union.Types))
+		for j, member := range union.Types {
+			switch m := stripReadonlyArrays(member).(type) {
+			case *types.ArrayType:
+				parts[j] = m.ElementType
+			case *types.TupleType:
+				if i >= len(m.ElementTypes) {
+					return nil
+				}
+				parts[j] = m.ElementTypes[i]
+				if i < len(m.OptionalElements) && m.OptionalElements[i] {
+					parts[j] = types.NewUnionType(parts[j], types.Undefined)
+				}
+			}
+			if parts[j] == nil {
+				return nil
+			}
+		}
+		elements[i] = types.NewUnionType(parts...)
+	}
+	return elements
+}
+
 // unionOfArraysElement is the type of an element of t, a union of arrays
 // (`match ?? []`), or nil when t is something else or has a tuple in it.
 func unionOfArraysElement(t types.Type) types.Type {
@@ -5579,7 +5639,6 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 	savedAnnotated := c.annotatedPattern
 	c.annotatedPattern = node.TypeAnnotation != nil
 	defer func() { c.annotatedPattern = savedAnnotated }()
-	defer c.recordDestructuredDiscriminants(node)
 
 	// Check if we have an initializer (required for const, optional for let/var)
 	if node.Value == nil {
@@ -5699,6 +5758,8 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 		c.reportBadObjectDestructure(node.Value, destructureType)
 	}
 
+	defer func() { c.recordPattern(objectPatternBindings(node), node.IsConst, node.Value, destructureType) }()
+
 	// Process each destructuring property
 	for _, prop := range node.Properties {
 		if prop == nil || prop.Key == nil || prop.Target == nil {
@@ -5714,12 +5775,18 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 				if pt, exists := c.resolveObjectMemberForDestructuring(objType, propName); exists {
 					c.checkMemberAccessible(objType, propName, prop.Key, node.Value, false)
 					propType = c.withOptionalUndefined(objType, propName, pt)
+					if narrowed := c.narrowedPatternMember(node.Value, prop.Key); narrowed != nil {
+						propType = narrowed
+					}
 				} else if prop.Default == nil {
 					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propName, objType.String()))
 				}
 			} else if unionObjMembers != nil {
 				if pt, exists := c.resolveObjectMemberForDestructuringUnion(unionObjMembers, propName); exists {
 					propType = pt
+					if narrowed := c.narrowedPatternMember(node.Value, prop.Key); narrowed != nil {
+						propType = narrowed
+					}
 				} else if prop.Default == nil {
 					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propName, valueType.String()))
 				}

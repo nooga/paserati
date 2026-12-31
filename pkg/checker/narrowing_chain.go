@@ -270,7 +270,11 @@ func (c *Checker) applyChainGuard(guard *TypeGuard, holds bool, apply func(*Type
 // reference's union apart (tsc's isDiscriminantProperty): it differs between
 // them, and in some member it is made of unit types only.
 func (c *Checker) isDiscriminant(guard *TypeGuard) bool {
-	union, ok := c.memberRefType(guard.VariableName).(*types.UnionType)
+	return c.isDiscriminantOf(c.memberRefType(guard.VariableName), guard)
+}
+
+func (c *Checker) isDiscriminantOf(t types.Type, guard *TypeGuard) bool {
+	union, ok := t.(*types.UnionType)
 	if !ok {
 		return false
 	}
@@ -307,8 +311,16 @@ func (c *Checker) discriminantTruthEnv(truthy bool, access parser.Expression) *E
 	if guard == nil {
 		return nil
 	}
+	return c.truthEnv(truthy, guard)
+}
+
+// truthEnv applies guard, that a discriminant is falsy, or its opposite.
+func (c *Checker) truthEnv(truthy bool, guard *TypeGuard) *Environment {
 	key := guard.VariableName
-	union := c.memberRefType(key).(*types.UnionType)
+	union, ok := c.memberRefType(key).(*types.UnionType)
+	if !ok {
+		return nil
+	}
 	narrowed := c.filterByDiscriminant(union, guard, !truthy)
 	if narrowed == nil || narrowed == types.Never || c.typesEqual(narrowed, union) {
 		return nil

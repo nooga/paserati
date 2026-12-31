@@ -567,7 +567,7 @@ func (c *Checker) setupFunctionEnvironment(ctx *FunctionCheckContext, paramTypes
 			debugPrintf("// [Checker Function Common] Defined rest parameter '%s' with type: %s\n", restParameterName.Value, restParameterType.String())
 		}
 	} else if ctx.RestParameter != nil && ctx.RestParameter.Pattern != nil && restParameterType != nil {
-		c.bindRestPattern(ctx.RestParameter, restParameterType)
+		c.bindRestPattern(ctx.RestParameter, restParameterType, ctx.Body)
 	}
 
 	// Define function itself for recursion if allowed and named
@@ -593,9 +593,11 @@ const restPatternSource = "...rest"
 
 // bindRestPattern declares the names a destructured rest parameter
 // (`...[a, b]: [number, string]`, `...{ length }: T[]`) binds, in the current
-// scope: a declaration of the pattern from a value of the parameter's type, as
+// scope of the function with the given body: a declaration of the pattern from a value of the parameter's type, as
 // the parser writes the other destructured parameters.
-func (c *Checker) bindRestPattern(rest *parser.RestParameter, restType types.Type) {
+func (c *Checker) bindRestPattern(rest *parser.RestParameter, restType types.Type, body parser.Node) {
+	defer func(outer parser.Node) { c.currentBody = outer }(c.currentBody)
+	c.currentBody = body
 	if arr, ok := restType.(*types.ArrayType); ok && rest.TypeAnnotation == nil && arr.ElementType == types.Any {
 		// Neither annotated nor contextually typed: the pattern itself gives
 		// the type, with every name any (tsc's getTypeFromBindingPattern).
