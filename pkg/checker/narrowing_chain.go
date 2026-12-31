@@ -22,11 +22,11 @@ func discriminantAccess(expr parser.Expression) (object parser.Expression, prop 
 		}
 		object, key, chained = e.Object, e.Property, true
 	case *parser.IndexExpression:
-		if name, isLit := staticStringLiteralValue(e.Index); isLit {
+		if name, isLit := staticKeyName(e.Index); isLit {
 			return e.Left, name, false, true
 		}
 	case *parser.OptionalIndexExpression:
-		if name, isLit := staticStringLiteralValue(e.Index); isLit && e.Continuation == nil {
+		if name, isLit := staticKeyName(e.Index); isLit && e.Continuation == nil {
 			return e.Object, name, true, true
 		}
 	}

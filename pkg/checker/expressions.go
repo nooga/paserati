@@ -1815,6 +1815,13 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 
 	// 3. Widen the object type for checks
 	widenedObjectType := c.rel.GetWidenedType(objectType)
+	widenedObjectType = c.openMembers(widenedObjectType)
+	if ia, ok := widenedObjectType.(*types.IndexedAccessType); ok && propertyName != "" {
+		// T[K] with T unconstrained can be anything, null included.
+		c.reportPropertyNotFound(node.Property, node.Object, propertyName, ia.String())
+		node.SetComputedType(types.Any)
+		return
+	}
 	// Reading through `readonly T` is reading T. Unwrap it unless the inner
 	// type is one the ReadonlyType case below handles itself (objects, and
 	// arrays/tuples, whose mutators readonly hides): a type parameter or
@@ -2655,7 +2662,9 @@ func (c *Checker) checkIndexExpression(node *parser.IndexExpression) {
 
 	// 3. Check base type (allow Array for now)
 	// First handle the special case of 'any'
-	if leftType == types.Any {
+	if t, ok := c.elementAccessType(node, node.Left.GetComputedType(), indexType); ok {
+		resultType = t
+	} else if leftType == types.Any {
 		// Indexing into 'any' always returns 'any' - this is standard TypeScript behavior
 		resultType = types.Any
 	} else {
@@ -2701,7 +2710,7 @@ func (c *Checker) checkIndexExpression(node *parser.IndexExpression) {
 						if indexValue < 0 {
 							c.addErrorWithCode(node.Index, errors.TS2514, "A tuple type cannot be indexed with a negative value.")
 						} else {
-							c.addErrorWithCode(node.Index, errors.TS2493, fmt.Sprintf("Tuple type '%s' of length '%d' has no element at index '%d'.", base.String(), len(base.ElementTypes), idx))
+							c.reportTupleBounds(node, base, idx)
 						}
 						resultType = types.Undefined
 						debugPrintf("// [Checker IndexExpr] Tuple index %d out of bounds\n", idx)
@@ -3755,6 +3764,12 @@ func (c *Checker) checkNonNullExpression(node *parser.NonNullExpression) {
 
 	// Remove null and undefined from the type
 	resultType := types.RemoveNullUndefined(sourceType)
+	if access := accessIn(sourceType); access != nil {
+		known := c.exposedElement(sourceType)
+		if rest := types.RemoveNullUndefined(known); !rest.Equals(known) {
+			resultType = types.NewIntersectionType(access, rest)
+		}
+	}
 	node.SetComputedType(resultType)
 }
 
@@ -4490,7 +4505,7 @@ func (c *Checker) checkOptionalLink(head types.Type, build func(*parser.ChainBas
 	if head == nil {
 		head = types.Any
 	}
-	head = nullishConstraintsExposed(head)
+	head = nullishConstraintsExposed(c.exposedElement(head))
 	nonNullish := types.RemoveNullishTypes(head)
 	onlyNullish := nonNullish == nil || nonNullish == types.Never
 	base := &parser.ChainBase{}

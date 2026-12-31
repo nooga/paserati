@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/nooga/paserati/pkg/errors"
@@ -99,8 +100,8 @@ func expressionToNarrowingKey(expr parser.Expression) string {
 		if objectKey == "" {
 			return ""
 		}
-		if name, ok := staticStringLiteralValue(e.Index); ok {
-			return objectKey + "." + name
+		if part := narrowingKeyPart(e.Index); part != "" {
+			return objectKey + "." + part
 		}
 		return ""
 	case *parser.AssignmentExpression:
@@ -123,8 +124,8 @@ func expressionToNarrowingKey(expr parser.Expression) string {
 		if objectKey == "" {
 			return ""
 		}
-		if name, ok := staticStringLiteralValue(e.Index); ok {
-			return continuedKey(objectKey+"."+name, e.Continuation)
+		if part := narrowingKeyPart(e.Index); part != "" {
+			return continuedKey(objectKey+"."+part, e.Continuation)
 		}
 		return ""
 	case *parser.ChainBase:
@@ -153,8 +154,8 @@ func continuedKey(head string, cont parser.Expression) string {
 		}
 	case *parser.IndexExpression:
 		if base := continuedKey(head, e.Left); base != "" {
-			if name, ok := staticStringLiteralValue(e.Index); ok {
-				return base + "." + name
+			if part := narrowingKeyPart(e.Index); part != "" {
+				return base + "." + part
 			}
 		}
 	}
@@ -688,6 +689,9 @@ func (c *Checker) applyTypeNarrowing(guard *TypeGuard) *Environment {
 	}
 	if guard.Chain != nil {
 		return c.applyChainGuard(guard, true, c.applyTypeNarrowing)
+	}
+	if env, open := c.narrowOpenRef(guard.VariableName, func() *Environment { return c.applyTypeNarrowing(guard) }); open {
+		return env
 	}
 	if guard.Also != nil {
 		return c.applyGuardPair(guard, c.applyTypeNarrowing)
@@ -1925,8 +1929,9 @@ func (c *Checker) applyTypeNarrowingFromCondition(condition parser.Expression) *
 	}
 
 	// Handle truthiness checks on member expressions like "if (this.next)"
-	if memberExpr, ok := condition.(*parser.MemberExpression); ok {
-		return c.applyMemberTruthinessNarrowing(memberExpr)
+	switch condition.(type) {
+	case *parser.MemberExpression, *parser.IndexExpression:
+		return c.applyMemberTruthinessNarrowing(condition)
 	}
 
 	// A truthy optional chain `a.b?.c` also proves its receivers non-nullish.
@@ -2060,8 +2065,9 @@ func (c *Checker) applyInvertedTruthinessNarrowing(condition parser.Expression) 
 		if ident, ok := prefixExpr.Right.(*parser.Identifier); ok {
 			return c.applyTruthinessNarrowing(ident.Value)
 		}
-		if memberExpr, ok := prefixExpr.Right.(*parser.MemberExpression); ok {
-			return c.applyMemberTruthinessNarrowing(memberExpr)
+		switch prefixExpr.Right.(type) {
+		case *parser.MemberExpression, *parser.IndexExpression:
+			return c.applyMemberTruthinessNarrowing(prefixExpr.Right)
 		}
 		if chain, ok := prefixExpr.Right.(*parser.OptionalChainingExpression); ok {
 			// if (!a?.b) { return } => a and a.b are non-nullish after
@@ -2086,8 +2092,8 @@ func (c *Checker) memberDiscriminantElse(condition parser.Expression) *Environme
 	}
 	if prefix, ok := condition.(*parser.PrefixExpression); ok && prefix.Operator == "!" {
 		switch operand := prefix.Right.(type) {
-		case *parser.MemberExpression:
-			return c.applyMemberTruthinessNarrowing(operand)
+		case *parser.MemberExpression, *parser.IndexExpression:
+			return c.applyMemberTruthinessNarrowing(prefix.Right)
 		case *parser.OptionalChainingExpression:
 			return c.narrowNonNullish(operand)
 		}
@@ -2098,6 +2104,9 @@ func (c *Checker) memberDiscriminantElse(condition parser.Expression) *Environme
 // applyTruthinessNarrowing handles bare identifier checks like "if (x)"
 // This eliminates null and undefined from union types
 func (c *Checker) applyTruthinessNarrowing(varName string) *Environment {
+	if env, open := c.narrowOpenRef(varName, func() *Environment { return c.applyTruthinessNarrowing(varName) }); open {
+		return env
+	}
 	originalType, isConst, found := c.env.Resolve(varName)
 	if !found {
 		return nil
@@ -2151,7 +2160,7 @@ func (c *Checker) applyTruthinessNarrowing(varName string) *Environment {
 
 // applyMemberTruthinessNarrowing handles truthiness checks on member expressions like "if (this.next)"
 // This eliminates null and undefined from the member expression's type
-func (c *Checker) applyMemberTruthinessNarrowing(memberExpr *parser.MemberExpression) *Environment {
+func (c *Checker) applyMemberTruthinessNarrowing(memberExpr parser.Expression) *Environment {
 	if env := c.discriminantTruthEnv(true, memberExpr); env != nil {
 		return env
 	}
@@ -2159,6 +2168,9 @@ func (c *Checker) applyMemberTruthinessNarrowing(memberExpr *parser.MemberExpres
 	memberKey := expressionToNarrowingKey(memberExpr)
 	if memberKey == "" {
 		return nil
+	}
+	if env, open := c.narrowOpenRef(memberKey, func() *Environment { return c.applyMemberTruthinessNarrowing(memberExpr) }); open {
+		return env
 	}
 
 	// Visit the member expression to get its current type
@@ -2303,6 +2315,14 @@ func (c *Checker) discriminantProperty(memberType types.Type, propName string) (
 			}
 		}
 		return propType, optional, true
+	}
+	if tuple, ok := stripReadonlyArrays(memberType).(*types.TupleType); ok && isNumericPropertyName(propName) {
+		i, err := strconv.Atoi(propName)
+		if err != nil || i >= len(tuple.ElementTypes) {
+			return nil, false, false
+		}
+		optional := i < len(tuple.OptionalElements) && tuple.OptionalElements[i]
+		return tuple.ElementTypes[i], optional, tuple.ElementTypes[i] != nil
 	}
 	objType, ok := c.resolveObjectTypeForNarrowing(memberType)
 	if !ok {
@@ -2657,7 +2677,7 @@ func falsyGuardKey(condition parser.Expression) string {
 		return ""
 	}
 	switch prefix.Right.(type) {
-	case *parser.Identifier, *parser.MemberExpression:
+	case *parser.Identifier, *parser.MemberExpression, *parser.IndexExpression:
 		return expressionToNarrowingKey(prefix.Right)
 	}
 	return ""
@@ -2737,6 +2757,9 @@ func (c *Checker) mergePostIfFalsy(originalEnv, narrowedEnv *Environment, condit
 // resolveMemberExpressionOriginalType resolves the declared type of a member expression
 // from its narrowing key (e.g., "this._tools" → string[] | null from the class property).
 func (c *Checker) resolveMemberExpressionOriginalType(key string) types.Type {
+	if c.openRef != "" && key == c.openRef {
+		return c.openRefBase
+	}
 	// Split the key into parts: "this._tools" → ["this", "_tools"]
 	parts := splitNarrowingKey(key)
 	if len(parts) < 2 {
@@ -2757,13 +2780,15 @@ func (c *Checker) resolveMemberExpressionOriginalType(key string) types.Type {
 	// Walk through property chain
 	currentType := rootType
 	for i := 1; i < len(parts); i++ {
-		currentType = c.rel.GetWidenedType(currentType)
+		if _, param := currentType.(*types.TypeParameterType); !param || !strings.HasPrefix(parts[i], "[") {
+			currentType = c.rel.GetWidenedType(currentType) // but t[k] is T[K]
+		}
 		if currentType == types.Any {
 			// A property of any is any, whatever a guard narrowed it to
 			// (#706: `if (o.x === undefined) o.x = 5` with o: any).
 			return types.Any
 		}
-		currentType = c.refPropertyType(currentType, parts[i], 0)
+		currentType = c.narrowingPartType(currentType, parts[i])
 		if currentType == nil {
 			return nil
 		}
@@ -2972,7 +2997,7 @@ func (c *Checker) narrowNonNullish(expr parser.Expression) *Environment {
 	switch e := expr.(type) {
 	case *parser.Identifier:
 		return c.applyTruthinessNarrowing(e.Value)
-	case *parser.MemberExpression:
+	case *parser.MemberExpression, *parser.IndexExpression:
 		return c.applyMemberTruthinessNarrowing(e)
 	case *parser.OptionalChainingExpression:
 		receiverEnv := c.narrowNonNullish(e.Object)

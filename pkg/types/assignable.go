@@ -186,7 +186,11 @@ func (r *Relation) isAssignable(source, target Type) bool {
 	related = r.isAssignableStep(source, target)
 	if !related && r.IndexedConstraint != nil {
 		if ia, ok := source.(*IndexedAccessType); ok {
-			if base := r.IndexedConstraint(ia); base != nil && base != source {
+			base := r.IndexedConstraint(ia)
+			if base == Any && r.OpenElement != nil && r.OpenElement(ia, target) {
+				base = Unknown
+			}
+			if base != nil && base != source {
 				related = r.isAssignable(base, target)
 			}
 		}
@@ -195,6 +199,20 @@ func (r *Relation) isAssignable(source, target Type) bool {
 		if ia, ok := target.(*IndexedAccessType); ok && !related && literalKeys(ia.IndexType) {
 			if base := r.IndexedConstraint(ia); base != nil && base != target && base != Unknown {
 				related = r.isAssignable(source, base)
+			}
+		}
+		if ia, ok := target.(*IndexedAccessType); ok && !related {
+			// S[K] is a T[K] when S is a T. (Whether a key fits `${K}` is not
+			// known well enough to conclude from: see matchesTemplateHole.)
+			if sa, ok := source.(*IndexedAccessType); ok {
+				_, template := ia.IndexType.(*TemplateLiteralType)
+				related = (sa.IndexType.Equals(ia.IndexType) || !template && r.isAssignable(sa.IndexType, ia.IndexType)) &&
+					r.isAssignable(sa.ObjectType, ia.ObjectType)
+			}
+			if !related && r.IndexedWriteConstraint != nil {
+				if base := r.IndexedWriteConstraint(ia); base != nil {
+					related = r.isAssignable(source, base)
+				}
 			}
 		}
 	}
@@ -264,6 +282,12 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 			if resolved := r.ResolveTypeof(q); resolved != target {
 				return r.IsAssignable(source, resolved)
 			}
+		}
+	}
+	// `{}` has none of the members a `{ [K in keyof T]?: X }` may have.
+	if tm, ok := target.(*MappedType); ok && tm.OptionalModifier == "+" {
+		if obj, ok := source.(*ObjectType); ok && IsEmptyObjectType(obj) && !obj.IsClassInstance() {
+			return true
 		}
 	}
 	if related, decided := homomorphicMappedRelated(source, target); decided {

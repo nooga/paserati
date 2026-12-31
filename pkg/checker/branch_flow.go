@@ -27,8 +27,8 @@ func writtenRefs(nodes ...parser.Node) []string {
 		unionSyntacticWrites(set, node)
 		forEachDescendant(node, func(n parser.Node) {
 			if assign, ok := n.(*parser.AssignmentExpression); ok {
-				if member, ok := assign.Left.(*parser.MemberExpression); ok {
-					if key := expressionToNarrowingKey(member); key != "" {
+				if isMemberOrOptionalChaining(assign.Left) {
+					if key := expressionToNarrowingKey(assign.Left); key != "" {
 						set[key] = true
 					}
 				}
@@ -230,7 +230,7 @@ func conditionRefKeys(condition parser.Expression, guard *TypeGuard) []string {
 		keys = append(keys, key)
 	}
 	switch condition.(type) {
-	case *parser.Identifier, *parser.MemberExpression:
+	case *parser.Identifier, *parser.MemberExpression, *parser.IndexExpression:
 		if key := expressionToNarrowingKey(condition); key != "" {
 			keys = append(keys, key)
 		}

@@ -1,6 +1,8 @@
 package checker
 
 import (
+	"maps"
+
 	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
 )
@@ -10,13 +12,19 @@ import (
 // the condition tests cannot have changed in between: const variables and
 // parameters that are never assigned.
 
-// collectConstAliases maps each unannotated `const name = init` in the
-// program to its initializer. A name declared by more than one const is
+// collectConstAliases maps each unannotated `const name = init` under
+// body to its initializer; declared are all the variables there. A name declared by more than one const is
 // ambiguous without scope resolution and is left out.
-func collectConstAliases(program *parser.Program) map[string]parser.Expression {
-	found := map[string]parser.Expression{}
+func collectConstAliases(body parser.Node) (found map[string]parser.Expression, declared map[string]bool) {
+	found, declared = map[string]parser.Expression{}, map[string]bool{}
 	ambiguous := map[string]bool{}
-	forEachDescendant(program, func(n parser.Node) {
+	forEachDescendant(body, func(n parser.Node) {
+		switch n.(type) {
+		case *parser.ConstStatement, *parser.LetStatement, *parser.VarStatement:
+			for _, name := range parser.DeclaredNames(n.(parser.Statement)) {
+				declared[name] = true
+			}
+		}
 		stmt, ok := n.(*parser.ConstStatement)
 		if !ok {
 			return
@@ -34,7 +42,7 @@ func collectConstAliases(program *parser.Program) map[string]parser.Expression {
 	for name := range ambiguous {
 		delete(found, name)
 	}
-	return found
+	return found, declared
 }
 
 // stableParameters are the parameters a function body never assigns.
@@ -50,6 +58,28 @@ func stableParameters(params []*parser.Parameter, body parser.Node) map[string]b
 		}
 	}
 	return stable
+}
+
+// enterConditionScope makes the parameters and consts of the function about
+// to be checked the ones aliased conditions use, until the returned func
+// runs. A const the program declares more than once is told apart when the
+// function has one of them.
+func (c *Checker) enterConditionScope(params []*parser.Parameter, body parser.Node) (leave func()) {
+	outerParams, outerAliases := c.stableParams, c.constAliases
+	c.stableParams = stableParameters(params, body)
+	own, declared := collectConstAliases(body)
+	if len(declared) > 0 {
+		aliases := maps.Clone(outerAliases)
+		if aliases == nil {
+			aliases = map[string]parser.Expression{}
+		}
+		for name := range declared {
+			delete(aliases, name)
+		}
+		maps.Copy(aliases, own)
+		c.constAliases = aliases
+	}
+	return func() { c.stableParams, c.constAliases = outerParams, outerAliases }
 }
 
 // conditionReferencesStable reports whether every variable the condition
@@ -73,6 +103,58 @@ func (c *Checker) conditionReferencesStable(expr parser.Expression) bool {
 	return stable
 }
 
+// testsConstantRef reports whether what cond narrows cannot be written
+// through another reference between the const and its use: `o.x` must be
+// readonly, unless it is the discriminant that narrows o (tsc's
+// isConstantReference). An `&&` or `||` passes when one of its sides does.
+func (c *Checker) testsConstantRef(cond parser.Expression) bool {
+	ref := cond
+	switch e := cond.(type) {
+	case *parser.PrefixExpression:
+		if e.Operator == "!" {
+			return c.testsConstantRef(e.Right)
+		}
+	case *parser.InfixExpression:
+		switch e.Operator {
+		case "&&", "||":
+			return c.testsConstantRef(e.Left) || c.testsConstantRef(e.Right)
+		case "in":
+			ref = e.Right
+		default:
+			ref = e.Left
+			if object, _, _, ok := discriminantAccess(ref); !ok || object == nil {
+				if _, isTypeof := ref.(*parser.TypeofExpression); !isTypeof {
+					ref = e.Right
+				}
+			}
+		}
+	}
+	if typeof, ok := ref.(*parser.TypeofExpression); ok {
+		return c.constantRef(typeof.Operand)
+	}
+	object, _, _, ok := discriminantAccess(ref)
+	if !ok || c.constantRef(ref) {
+		return true
+	}
+	t := object.GetComputedType()
+	if t == nil {
+		return true
+	}
+	_, isUnion := c.apparentType(types.RemoveNullishTypes(t)).(*types.UnionType)
+	return isUnion && c.constantRef(object)
+}
+
+// constantRef reports whether every member access in ref is of a readonly
+// property.
+func (c *Checker) constantRef(ref parser.Expression) bool {
+	object, name, _, ok := discriminantAccess(ref)
+	if !ok {
+		return true
+	}
+	t := object.GetComputedType()
+	return t == nil || c.isReadonlyProperty(types.RemoveNullishTypes(t), name, 0) && c.constantRef(object)
+}
+
 // resolveAliasedCondition replaces `ok` (or `!ok`) by the condition `ok` was
 // initialised with when it can be relied on, and otherwise returns cond.
 func (c *Checker) resolveAliasedCondition(cond parser.Expression) parser.Expression {
@@ -90,7 +172,7 @@ func (c *Checker) resolveAliasedConditionDepth(cond parser.Expression, depth int
 			return cond
 		}
 		init, ok := c.constAliases[e.Value]
-		if !ok || !c.conditionReferencesStable(init) {
+		if !ok || !c.conditionReferencesStable(init) || !c.testsConstantRef(init) {
 			return cond
 		}
 		return c.resolveAliasedConditionDepth(init, depth+1)

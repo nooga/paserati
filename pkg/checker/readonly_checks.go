@@ -48,6 +48,10 @@ func (c *Checker) checkReadonlyAssignmentTarget(target parser.Expression) bool {
 			name, named = idx.Value, true
 		case *parser.NumberLiteral:
 			name, named = strconv.FormatFloat(idx.Value, 'f', -1, 64), true
+		default:
+			if members := keysNamed(c.keyType(t.Index.GetComputedType())); len(members) > 0 {
+				return c.checkReadonlyKeys(t, members)
+			}
 		}
 	default:
 		return false
@@ -71,7 +75,11 @@ func (c *Checker) checkReadonlyAssignmentTarget(target parser.Expression) bool {
 			c.isThisExpression(objectExpr) && c.declaredByCurrentClass(objectType, name) && !isGetterOnly(objectType, name) {
 			return false
 		}
-		c.addErrorWithCode(target, errors.TS2540, fmt.Sprintf("Cannot assign to '%s' because it is a read-only property.", name))
+		at := target
+		if index, ok := target.(*parser.IndexExpression); ok {
+			at = index.Index
+		}
+		c.addErrorWithCode(at, errors.TS2540, fmt.Sprintf("Cannot assign to '%s' because it is a read-only property.", name))
 		return true
 	}
 	if c.hasReadonlyIndex(objectType, "") {
@@ -233,4 +241,31 @@ func isGetterOnly(objectType types.Type, name string) bool {
 	}
 	info := obj.GetMemberAccessInfo(name)
 	return info != nil && info.IsGetter && !info.IsSetter
+}
+
+// checkReadonlyKeys checks a write to `o[k]` with k one of several names:
+// each that is read-only is reported.
+func (c *Checker) checkReadonlyKeys(target *parser.IndexExpression, keys []types.Type) bool {
+	objectType := target.Left.GetComputedType()
+	if objectType == nil {
+		return false
+	}
+	denied := false
+	for _, key := range keys {
+		name := keyName(key)
+		if name == "" {
+			if c.hasReadonlyIndex(objectType, "") {
+				c.addErrorWithCode(target, errors.TS2542, fmt.Sprintf("Index signature in type '%s' only permits reading.", objectType.String()))
+			}
+			continue
+		}
+		switch {
+		case c.isReadonlyProperty(objectType, name, 0):
+			c.addErrorWithCode(target.Index, errors.TS2540, fmt.Sprintf("Cannot assign to '%s' because it is a read-only property.", name))
+			denied = true
+		case !c.hasProperty(objectType, name) && c.hasReadonlyIndex(objectType, name):
+			c.addErrorWithCode(target, errors.TS2542, fmt.Sprintf("Index signature in type '%s' only permits reading.", objectType.String()))
+		}
+	}
+	return denied
 }

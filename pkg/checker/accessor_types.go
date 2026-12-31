@@ -46,6 +46,9 @@ func (c *Checker) assignmentWriteType(target parser.Expression) types.Type {
 		}
 		object, name = t.Object, c.extractPropertyName(t.Property)
 	case *parser.IndexExpression:
+		if write := c.elementWriteType(t); write != nil {
+			return write
+		}
 		switch key := t.Index.GetComputedType().(type) {
 		case *types.EnumMemberType:
 			name, _ = key.Value.(string)

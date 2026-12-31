@@ -646,9 +646,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	outerInferredReturnTypes := c.currentInferredReturnTypes
 	outerInferredYieldTypes := c.currentInferredYieldTypes
 
-	outerStableParams := c.stableParams
-	c.stableParams = stableParameters(ctx.Parameters, ctx.Body)
-	defer func() { c.stableParams = outerStableParams }()
+	defer c.enterConditionScope(ctx.Parameters, ctx.Body)()
 
 	c.currentExpectedReturnType = expectedReturnType
 	c.currentInferredReturnTypes = nil

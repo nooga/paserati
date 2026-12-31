@@ -175,19 +175,22 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 			}
 		}
 
-		// An element access without a narrowing keeps its declared type,
-		// literal or not (`[n: number]: 42` accepts only 42).
+		// An element access keeps its declared type, literal or not
+		// (`[n: number]: 42` accepts only 42).
 		if indexLHS, isIndex := node.Left.(*parser.IndexExpression); isIndex {
-			if key := expressionToNarrowingKey(indexLHS); key == "" || c.resolveMemberExpressionOriginalType(key) == nil {
-				targetType = lhsType
+			targetType = lhsType
+			if key := expressionToNarrowingKey(indexLHS); key != "" {
+				if declared := c.resolveMemberExpressionOriginalType(key); declared != nil {
+					targetType = declared
+				}
 			}
 		}
 
 		// For member expressions, if the property has been narrowed (e.g., this._tools
 		// narrowed from string[] | null to null), check assignment against the original
 		// declared property type, not the narrowed type.
-		if memberLHS, isMember := node.Left.(*parser.MemberExpression); isMember {
-			key := expressionToNarrowingKey(memberLHS)
+		if isMemberOrOptionalChaining(node.Left) {
+			key := expressionToNarrowingKey(node.Left)
 			if key != "" {
 				// Check if there's a narrowing active for this member expression
 				if origType := c.resolveMemberExpressionOriginalType(key); origType != nil {
@@ -278,9 +281,9 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 
 		// For member expression assignments (e.g., this._tools = [...]),
 		// update the narrowings map so post-if merging can see the assignment effect.
-		if memberLHS, ok := node.Left.(*parser.MemberExpression); ok {
+		if isMemberOrOptionalChaining(node.Left) {
 			if rhsType != nil {
-				key := expressionToNarrowingKey(memberLHS)
+				key := expressionToNarrowingKey(node.Left)
 				if key != "" {
 					widenedRhs := c.assignedWidened(rhsType)
 					if writeType != nil {
@@ -301,7 +304,7 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 							}
 						}
 						c.updateNarrowingInChain(key, widenedRhs)
-					} else if narrowed := c.assignmentReducedType(memberLHS.GetComputedType(), widenedRhs); narrowed != nil {
+					} else if narrowed := c.assignmentReducedType(node.Left.GetComputedType(), widenedRhs); narrowed != nil {
 						// `st.n = (st.n || 0) + 1` leaves st.n a number (#635).
 						c.env.narrowings[key] = narrowed
 					}
@@ -324,8 +327,8 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 					c.env.UpdateInChain(ident.Value, joined)
 					c.dropMemberNarrowings(ident.Value)
 				}
-			} else if member, ok := node.Left.(*parser.MemberExpression); ok {
-				if key := expressionToNarrowingKey(member); key != "" {
+			} else if isMemberOrOptionalChaining(node.Left) {
+				if key := expressionToNarrowingKey(node.Left); key != "" {
 					if c.hasNarrowingInChain(key) {
 						c.updateNarrowingInChain(key, joined)
 					} else {
@@ -752,7 +755,7 @@ func collectExpandoNames(program *parser.Program) map[string]map[string]bool {
 	assigned := map[string]map[string]bool{}
 	aliases := map[string]parser.Expression{}
 	if js {
-		aliases = collectConstAliases(program)
+		aliases, _ = collectConstAliases(program)
 	}
 	declare := func(name string) {
 		if names[name] == nil {

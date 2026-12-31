@@ -132,7 +132,7 @@ func (c *Checker) settleTypeDepth(t types.Type, depth int) types.Type {
 		}
 		check := c.settleTypeDepth(tt.CheckType, depth+1)
 		ext := c.settleTypeDepth(tt.ExtendsType, depth+1)
-		if resolved := c.computeConditionalType(check, ext, tt.TrueType, tt.FalseType); resolved != nil {
+		if resolved := c.computeInstantiated(tt, check, ext, tt.TrueType, tt.FalseType); resolved != nil {
 			if _, still := resolved.(*types.ConditionalType); !still {
 				return c.settleTypeDepth(resolved, depth+1)
 			}
@@ -2659,7 +2659,7 @@ func (c *Checker) substituteIn(t types.Type, substitution map[string]types.Type,
 
 		// Try to compute the result with substituted types
 		debugPrintf("// [SubstituteTypes] About to compute conditional type...\n")
-		resolvedType := c.computeConditionalType(newCheckType, newExtendsType, newTrueType, newFalseType)
+		resolvedType := c.computeInstantiated(typ, newCheckType, newExtendsType, newTrueType, newFalseType)
 		if resolvedType != nil {
 			if checkerDebug {
 				debugPrintf("// [SubstituteTypes] Conditional type resolved to: %s\n", resolvedType.String())
@@ -3515,6 +3515,19 @@ func (c *Checker) aliasConditionWaits(ref *types.GenericTypeAliasForwardReferenc
 // computeConditionalType computes the result of a conditional type like T extends U ? X : Y
 // Enhanced to handle infer types for type inference
 func (c *Checker) computeConditionalType(checkType, extendsType, trueType, falseType types.Type) types.Type {
+	return c.computeConditional(checkType, extendsType, trueType, falseType, true)
+}
+
+// computeInstantiated is computeConditionalType for ct, whose parts were
+// instantiated as check, extends, whenTrue and whenFalse. `T["k"] extends U`
+// does not distribute over the union T["k"] turns out to be: only a naked
+// type parameter does, and one replaced by T["k"] left ct a Distribution.
+func (c *Checker) computeInstantiated(ct *types.ConditionalType, check, extends, whenTrue, whenFalse types.Type) types.Type {
+	_, access := ct.CheckType.(*types.IndexedAccessType)
+	return c.computeConditional(check, extends, whenTrue, whenFalse, !access || ct.Distributed != nil)
+}
+
+func (c *Checker) computeConditional(checkType, extendsType, trueType, falseType types.Type, distributive bool) types.Type {
 	defer c.suspendIndexedConstraint()()
 	checkType, extendsType = types.Unwrap(checkType), types.Unwrap(extendsType)
 	if checkType == nil || extendsType == nil || trueType == nil || falseType == nil {
@@ -3539,7 +3552,7 @@ func (c *Checker) computeConditionalType(checkType, extendsType, trueType, false
 	// e.g., ("a" | "b" | "c") extends "b" ? never : T  =>  ("a" extends "b" ? never : "a") | ("b" extends "b" ? never : "b") | ("c" extends "b" ? never : "c")
 	// When the falseType equals the original checkType (as in Exclude<T, U> = T extends U ? never : T),
 	// each distributed member replaces T in the false branch.
-	if unionCheck, ok := checkType.(*types.UnionType); ok {
+	if unionCheck, ok := checkType.(*types.UnionType); ok && distributive {
 		var resultTypes []types.Type
 		for _, member := range unionCheck.Types {
 			// Substitute: if falseType is the same union as checkType, use the member
@@ -3729,6 +3742,24 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 		if o, ok := inst.Substitute().(*types.ObjectType); ok {
 			objectType = o
 		}
+	}
+	if enum, ok := indexType.(*types.EnumType); ok {
+		// An enum is the union of its members.
+		parts := make([]types.Type, 0, len(enum.Members))
+		for _, name := range enum.OrderedMemberNames() {
+			t, found := c.keyedMember(objectType, enum.Members[name], 0)
+			if !found {
+				return nil
+			}
+			parts = append(parts, t)
+		}
+		return types.NewUnionType(parts...)
+	}
+	if member, ok := indexType.(*types.EnumMemberType); ok {
+		if t, found := c.keyedMember(objectType, member, 0); found {
+			return t
+		}
+		return nil
 	}
 	// any[K] is any once K is known (TRoot['ctx'] with TRoot inferred as
 	// any).

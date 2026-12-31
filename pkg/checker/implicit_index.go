@@ -22,14 +22,14 @@ func (c *Checker) reportImplicitAnyIndex(node *parser.IndexExpression, base *typ
 		return
 	}
 	if _, isLiteral := node.Left.(*parser.ObjectLiteral); isLiteral {
-		c.addErrorWithCode(node, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", name, objectText))
+		c.addErrorAtStart(node, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", name, objectText))
 		return
 	}
 	if suggestion := getSpellingSuggestion(name, c.memberNames(base)); suggestion != "" {
 		c.addErrorWithCode(node.Index, errors.TS2551, fmt.Sprintf("Property '%s' does not exist on type '%s'. Did you mean '%s'?", name, objectText, suggestion))
 		return
 	}
-	c.addErrorWithCode(node, "TS7053", fmt.Sprintf("Element implicitly has an 'any' type because expression of type '%s' can't be used to index type '%s'.\n  Property '%s' does not exist on type '%s'.", indexType.String(), objectText, name, objectText))
+	c.addErrorAtStart(node, "TS7053", fmt.Sprintf("Element implicitly has an 'any' type because expression of type '%s' can't be used to index type '%s'.\n  Property '%s' does not exist on type '%s'.", indexType.String(), objectText, name, objectText))
 }
 
 // reportUnindexableKey is the same report for a key that is a string or
@@ -85,4 +85,8 @@ func (c *Checker) reportUnindexableKey(node *parser.IndexExpression, base *types
 // (Infinity, 1e-7, 1e+21).
 func jsNumberKey(f float64) string {
 	return vm.NumberValue(f).ToString()
+}
+
+func (c *Checker) reportTupleBounds(node *parser.IndexExpression, base *types.TupleType, index int) {
+	c.addErrorWithCode(node.Index, errors.TS2493, fmt.Sprintf("Tuple type '%s' of length '%d' has no element at index '%d'.", base.String(), len(base.ElementTypes), index))
 }
