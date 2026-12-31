@@ -2078,6 +2078,7 @@ type OptionalCallExpression struct {
 	BaseExpression              // Embed base for ComputedType
 	Token          *lexer.Token // The '?.' token
 	Function       Expression   // The function expression on the left
+	TypeArguments  []Expression // Type arguments (e.g., func?.<string>())
 	Arguments      []Expression // The function arguments
 	Continuation   Expression   // Optional: continuation of the chain that should short-circuit together
 	Parenthesized  bool         // True if wrapped in parens
