@@ -944,7 +944,7 @@ func (r *ReflectInitializer) InitRuntime(ctx *RuntimeContext) error {
 			vm.NewString("Reflect"),
 			&falseVal, // writable: false
 			&falseVal, // enumerable: false
-			&trueVal, // configurable: true (ECMA-262 28.1.14)
+			&trueVal,  // configurable: true (ECMA-262 28.1.14)
 		)
 	}
 

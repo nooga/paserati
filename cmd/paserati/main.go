@@ -370,6 +370,7 @@ func projectCheckOptions(cfg *tsconfig.Config) driver.CheckOptions {
 		StrictFunctionTypes:          cfg.StrictFamily("strictFunctionTypes"),
 		StrictPropertyInitialization: cfg.StrictFamily("strictPropertyInitialization"),
 		StrictBindCallApply:          cfg.StrictFamily("strictBindCallApply"),
+		StrictBuiltinIteratorReturn:  cfg.StrictFamily("strictBuiltinIteratorReturn"),
 		NoImplicitAny:                cfg.StrictFamily("noImplicitAny"),
 		NoImplicitThis:               cfg.StrictFamily("noImplicitThis"),
 		UseUnknownInCatchVariables:   cfg.StrictFamily("useUnknownInCatchVariables"),

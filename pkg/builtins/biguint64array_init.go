@@ -17,7 +17,7 @@ func (i *BigUint64ArrayInitializer) Priority() int {
 
 func (i *BigUint64ArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create BigUint64Array.prototype type
-	bigUint64ArrayProtoType := typedArrayInstanceType(types.BigInt)
+	bigUint64ArrayProtoType := typedArrayInstanceType(ctx, types.BigInt)
 
 	// Create BigUint64Array constructor type with multiple overloads
 	bigUint64ArrayCtorType := types.NewObjectType().

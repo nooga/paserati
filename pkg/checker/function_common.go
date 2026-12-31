@@ -744,7 +744,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 		// return statement's value: `(n): [number, number] => [n, n]`.
 		contextType := expectedReturnType
 		if ctx.IsAsync {
-			contextType = c.getAwaitedType(contextType)
+			contextType = c.asyncReturnContext(exprBody, contextType)
 		}
 		c.visitWithContext(exprBody, &ContextualType{ExpectedType: contextType, OfParameter: c.returnsOfParameter})
 	} else {
@@ -777,7 +777,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 			// signature, so a literal it returns widens all the same.
 			inferred = c.rel.GetWidenedType(inferred)
 		} else if lit, ok := inferred.(*types.LiteralType); ok && ctx.KeepBodyType {
-			if !literalKeptByContext(lit, expectedReturnType) {
+			if inferred = c.keepContextLiterals(lit, expectedReturnType, 0); !inferred.(*types.LiteralType).Regular && !literalKeptByContext(lit, expectedReturnType) {
 				inferred = c.rel.GetWidenedType(lit)
 			}
 		} else if !ctx.KeepBodyType && inferred != types.Any && !c.typeContainsTypeParameter(expectedReturnType) && c.rel.IsAssignable(inferred, expectedReturnType) {
@@ -837,6 +837,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 						// contextual type only typed the body (tsc's
 						// getReturnTypeFromBody), and widens a literal it
 						// does not ask for.
+						bodyType = c.keepContextLiterals(bodyType, expectedReturnType, 0)
 						finalReturnType = bodyType
 						if lit, ok := bodyType.(*types.LiteralType); ok && !literalKeptByContext(lit, expectedReturnType) {
 							finalReturnType = c.rel.GetWidenedType(lit)

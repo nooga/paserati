@@ -171,44 +171,14 @@ func (a *ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("with", a.createGenericMethod("with", tParam,
 			types.NewSimpleFunction([]types.Type{types.Number, tType}, tArrayType)))
 
-	// Add Symbol.iterator to array prototype type to make arrays iterable
-	// Get the Iterator<T> generic type if available (use internal name)
-	if iteratorType, found := ctx.GetType("__IteratorGeneric__"); found {
-		if iteratorGeneric, ok := iteratorType.(*types.GenericType); ok {
-			// Create Iterator<T> type for arrays
-			iteratorOfT := &types.InstantiatedType{
-				Generic:       iteratorGeneric,
-				TypeArguments: []types.Type{tType},
-			}
-			// Add [Symbol.iterator](): Iterator<T> method (computed symbol key in types)
-			arrayProtoType = arrayProtoType.WithProperty("__COMPUTED_PROPERTY__",
-				a.createGenericMethod("[Symbol.iterator]", tParam,
-					types.NewSimpleFunction([]types.Type{}, iteratorOfT)))
-
-			// Add values(): Iterator<T> method (same as [Symbol.iterator])
-			arrayProtoType = arrayProtoType.WithProperty("values",
-				a.createGenericMethod("values", tParam,
-					types.NewSimpleFunction([]types.Type{}, iteratorOfT)))
-
-			// Add keys(): Iterator<number> method
-			iteratorOfNumber := &types.InstantiatedType{
-				Generic:       iteratorGeneric,
-				TypeArguments: []types.Type{types.Number},
-			}
-			arrayProtoType = arrayProtoType.WithProperty("keys",
-				types.NewSimpleFunction([]types.Type{}, iteratorOfNumber))
-
-			// Add entries(): Iterator<[number, T]> method
-			tupleType := &types.TupleType{ElementTypes: []types.Type{types.Number, tType}}
-			iteratorOfEntries := &types.InstantiatedType{
-				Generic:       iteratorGeneric,
-				TypeArguments: []types.Type{tupleType},
-			}
-			arrayProtoType = arrayProtoType.WithProperty("entries",
-				a.createGenericMethod("entries", tParam,
-					types.NewSimpleFunction([]types.Type{}, iteratorOfEntries)))
-		}
+	iteratorOf := func(t types.Type) types.Type {
+		return types.NewSimpleFunction(nil, types.NewInstantiatedType(ctx.iterators().Array, []types.Type{t}))
 	}
+	arrayProtoType.
+		WithProperty("__COMPUTED_PROPERTY__", a.createGenericMethod("[Symbol.iterator]", tParam, iteratorOf(tType))).
+		WithProperty("values", a.createGenericMethod("values", tParam, iteratorOf(tType))).
+		WithProperty("keys", iteratorOf(types.Number)).
+		WithProperty("entries", a.createGenericMethod("entries", tParam, iteratorOf(&types.TupleType{ElementTypes: []types.Type{types.Number, tType}})))
 
 	// Register array primitive prototype
 	ctx.SetPrimitivePrototype("array", arrayProtoType)

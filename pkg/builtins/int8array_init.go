@@ -11,7 +11,7 @@ func (i *Int8ArrayInitializer) Name() string  { return "Int8Array" }
 func (i *Int8ArrayInitializer) Priority() int { return 421 }
 
 func (i *Int8ArrayInitializer) InitTypes(ctx *TypeContext) error {
-	int8ArrayProtoType := typedArrayInstanceType(types.Number)
+	int8ArrayProtoType := typedArrayInstanceType(ctx, types.Number)
 
 	ctorType := types.NewObjectType().
 		WithSimpleCallSignature([]types.Type{types.Number}, int8ArrayProtoType).

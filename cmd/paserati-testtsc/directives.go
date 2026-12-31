@@ -421,7 +421,7 @@ func effectiveOptions(raw Options, v Variant) Options {
 // for the parser) actually honours.
 var supportedOptions = map[string]bool{
 	"strict": true, "strictnullchecks": true, "strictpropertyinitialization": true,
-	"alwaysstrict": true, "strictfunctiontypes": true, "strictbindcallapply": true,
+	"alwaysstrict": true, "strictfunctiontypes": true, "strictbindcallapply": true, "strictbuiltiniteratorreturn": true,
 	"noimplicitany": true, "noimplicitthis": true, "useunknownincatchvariables": true,
 	"noimplicitoverride": true, "allowunreachablecode": true, "nopropertyaccessfromindexsignature": true,
 	"noimplicitreturns": true, "nofallthroughcasesinswitch": true,
@@ -433,8 +433,7 @@ var supportedOptions = map[string]bool{
 // diagnostics and that Paserati does not model. Directives that only affect
 // emit (sourceMap, outFile, ...) are not listed.
 var unmodeledOptions = map[string]bool{
-	"strictbuiltiniteratorreturn": true,
-	"exactoptionalpropertytypes":  true, "nouncheckedindexedaccess": true,
+	"exactoptionalpropertytypes": true, "nouncheckedindexedaccess": true,
 	"nolib": true, "lib": true, "moduleresolution": true,
 	"moduledetection": true, "jsx": true, "jsxfactory": true, "jsxfragmentfactory": true,
 	"jsximportsource": true, "reactnamespace": true, "emitdecoratormetadata": true,
@@ -457,9 +456,7 @@ var unmodeledOptions = map[string]bool{
 
 // unsupportedOptionsFor lists the directives (as `key=value`, sorted) in effect
 // for this variant that Paserati does not model and that can change TS's
-// diagnostics. It also tags `strict=false` as `strict(partial)` because
-// strictBuiltinIteratorReturn, the one member of the strict family Paserati
-// does not model, cannot be switched off.
+// diagnostics.
 func unsupportedOptionsFor(eff Options) []string {
 	var out []string
 	for k, v := range eff {
@@ -467,9 +464,6 @@ func unsupportedOptionsFor(eff Options) []string {
 			continue
 		}
 		out = append(out, k+"="+strings.ToLower(v))
-	}
-	if sv, ok := eff.boolOpt("strict"); ok && !sv {
-		out = append(out, "strict(partial)")
 	}
 	sort.Strings(out)
 	return out

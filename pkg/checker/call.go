@@ -1763,6 +1763,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 
 	// === PHASE 1: Infer type parameters from non-function arguments ===
 	var argTypes []types.Type
+	fromReturn := c.returnContextInferences(callNode, genericSig)
 	for i, argNode := range callNode.Arguments {
 		// Skip function arguments in phase 1
 		if c.isLikelyFunctionArgument(argNode) {
@@ -1773,7 +1774,18 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 
 		// Visit non-function arguments without contextual typing to get their natural types
 		argContexts[argNode] = nil
-		if tp, ok := parameterTypeAt(genericSig, i).(*types.TypeParameterType); ok && isArrayLiteralNode(argNode) {
+		var context types.Type
+		if param := parameterTypeAt(genericSig, i); len(fromReturn) > 0 && param != nil && takesReturnContext(argNode) {
+			if context = c.substituteTypes(param, fromReturn); context == param {
+				context = nil
+			}
+		}
+		if context != nil {
+			c.visitWithContext(argNode, &ContextualType{ExpectedType: context, IsContextual: true, OfParameter: true})
+			if t := argNode.GetComputedType(); t != nil {
+				argNode.SetComputedType(c.keepContextLiterals(t, context, 0))
+			}
+		} else if tp, ok := parameterTypeAt(genericSig, i).(*types.TypeParameterType); ok && isArrayLiteralNode(argNode) {
 			// An array literal for a tuple-constrained type parameter is a
 			// tuple (see visitWithContext).
 			c.visitWithContext(argNode, &ContextualType{ExpectedType: tp, IsContextual: true})
@@ -1851,8 +1863,10 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			if argTypes[i] == nil { // This was a function argument skipped in phase 1
 				if i < len(partialSig.ParameterTypes) {
 					paramType := partialSig.ParameterTypes[i]
-					if _, isFn := argNode.(*parser.ArrowFunctionLiteral); isFn {
-						paramType = c.withReturnContextInferences(callNode, genericSig, partialSolution, paramType)
+					if arrow, isFn := argNode.(*parser.ArrowFunctionLiteral); isFn {
+						with := c.withReturnContextInferences(callNode, genericSig, partialSolution, paramType)
+						defer c.inferFromArrow(arrow, with != paramType)()
+						paramType = with
 					}
 					if checkerDebug {
 						debugPrintf("// [Checker Inference] Phase 2: Re-visiting function argument %d with context: %s\n", i, paramType.String())
@@ -1923,12 +1937,10 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			if i < len(genericSig.ParameterTypes) {
 				paramType := genericSig.ParameterTypes[i]
 				if arrow, isFn := argNode.(*parser.ArrowFunctionLiteral); isFn && i < len(ctxParams) {
-					paramType = c.withReturnContextInferences(callNode, genericSig, nil, c.annotatedContext(argNode, genericSig, i, fixed, ctxParams[i]))
-					if c.inferenceArrows == nil {
-						c.inferenceArrows = map[*parser.ArrowFunctionLiteral]bool{}
-					}
-					c.inferenceArrows[arrow] = true
-					defer delete(c.inferenceArrows, arrow)
+					paramType = c.annotatedContext(argNode, genericSig, i, fixed, ctxParams[i])
+					with := c.withReturnContextInferences(callNode, genericSig, nil, paramType)
+					defer c.inferFromArrow(arrow, with != paramType)()
+					paramType = with
 				}
 				paramType = c.visitInferredArgument(argNode, paramType, genericSig, fixed)
 				argContexts[argNode] = paramType
@@ -1957,7 +1969,6 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 	// Type parameters no argument determines are inferred from the type the
 	// call's result is expected to have, at lower priority than arguments.
 	if expected := c.returnContexts[callNode]; expected != nil && expected != types.Any && genericSig.ReturnType != nil {
-		retSig := &types.Signature{ParameterTypes: []types.Type{genericSig.ReturnType}}
 		// The null and undefined of `let d: null | Deferred<T> = f()`
 		// infer nothing; the rest is what the result is matched against.
 		if _, isUnion := expected.(*types.UnionType); isUnion {
@@ -1965,8 +1976,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 				expected = rest
 			}
 		}
-		retConstraints := c.collectTypeParameterConstraints(retSig, []types.Type{stripReadonlyArrays(expected)})
-		for tp, t := range c.solveTypeParameterConstraints(retConstraints) {
+		for tp, t := range c.inferFromReturnType(genericSig, expected) {
 			// Only the call's own type parameters: an enclosing function's
 			// T in `q.catch(...)`'s Promise<T | TResult> is fixed.
 			// FIXME: polymorphic `this` (`x = x.self()`) is solved here from
@@ -2339,6 +2349,13 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		}
 		return constraints
 	}
+	if u, ok := argType.(*types.UnionType); ok && c.inferringReturn && (pIsInst || isObjectTypeCandidate(paramType)) {
+		// Each member of the union infers to an object type.
+		for _, m := range u.Types {
+			constraints = append(constraints, c.collectConstraintsFromTypeSeen(paramType, m, seen)...)
+		}
+		return constraints
+	}
 	if pIsInst || aIsInst {
 		if pIsInst {
 			if body := pInst.Substitute(); body != nil {
@@ -2393,8 +2410,8 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		if pType.Parameter.Const {
 			inferredType, keepsLiteral = argType, true
 		}
-		_, isLit := argType.(*types.LiteralType)
-		if isLit && hasPrimitiveConstraint(pType.Parameter.Constraint) {
+		lit, isLit := argType.(*types.LiteralType)
+		if isLit && (lit.Regular || c.inferringReturn || hasPrimitiveConstraint(pType.Parameter.Constraint)) {
 			// `T extends string` / `K extends keyof O` keep the literal
 			// ("a"), as tsc does for a primitive-constrained parameter.
 			inferredType = argType
@@ -2460,6 +2477,11 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 			// candidates: it is never[] and so never constrains T)
 			elemConstraints := c.collectConstraintsFromTypeSeen(pType.ElementType, aType.ElementType, seen)
 			constraints = append(constraints, elemConstraints...)
+		} else if c.inferringReturn {
+			// `U[]` wanted as an Iterable<X>
+			if elem := iterableElementContext(argType); elem != nil {
+				constraints = append(constraints, c.collectConstraintsFromTypeSeen(pType.ElementType, elem, seen)...)
+			}
 		}
 
 	case *types.TupleType:
@@ -2488,6 +2510,16 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		}
 
 	case *types.ObjectType:
+		if element := types.ElementOf(argType); element != nil && !pType.IsCallable() {
+			return append(constraints, c.inferFromElements(pType, argType, element, seen)...)
+		}
+		if inter, ok := argType.(*types.IntersectionType); ok && !pType.IsCallable() {
+			for _, m := range inter.Types {
+				if element := types.ElementOf(m); element != nil {
+					return append(constraints, c.inferFromElements(pType, m, element, seen)...)
+				}
+			}
+		}
 		// Two instantiations of one closed generic infer from their type
 		// arguments, as tsc does for two references to one type: their
 		// members are the generic's with those arguments, and walking them
@@ -2656,6 +2688,15 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 			constraints = append(constraints, c.collectConstraintsFromTypeSeen(memberType, argType, seen)...)
 		}
 
+	case *types.GenericTypeAliasForwardReference:
+		// Awaited<T> is a conditional type that ends in T.
+		if pType.AliasName == "Awaited" && len(pType.TypeArguments) == 1 {
+			if a, ok := argType.(*types.GenericTypeAliasForwardReference); ok && a.AliasName == "Awaited" && len(a.TypeArguments) == 1 {
+				argType = a.TypeArguments[0]
+			}
+			constraints = append(constraints, c.collectConstraintsFromTypeSeen(pType.TypeArguments[0], argType, seen)...)
+		}
+
 	case *types.ConditionalType:
 		// A conditional still waiting for its type parameters is inferred
 		// to through both branches, as tsc's inferToConditionalType does
@@ -2755,6 +2796,15 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 				break
 			}
 		}
+		if paired, restParam, restArg := pairReferences(pType, argType); len(paired) > 0 {
+			for _, pair := range paired {
+				constraints = append(constraints, c.collectConstraintsFromTypeSeen(pair[0], pair[1], seen)...)
+			}
+			if restParam != nil && restArg != nil {
+				constraints = append(constraints, c.collectConstraintsFromTypeSeen(restParam, restArg, seen)...)
+			}
+			break
+		}
 		// References to one alias on both sides pair up (an import cycle's
 		// TRPCResponse<T, E> | TRPCResponseMessage<T, E> against the same).
 		if au, ok := argType.(*types.UnionType); ok {
@@ -2815,6 +2865,14 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 					src = types.NewUnionType(rest...)
 				}
 				constraints = append(constraints, c.collectConstraintsFromTypeSeen(naked, src, seen)...)
+			}
+			break
+		}
+		if nakedCount > 1 && c.inferringReturn {
+			// Each of `TResult1 | TResult2` is inferred the whole of it.
+			// FIXME: arguments infer to the first of them only.
+			for _, m := range pType.Types {
+				constraints = append(constraints, c.collectConstraintsFromTypeSeen(m, argType, seen)...)
 			}
 			break
 		}
@@ -3586,6 +3644,12 @@ func (c *Checker) overloadArgType(arg parser.Expression, t, param types.Type) ty
 	if ro, ok := apparent.(*types.ReadonlyType); ok {
 		apparent = ro.InnerType
 	}
+	if hintsTuple(apparent) {
+		if tuple := c.elementTuple(lit); tuple != nil {
+			return tuple
+		}
+		return t
+	}
 	if _, isTuple := apparent.(*types.TupleType); !isTuple {
 		return t
 	}
@@ -4321,7 +4385,7 @@ func (c *Checker) withReturnContextInferences(callNode *parser.CallExpression, g
 	if expected == nil || expected == types.Any || genericSig.ReturnType == nil {
 		return paramType
 	}
-	fn, ok := paramType.(*types.ObjectType)
+	fn, ok := types.RemoveNullUndefined(paramType).(*types.ObjectType)
 	if !ok || len(fn.CallSigs()) != 1 || len(fn.Props()) > 0 {
 		return paramType
 	}
@@ -4329,9 +4393,8 @@ func (c *Checker) withReturnContextInferences(callNode *parser.CallExpression, g
 	if sig.ReturnType == nil {
 		return paramType
 	}
-	retSig := &types.Signature{ParameterTypes: []types.Type{genericSig.ReturnType}}
 	subst := map[string]types.Type{}
-	for tp, t := range c.solveTypeParameterConstraints(c.collectTypeParameterConstraints(retSig, []types.Type{stripReadonlyArrays(expected)})) {
+	for tp, t := range c.inferFromReturnType(genericSig, expected) {
 		if _, fixed := solved[tp]; !fixed && t != nil && t != types.Any {
 			subst[tp.Name] = t
 		}

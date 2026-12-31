@@ -507,6 +507,7 @@ type Checker struct {
 	settledErrors     []errors.PaseratiError                  // errors of declarations checked on demand inside them
 
 	reportedErrors map[string]bool // dedupe of identical coded diagnostics
+	reports        int             // diagnostics raised so far, repeated ones included
 
 	// Type-level declaration names of the program being checked (any scope).
 	declaredTypeNames map[string]bool
@@ -552,6 +553,9 @@ type Checker struct {
 	// contextual return type but not checked against it: the arms of a
 	// conditional expression and the operand of a type assertion.
 	uncheckedArrows map[*parser.ArrowFunctionLiteral]bool
+	// returnContextArrows are arrow arguments whose contextual return type
+	// is guessed from the type the call's result is to have.
+	returnContextArrows map[*parser.ArrowFunctionLiteral]bool
 	// inferenceArrows are arrow arguments of a generic call visited before
 	// any of its type parameters is inferred: a contextual return type that
 	// names them types the body but is not checked against it.
@@ -795,6 +799,9 @@ type Checker struct {
 	// expected to have, for inferring type parameters that no argument
 	// determines (`const xs: string[] = from()`).
 	returnContexts map[*parser.CallExpression]types.Type
+	// inferringReturn: type arguments are being inferred from the type a call's
+	// result is to have (inferFromReturnType).
+	inferringReturn bool
 	// inIndexedConstraint guards indexedAccessConstraint against itself.
 	inIndexedConstraint bool
 	// optionalCallContexts is returnContexts for `f?.()` calls.
@@ -3709,7 +3716,7 @@ func (c *Checker) visit(node parser.Node) {
 				contextType := c.currentExpectedReturnType
 				// For async functions, unwrap Promise<T> so contextual typing uses T
 				if c.inAsyncFunction {
-					contextType = c.getAwaitedType(contextType)
+					contextType = c.asyncReturnContext(node.ReturnValue, contextType)
 				}
 				c.visitWithContext(node.ReturnValue, &ContextualType{
 					ExpectedType: contextType,
@@ -5761,6 +5768,10 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 			}
 			if _, isTuple := apparent.(*types.TupleType); isTuple {
 				context = context.retyped(apparent)
+			} else if hintsTuple(apparent) {
+				c.markContextuallyTypedFunction(node, context.ExpectedType)
+				c.checkTupleHintedLiteral(node.(*parser.ArrayLiteral))
+				return
 			}
 		}
 	}
@@ -6136,7 +6147,13 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 			}
 			if node.IsAsync && ctx.InferUnderContext {
 				var ofParameter bool
-				expectedReturnTypeForBodyCheck, ofParameter = c.contextualBodyReturn(expectedReturnTypeForBodyCheck, true, false)
+				context := expectedReturnTypeForBodyCheck
+				expectedReturnTypeForBodyCheck, ofParameter = c.contextualBodyReturn(context, true, false)
+				if expectedReturnTypeForBodyCheck == nil && c.returnContextArrows[node] && context != types.Any && context != types.Unknown && context != types.Void {
+					// The U of map<U> guessed from the type the call is to
+					// have: the arrow's result is awaited all the same.
+					expectedReturnTypeForBodyCheck = c.getAwaitedType(context)
+				}
 				ctx.KeepBodyType = ctx.KeepBodyType || ofParameter
 			}
 			finalReturnType := c.checkFunctionBody(ctx, expectedReturnTypeForBodyCheck)

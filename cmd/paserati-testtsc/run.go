@@ -208,6 +208,9 @@ func programIsModule(prog *parser.Program) bool {
 func createTscPaserati(opts Options) *driver.Paserati {
 	// tsc's lib has no Paserati namespace or global Type interface.
 	var initializers []builtins.BuiltinInitializer
+	if !opts.strictFamily("strictbuiltiniteratorreturn") {
+		initializers = append(initializers, builtins.LooseIteratorReturn{})
+	}
 	for _, init := range builtins.GetStandardInitializers() {
 		if _, paserati := init.(*builtins.PaseratiInitializer); !paserati {
 			initializers = append(initializers, init)

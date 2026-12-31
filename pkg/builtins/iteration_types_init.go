@@ -2,7 +2,6 @@ package builtins
 
 import (
 	"github.com/nooga/paserati/pkg/types"
-	"github.com/nooga/paserati/pkg/vm"
 )
 
 // IterationTypesInitializer declares the lib generics of the iteration
@@ -51,61 +50,9 @@ func (i *IterationTypesInitializer) InitTypes(ctx *TypeContext) error {
 	define("Iterable", types.IterableGeneric)
 	define("IterableIterator", types.IterableIteratorGeneric)
 
-	// interface IteratorObject<T, TReturn = unknown, TNext = unknown> extends Iterator<T, TReturn, TNext>
-	// { [Symbol.iterator](): IteratorObject<T, TReturn, TNext> } plus the
-	// ES2025 helper methods.
-	ioT, ioTT := typeParam("T", 0, nil)
-	ioR, ioRT := typeParam("TReturn", 1, unknown)
-	ioN, ioNT := typeParam("TNext", 2, unknown)
-	objectGeneric := &types.GenericType{Name: "IteratorObject", TypeParameters: []*types.TypeParameter{ioT, ioR, ioN}}
-	objectOf := func(t types.Type) types.Type {
-		return types.NewInstantiatedType(objectGeneric, []types.Type{t, types.Undefined, types.Unknown})
-	}
-	objectBody := types.NewObjectType()
-	objectBody.WithProperty("next", types.NewOptionalFunction([]types.Type{ioNT}, resultOf(ioTT, ioRT), []bool{true}))
-	optionalMember(objectBody, "return", types.NewOptionalFunction([]types.Type{ioRT}, resultOf(ioTT, ioRT), []bool{true}))
-	optionalMember(objectBody, "throw", types.NewOptionalFunction([]types.Type{any_}, resultOf(ioTT, ioRT), []bool{true}))
-	objectBody.WithProperty("__COMPUTED_PROPERTY__", types.NewSimpleFunction(nil,
-		types.NewInstantiatedType(objectGeneric, []types.Type{ioTT, ioRT, ioNT})))
-	uP, uT := typeParam("U", 0, nil)
-	predicate := types.NewFunctionType(&types.Signature{ParameterNames: []string{"value", "index"}, ParameterTypes: []types.Type{ioTT, types.Number}, ReturnType: any_})
-	objectBody.WithProperty("map", &types.GenericType{Name: "map", TypeParameters: []*types.TypeParameter{uP},
-		Body: types.NewSimpleFunction([]types.Type{types.NewFunctionType(&types.Signature{
-			ParameterNames: []string{"value", "index"}, ParameterTypes: []types.Type{ioTT, types.Number}, ReturnType: uT})}, objectOf(uT))})
-	objectBody.WithProperty("filter", types.NewSimpleFunction([]types.Type{predicate}, objectOf(ioTT)))
-	objectBody.WithProperty("take", types.NewSimpleFunction([]types.Type{types.Number}, objectOf(ioTT)))
-	objectBody.WithProperty("drop", types.NewSimpleFunction([]types.Type{types.Number}, objectOf(ioTT)))
-	objectBody.WithProperty("toArray", types.NewSimpleFunction(nil, &types.ArrayType{ElementType: ioTT}))
-	objectBody.WithProperty("forEach", types.NewSimpleFunction([]types.Type{types.NewFunctionType(&types.Signature{
-		ParameterNames: []string{"value", "index"}, ParameterTypes: []types.Type{ioTT, types.Number}, ReturnType: types.Void})}, types.Void))
-	objectBody.WithProperty("some", types.NewSimpleFunction([]types.Type{predicate}, types.Boolean))
-	objectBody.WithProperty("every", types.NewSimpleFunction([]types.Type{predicate}, types.Boolean))
-	objectBody.WithProperty("find", types.NewSimpleFunction([]types.Type{predicate}, types.NewUnionType(ioTT, types.Undefined)))
-	objectBody.IsInterface = true
-	objectBody.GenericName, objectBody.GenericArgs = "IteratorObject", []types.Type{ioTT, ioRT, ioNT}
-	objectGeneric.Body = objectBody
-	define("IteratorObject", objectGeneric)
-
-	// interface ArrayIterator<T> / MapIterator<T> / SetIterator<T> / StringIterator<T>
-	//   extends IteratorObject<T, BuiltinIteratorReturn, unknown>
-	// BuiltinIteratorReturn is `undefined` under strictBuiltinIteratorReturn and
-	// `any` otherwise.
-	// FIXME: Paserati's array/map/set iterators still return its own
-	// Iterator<T>; these are the declared names only.
-	for _, name := range []string{"ArrayIterator", "MapIterator", "SetIterator", "StringIterator"} {
-		p, pT := typeParam("T", 0, nil)
-		g := &types.GenericType{Name: name, TypeParameters: []*types.TypeParameter{p}}
-		body := types.NewObjectType()
-		inst := types.NewInstantiatedType(g, []types.Type{pT})
-		res := resultOf(pT, any_)
-		body.WithProperty("next", types.NewOptionalFunction([]types.Type{unknown}, res, []bool{true}))
-		optionalMember(body, "return", types.NewOptionalFunction([]types.Type{any_}, res, []bool{true}))
-		optionalMember(body, "throw", types.NewOptionalFunction([]types.Type{any_}, res, []bool{true}))
-		body.WithProperty("__COMPUTED_PROPERTY__", types.NewSimpleFunction(nil, inst))
-		body.IsInterface = true
-		body.GenericName, body.GenericArgs = name, []types.Type{pT}
-		g.Body = body
-		define(name, g)
+	define("IteratorObject", types.IteratorObjectGeneric)
+	for _, g := range []*types.GenericType{ctx.iterators().Array, ctx.iterators().Map, ctx.iterators().Set, ctx.iterators().String} {
+		define(g.Name, g)
 	}
 
 	// interface AsyncIterator<T, TReturn = any, TNext = any> {
@@ -183,26 +130,9 @@ func (i *IterationTypesInitializer) InitTypes(ctx *TypeContext) error {
 	arrayLike.GenericName, arrayLike.GenericArgs = "ArrayLike", []types.Type{alT}
 	define("ArrayLike", types.NewGenericType("ArrayLike", []*types.TypeParameter{alP}, arrayLike))
 
-	// interface PromiseFulfilledResult<T> { status: "fulfilled"; value: T }
-	// interface PromiseRejectedResult { status: "rejected"; reason: any }
-	// type PromiseSettledResult<T> = PromiseFulfilledResult<T> | PromiseRejectedResult
-	pfP, pfT := typeParam("T", 0, nil)
-	fulfilled := types.NewObjectType().
-		WithProperty("status", &types.LiteralType{Value: vm.NewString("fulfilled")}).
-		WithProperty("value", pfT)
-	fulfilled.IsInterface = true
-	fulfilled.GenericName, fulfilled.GenericArgs = "PromiseFulfilledResult", []types.Type{pfT}
-	fulfilledGeneric := types.NewGenericType("PromiseFulfilledResult", []*types.TypeParameter{pfP}, fulfilled)
-	define("PromiseFulfilledResult", fulfilledGeneric)
-	rejected := types.NewObjectType().
-		WithProperty("status", &types.LiteralType{Value: vm.NewString("rejected")}).
-		WithProperty("reason", any_)
-	rejected.IsInterface = true
-	rejected.DisplayName = "PromiseRejectedResult"
-	define("PromiseRejectedResult", rejected)
-	psP, psT := typeParam("T", 0, nil)
-	define("PromiseSettledResult", types.NewGenericType("PromiseSettledResult", []*types.TypeParameter{psP},
-		types.NewUnionType(types.NewInstantiatedType(fulfilledGeneric, []types.Type{psT}), rejected)))
+	define("PromiseFulfilledResult", promiseFulfilledResult)
+	define("PromiseRejectedResult", promiseRejectedResult)
+	define("PromiseSettledResult", promiseSettledResult)
 
 	// interface TypedPropertyDescriptor<T> {
 	//   enumerable?: boolean; configurable?: boolean; writable?: boolean;

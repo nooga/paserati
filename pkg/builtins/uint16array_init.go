@@ -17,7 +17,7 @@ func (u *Uint16ArrayInitializer) Priority() int {
 
 func (u *Uint16ArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Uint16Array.prototype type
-	uint16ArrayProtoType := typedArrayInstanceType(types.Number)
+	uint16ArrayProtoType := typedArrayInstanceType(ctx, types.Number)
 
 	// Create Uint16Array constructor type with multiple overloads
 	uint16ArrayCtorType := types.NewObjectType().

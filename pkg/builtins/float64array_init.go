@@ -17,7 +17,7 @@ func (u *Float64ArrayInitializer) Priority() int {
 
 func (u *Float64ArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Float64Array.prototype type
-	float64ArrayProtoType := typedArrayInstanceType(types.Number)
+	float64ArrayProtoType := typedArrayInstanceType(ctx, types.Number)
 
 	// Create Float64Array constructor type with multiple overloads
 	float64ArrayCtorType := types.NewObjectType().

@@ -11,7 +11,7 @@ func (u *Uint32ArrayInitializer) Name() string  { return "Uint32Array" }
 func (u *Uint32ArrayInitializer) Priority() int { return 423 }
 
 func (u *Uint32ArrayInitializer) InitTypes(ctx *TypeContext) error {
-	proto := typedArrayInstanceType(types.Number)
+	proto := typedArrayInstanceType(ctx, types.Number)
 
 	ctor := types.NewObjectType().
 		WithSimpleCallSignature([]types.Type{types.Number}, proto).

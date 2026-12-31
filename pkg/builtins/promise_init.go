@@ -33,42 +33,9 @@ func (p *PromiseInitializer) InitTypes(ctx *TypeContext) error {
 
 	// Create Promise constructor type
 	promiseCtorType := types.NewObjectType().
-		WithProperty("prototype", promiseProtoType).
-		WithProperty("resolve", types.NewOptionalFunction(
-			[]types.Type{types.Any},
-			types.Any,
-			[]bool{true}, // resolve(): Promise<void>
-		)).
-		WithProperty("reject", types.NewOptionalFunction(
-			[]types.Type{types.Any},
-			types.Any,
-			[]bool{true}, // reject(reason?: any)
-		)).
-		WithProperty("all", types.NewSimpleFunction(
-			[]types.Type{types.Any}, // iterable
-			types.Any,               // Promise<any[]>
-		)).
-		WithProperty("race", types.NewSimpleFunction(
-			[]types.Type{types.Any}, // iterable
-			types.Any,               // Promise<any>
-		)).
-		WithProperty("allSettled", types.NewSimpleFunction(
-			[]types.Type{types.Any}, // iterable
-			types.Any,               // Promise<PromiseSettledResult[]>
-		)).
-		WithProperty("any", types.NewSimpleFunction(
-			[]types.Type{types.Any}, // iterable
-			types.Any,               // Promise<any>
-		)).
-		WithProperty("withResolvers", types.NewSimpleFunction(
-			[]types.Type{},
-			types.Any, // { promise, resolve, reject }
-		)).
-		WithProperty("try", types.NewVariadicFunction(
-			[]types.Type{types.Any},                  // callbackfn
-			types.Any,                                // Promise<any>
-			&types.ArrayType{ElementType: types.Any}, // ...args
-		))
+		WithProperty("prototype", promiseProtoType)
+	withResolvers := makePromiseWithResolvers()
+	addPromiseStatics(promiseCtorType, withResolvers)
 
 	// Add call signature for Promise constructor
 	// new <T>(executor: (resolve: (value: T | PromiseLike<T>) => void,
@@ -86,6 +53,9 @@ func (p *PromiseInitializer) InitTypes(ctx *TypeContext) error {
 	})
 	promiseCtorType = promiseCtorType.WithSimpleCallSignature([]types.Type{executorType}, types.PromiseGeneric)
 
+	if err := ctx.DefineTypeAlias("PromiseWithResolvers", withResolvers); err != nil {
+		return err
+	}
 	// lib.es5's interface PromiseLike<T>.
 	if err := ctx.DefineTypeAlias("PromiseLike", types.PromiseLikeGeneric); err != nil {
 		return err
