@@ -407,7 +407,7 @@ func (c *Checker) checkOverloadedCall(node *parser.CallExpression, overloadedFun
 				argType := argTypes[i]
 				if !c.rel.IsAssignable(argType, elementType) {
 					argNode := node.Arguments[i]
-					c.addErrorWithCode(argNode, errors.TS2345, c.argumentNotAssignableMessage(argType, elementType))
+					c.reportRestArgument(argNode, argType, elementType)
 				}
 			}
 		}

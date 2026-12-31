@@ -4833,20 +4833,13 @@ func (p *Parser) transformFunctionWithDestructuring(fn *FunctionLiteral) *Functi
 	newStatements = append(newStatements, fn.Body.Statements...)
 
 	// Create new function with transformed parameters and body
-	newFn := &FunctionLiteral{
-		BaseExpression:       fn.BaseExpression,
-		Token:                fn.Token,
-		Name:                 fn.Name,
-		IsGenerator:          fn.IsGenerator, // Preserve generator flag
-		IsAsync:              fn.IsAsync,     // Preserve async flag
-		Parameters:           newParams,
-		RestParameter:        fn.RestParameter, // Rest parameter stays the same
-		ReturnTypeAnnotation: fn.ReturnTypeAnnotation,
-		Body: &BlockStatement{
-			Token:               fn.Body.Token,
-			Statements:          newStatements,
-			HoistedDeclarations: fn.Body.HoistedDeclarations,
-		},
+	lowered := *fn
+	newFn := &lowered
+	newFn.Parameters = newParams
+	newFn.Body = &BlockStatement{
+		Token:               fn.Body.Token,
+		Statements:          newStatements,
+		HoistedDeclarations: fn.Body.HoistedDeclarations,
 	}
 	// Keep the original's source span: the rebuilt body has no EndPos.
 	if st, en, ok := FunctionSourceSpan(fn); ok {
@@ -4978,17 +4971,10 @@ func (p *Parser) transformArrowFunctionWithDestructuring(fn *ArrowFunctionLitera
 	}
 
 	// Create new arrow function with transformed parameters and body
-	newFn := &ArrowFunctionLiteral{
-		BaseExpression:       fn.BaseExpression,
-		Token:                fn.Token,
-		Start:                fn.Start,
-		IsAsync:              fn.IsAsync,
-		TypeParameters:       fn.TypeParameters,
-		Parameters:           newParams,
-		RestParameter:        fn.RestParameter,
-		ReturnTypeAnnotation: fn.ReturnTypeAnnotation,
-		Body:                 newBody,
-	}
+	lowered := *fn
+	newFn := &lowered
+	newFn.Parameters = newParams
+	newFn.Body = newBody
 	// Keep the original's source span: the rebuilt body has no EndPos.
 	if st, en, ok := FunctionSourceSpan(fn); ok {
 		newFn.SourceStart, newFn.SourceEnd = st+1, en+1
@@ -5093,18 +5079,13 @@ func (p *Parser) transformShorthandMethodWithDestructuring(method *ShorthandMeth
 	newStatements = append(newStatements, method.Body.Statements...)
 
 	// Create new method with transformed parameters and body
-	newMethod := &ShorthandMethod{
-		BaseExpression:       method.BaseExpression,
-		Token:                method.Token,
-		Name:                 method.Name,
-		Parameters:           newParams,
-		RestParameter:        method.RestParameter,
-		ReturnTypeAnnotation: method.ReturnTypeAnnotation,
-		Body: &BlockStatement{
-			Token:               method.Body.Token,
-			Statements:          newStatements,
-			HoistedDeclarations: method.Body.HoistedDeclarations,
-		},
+	lowered := *method
+	newMethod := &lowered
+	newMethod.Parameters = newParams
+	newMethod.Body = &BlockStatement{
+		Token:               method.Body.Token,
+		Statements:          newStatements,
+		HoistedDeclarations: method.Body.HoistedDeclarations,
 	}
 	// Keep the original's source span: the rebuilt body has no EndPos.
 	if st, en, ok := FunctionSourceSpan(method); ok {

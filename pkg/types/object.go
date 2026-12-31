@@ -405,6 +405,10 @@ type ObjectType struct {
 	// what makes `const { a } = options || {}` work.
 	ObjectLiteral bool
 
+	// SpreadLiteral marks the type of an object literal with spreads. Its own
+	// literal members widen, those a spread gave it as declared are Regular.
+	SpreadLiteral bool
+
 	// EmptyTypeLiteral marks the type written `{}`, which an intersection
 	// with another object type drops (tsc's emptyTypeLiteralType).
 	EmptyTypeLiteral bool

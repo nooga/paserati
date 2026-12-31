@@ -83,7 +83,7 @@ func (r *Relation) DeeplyWidenType(t Type) Type {
 	if r.KeepsTypeParameter(t) {
 		return t
 	}
-	if tt, ok := t.(*IntersectionType); ok && intersectsTypeParameter(tt) {
+	if tt, ok := t.(*IntersectionType); ok && fromObjectLiteral(tt) {
 		// `{ ...x, q: 1 }` is T & { q: number }: each part widens. Other
 		// intersections are declared types (Nominal<'A', string>) and keep
 		// their literals.
@@ -138,6 +138,7 @@ func (r *Relation) DeeplyWidenType(t Type) Type {
 			IndexSignatures:     objType.IndexSigs(), // Preserve index signatures
 			JSLiteral:           objType.JSLiteral,
 			ObjectLiteral:       objType.ObjectLiteral,
+			SpreadLiteral:       objType.SpreadLiteral,
 		}
 	}
 
@@ -193,7 +194,16 @@ func WidenEnumMember(t Type) Type {
 // literals of object literals widen.
 func keepsDeclaredLiteral(obj *ObjectType, member Type) bool {
 	_, isLit := member.(*LiteralType)
-	return isLit && !obj.ObjectLiteral
+	return isLit && !obj.ObjectLiteral && !obj.SpreadLiteral
+}
+
+// SpreadMember is the type member, a member of obj, has in an object literal
+// obj is spread in: a literal type that was declared does not widen there.
+func SpreadMember(obj *ObjectType, member Type) Type {
+	if lit, ok := member.(*LiteralType); ok && !lit.Regular && keepsDeclaredLiteral(obj, member) {
+		return &LiteralType{Value: lit.Value, Regular: true}
+	}
+	return member
 }
 
 // widenNested widens literal types in a property position: literals become
@@ -241,12 +251,18 @@ func (r *Relation) KeepsTypeParameter(t Type) bool {
 	return ok && tp.ThisOf == nil && r.KeepWidening != nil && r.KeepWidening(tp.Parameter)
 }
 
-// intersectsTypeParameter reports whether one of t's parts is a type
-// parameter, as in the type of `{ ...x, q: 1 }` with x: T.
-func intersectsTypeParameter(t *IntersectionType) bool {
+// fromObjectLiteral reports whether t has a part that is a type parameter or
+// what an object literal adds to one, as the type of `{ ...x, q: 1 }` has with
+// x: T or x: Omit<T, "a">.
+func fromObjectLiteral(t *IntersectionType) bool {
 	for _, part := range t.Types {
-		if _, ok := part.(*TypeParameterType); ok {
+		switch pt := part.(type) {
+		case *TypeParameterType:
 			return true
+		case *ObjectType:
+			if pt.ObjectLiteral || pt.SpreadLiteral {
+				return true
+			}
 		}
 	}
 	return false

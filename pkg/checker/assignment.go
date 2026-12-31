@@ -523,6 +523,7 @@ func (c *Checker) checkObjectDestructuringAssignment(node *parser.ObjectDestruct
 	}
 
 	c.checkDestructuringExcess(node.Properties, node.RestProperty != nil, node.Value)
+	patternSource := rhsType
 	rhsType = c.destructurableObject(rhsType)
 
 	// 2. Widen the RHS type for compatibility checking
@@ -613,35 +614,9 @@ func (c *Checker) checkObjectDestructuringAssignment(node *parser.ObjectDestruct
 
 	// 5. Handle rest property if present
 	if node.RestProperty != nil {
-		// Rest property gets an object type containing all remaining properties
-		var restType types.Type
-
-		if widenedRhsType == types.Any {
-			// If RHS is Any, rest property is also Any
-			restType = types.Any
-		} else if objType, ok := rhsType.(*types.ObjectType); ok {
-			// Create a new object type excluding the destructured properties
-			extractedProps := make(map[string]struct{})
-			for _, prop := range node.Properties {
-				if keyIdent, ok := prop.Key.(*parser.Identifier); ok {
-					extractedProps[keyIdent.Value] = struct{}{}
-				}
-				// Skip computed properties (can't determine statically)
-			}
-
-			// Build remaining properties map
-			remainingProps := make(map[string]types.Type)
-			for propName, propType := range objType.Props() {
-				if _, wasExtracted := extractedProps[propName]; !wasExtracted {
-					remainingProps[propName] = propType
-				}
-			}
-
-			// Create object type with remaining properties
-			restType = &types.ObjectType{Properties: remainingProps}
-		} else {
-			// For other types, rest gets an empty object type
-			restType = &types.ObjectType{Properties: make(map[string]types.Type)}
+		var restType types.Type = types.Any
+		if widenedRhsType != types.Any {
+			restType = c.objectRestType(patternSource, declaredPatternKeys(node.Properties))
 		}
 
 		// The remaining properties are assigned to the rest target, which

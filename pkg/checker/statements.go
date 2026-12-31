@@ -1715,8 +1715,7 @@ func (c *Checker) checkObjectDestructuringInForLoop(node *parser.ObjectDestructu
 
 	// Handle rest property
 	if node.RestProperty != nil {
-		// Rest gets the remaining object type (simplified as the source type for now)
-		c.defineDestructuringTarget(node.RestProperty.Target, sourceType, node.IsConst, isVar)
+		c.defineDestructuringTarget(node.RestProperty.Target, c.objectRestType(sourceType, declaredPatternKeys(node.Properties)), node.IsConst, isVar)
 	}
 }
 

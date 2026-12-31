@@ -211,7 +211,11 @@ func (r *Relation) isAssignable(source, target Type) bool {
 			}
 			if !related && r.IndexedWriteConstraint != nil {
 				if base := r.IndexedWriteConstraint(ia); base != nil {
+					if weakExempt == target {
+						r.weakExempt = base
+					}
 					related = r.isAssignable(source, base)
+					r.weakExempt = weakExempt
 				}
 			}
 		}
@@ -698,12 +702,11 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 					}
 				}
 				if !assignable {
-					if so, ok := sType.(*ObjectType); ok {
-						if halves := booleanHalves(so); halves != nil && r.isAssignable(halves[0], target) && r.isAssignable(halves[1], target) {
-							continue
-						}
+					// `keyof T` or a T relates to the whole target by its
+					// constraint, as an object with a boolean member does.
+					if _, isPrimitive := sType.(*Primitive); isPrimitive || !r.isAssignable(sType, target) {
+						return false
 					}
-					return false
 				}
 			}
 			return true
@@ -759,6 +762,17 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 
 	if targetIsIntersection {
 		// Source must be assignable to ALL types in target intersection
+		weak := r.weakExempt != target && allWeakMembers(targetIntersection)
+		if weak {
+			if known := r.KnownObject(source); known != nil && ObjectHasMembers(known) {
+				if !slices.ContainsFunc(targetIntersection.Types, func(m Type) bool {
+					return ObjectsShareProperty(known, GetEffectiveType(m).(*ObjectType))
+				}) {
+					return false
+				}
+				weak = false
+			}
+		}
 		for _, tType := range targetIntersection.Types {
 			if srcObj, ok := source.(*ObjectType); ok {
 				if tgtObj, ok := tType.(*ObjectType); ok {
@@ -771,10 +785,14 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 			// tsc skips the weak-type check for a member of an intersection
 			// target (it applies to the whole target, weak only when every
 			// member is).
-			exempt, _ := tType.(*ObjectType)
-			if exempt != nil && !allWeakMembers(targetIntersection) {
+			var exempt bool
+			switch tType.(type) {
+			case *ObjectType, *IndexedAccessType:
+				exempt = !weak
+			}
+			if exempt {
 				prev := r.weakExempt
-				r.weakExempt = exempt
+				r.weakExempt = tType
 				ok := r.isAssignable(source, tType)
 				r.weakExempt = prev
 				if !ok {
@@ -810,22 +828,7 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		// Otherwise the members' combined structure may satisfy an object
 		// target ({a} & {b} is assignable to {a; b}).
 		if tgtObj, ok := target.(*ObjectType); ok {
-			merged := mergeIntersectionObjects(r.ownThis(sourceIntersection))
-			if merged == nil && exempt != nil {
-				// The apparent type of an unconstrained type parameter
-				// member adds no members (U & { x: "hi" }).
-				var objs []Type
-				for _, m := range sourceIntersection.Types {
-					if tp, ok := m.(*TypeParameterType); ok && tp.Parameter != nil && (tp.Parameter.Constraint == nil || tp.Parameter.Constraint == Unknown || tp.Parameter.Constraint == Any) {
-						continue
-					}
-					objs = append(objs, m)
-				}
-				if len(objs) < len(sourceIntersection.Types) {
-					merged = mergeIntersectionObjects(&IntersectionType{Types: objs})
-				}
-			}
-			if merged != nil {
+			if merged := r.KnownObject(sourceIntersection); merged != nil {
 				return r.objectAssignable(merged, tgtObj, true)
 			}
 		}
@@ -1797,7 +1800,7 @@ func (r *Relation) objectAssignable(sourceObj, targetObj *ObjectType, checkWeak 
 
 	// Weak type detection: a target whose properties are all optional
 	// demands that the source share at least one of them.
-	if checkWeak && targetObj != r.weakExempt && IsWeakObject(targetObj) && ObjectHasMembers(sourceObj) && !ObjectsShareProperty(sourceObj, targetObj) {
+	if checkWeak && Type(targetObj) != r.weakExempt && IsWeakObject(targetObj) && ObjectHasMembers(sourceObj) && !ObjectsShareProperty(sourceObj, targetObj) {
 		return false
 	}
 
@@ -2253,6 +2256,37 @@ func mergeIntersectionObjects(inter *IntersectionType) *ObjectType {
 	return merged
 }
 
+// KnownObject is the object of the members of an object type or an
+// intersection of them, or nil when they are not known.
+func (r *Relation) KnownObject(t Type) *ObjectType {
+	switch tt := t.(type) {
+	case *ObjectType:
+		return tt
+	case *IntersectionType:
+		return mergeIntersectionObjects(r.withKnownMembers(r.ownThis(tt)))
+	}
+	return nil
+}
+
+// withKnownMembers is inter with the object of what is known of its members in
+// place of each generic one: W & { n: number } has the members of W's
+// constraint (tsc's getPropertyOfType, which reads apparent types).
+func (r *Relation) withKnownMembers(inter *IntersectionType) *IntersectionType {
+	if r.KnownMembers == nil {
+		return inter
+	}
+	members := slices.Clone(inter.Types)
+	for i, m := range members {
+		switch m.(type) {
+		case *TypeParameterType, *MappedType, *ConditionalType, *IndexedAccessType:
+			if obj := r.KnownMembers(m); obj != nil {
+				members[i] = obj
+			}
+		}
+	}
+	return &IntersectionType{Types: members}
+}
+
 // NonPublicMemberOwner returns the identity of the class that declares a private
 // or protected instance member name of obj, looking through base types.
 func NonPublicMemberOwner(obj *ObjectType, name string) (string, bool) {
@@ -2599,8 +2633,8 @@ func IsFunctionLike(t Type) bool {
 // ({ [P in keyof M]: M[P] }, where M is a type parameter T or another such
 // mapped type over T) to T and to each other, following tsc's
 // structuredTypeRelatedTo:
-//   - T is related to { [P in keyof T]: T[P] } unless the target removes
-//     optionality (-?);
+//   - T is related to { [P in keyof T]: T[P] }, and to T[P] over any other
+//     keys, unless the target removes optionality (-?);
 //   - a mapped type over T is related to T unless it makes properties
 //     optional (+?, also through a mapped type it wraps);
 //   - two mapped types over T relate when the source is no more optional
@@ -2612,6 +2646,10 @@ func IsFunctionLike(t Type) bool {
 // each never or T[P] (NonNullable<T[P]>). Other shapes are left undecided.
 func homomorphicMappedRelated(source, target Type) (related, decided bool) {
 	if tm, ok := target.(*MappedType); ok {
+		if sp, ok := source.(*TypeParameterType); ok && tm.NameType == nil && tm.OptionalModifier != "-" && isIndexedBy(tm.ValueType, sp, tm.TypeParameter) {
+			// Whatever its keys: T is an Omit<T, K>, and a Pick<T, K>.
+			return true, true
+		}
 		x, tNarrowed, ok := mappedRoot(tm)
 		if !ok {
 			return false, false

@@ -680,7 +680,7 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 
 							if !argErr && !c.rel.IsAssignable(argType, variadicElementType) {
 								argErr = true
-								c.addErrorWithCode(argNode, errors.TS2345, c.argumentNotAssignableMessage(argType, variadicElementType))
+								c.reportRestArgument(argNode, argType, variadicElementType)
 							}
 						}
 					}
@@ -867,7 +867,7 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 			}
 			c.withCallOuterSubstitution(sig, func() {
 				c.applyTypeParameterDefaults(sig, solution)
-				c.applyTypeParameterConstraints(sig, solution)
+				c.applyTypeParameterConstraints(sig, len(inSig), solution)
 				c.fallBackToConstraints(solution)
 			})
 			if len(solution) == 0 {
@@ -1245,17 +1245,19 @@ func (c *Checker) isGenericSignature(sig *types.Signature) bool {
 }
 
 // isLikelyFunctionArgument checks if an argument node is likely a function (for two-phase inference)
-func (c *Checker) isLikelyFunctionArgument(argNode parser.Expression) bool {
+func (c *Checker) isLikelyFunctionArgument(argNode parser.Expression, param types.Type) bool {
 	switch arg := argNode.(type) {
 	case *parser.FunctionLiteral, *parser.ArrowFunctionLiteral:
 		return true
+	case *parser.ArrayLiteral:
+		// FIXME: one for a parameter of another type is not deferred.
+		return isArrayContext(param) && c.isContextSensitive(arg, 0)
 	case *parser.ObjectLiteral:
-		// An object literal holding a context-sensitive function (a method
-		// or function-valued property with an unannotated parameter) is
-		// typed once the other arguments have fixed what they can, as tsc
-		// defers context-sensitive arguments.
-		// FIXME: tsc still infers from the literal's other properties in
-		// its first pass; here the whole literal waits.
+		// A literal holding a context-sensitive function (a method or
+		// function-valued property with an unannotated parameter) is typed
+		// once the other arguments have fixed what they can, as tsc defers
+		// context-sensitive arguments. The rest of it is inferred from first
+		// (partialLiteralType).
 		return c.isContextSensitive(arg, 0)
 	}
 	return false
@@ -1287,29 +1289,91 @@ func (c *Checker) isContextSensitive(expr parser.Expression, depth int) bool {
 	return c.isContextSensitiveFunction(expr)
 }
 
-// partialObjectLiteralType types an object literal argument without its
-// context-sensitive members, speculatively (nothing is reported): tsc's
-// first inference pass sees those members as non-inferrable.
-func (c *Checker) partialObjectLiteralType(obj *parser.ObjectLiteral) types.Type {
-	partial := &parser.ObjectLiteral{BaseExpression: obj.BaseExpression, Token: obj.Token}
-	for _, prop := range obj.Properties {
-		if prop == nil || c.isContextSensitive(prop.Value, 0) {
-			continue
-		}
-		if _, computed := prop.Key.(*parser.ComputedPropertyName); computed {
-			continue
-		}
-		partial.Properties = append(partial.Properties, prop)
-	}
-	if len(partial.Properties) == 0 {
+// partialLiteralType types an object or array literal argument for a parameter
+// of type param without its context-sensitive members, speculatively (nothing
+// is reported): tsc's first inference pass sees those members as
+// non-inferrable. nil when nothing else is left.
+func (c *Checker) partialLiteralType(lit parser.Expression, param types.Type) types.Type {
+	partial := c.withoutContextSensitive(lit, param, 0)
+	if partial == nil {
 		return nil
 	}
 	var t types.Type
 	c.speculate(func() {
-		c.visit(partial)
+		if isArrayLiteralNode(partial) && isArrayContext(param) {
+			c.visitWithContext(partial, &ContextualType{ExpectedType: stripReadonlyArrays(param), IsContextual: true, OfParameter: true})
+		} else {
+			c.visit(partial)
+		}
 		t = partial.GetComputedType()
 	})
 	return t
+}
+
+// withoutContextSensitive is expr, for a parameter of type param, without the
+// context-sensitive functions in it; nil when it is one or has nothing else. A
+// literal inside another one that param does not describe is left out whole: a
+// type parameter would be inferred from only a part of it.
+func (c *Checker) withoutContextSensitive(expr parser.Expression, param types.Type, depth int) parser.Expression {
+	if !c.isContextSensitive(expr, depth) {
+		return expr
+	}
+	if ia, ok := param.(*types.IndexedAccessType); ok {
+		if t := c.simplifiedIndexedAccess(ia, 0); t != nil {
+			param = t
+		}
+	}
+	switch e := expr.(type) {
+	case *parser.ObjectLiteral:
+		target, _ := param.(*types.ObjectType)
+		if target == nil && depth > 0 {
+			return nil
+		}
+		partial := &parser.ObjectLiteral{BaseExpression: e.BaseExpression, Token: e.Token}
+		for _, prop := range e.Properties {
+			if prop == nil {
+				continue
+			}
+			if c.isContextSensitive(prop.Value, depth+1) {
+				name, ok := literalPatternKey(prop.Key)
+				if !ok || target == nil {
+					continue
+				}
+				value := c.withoutContextSensitive(prop.Value, target.Props()[name], depth+1)
+				if value == nil {
+					continue
+				}
+				kept := *prop
+				kept.Value = value
+				prop = &kept
+			}
+			if _, computed := prop.Key.(*parser.ComputedPropertyName); computed {
+				continue
+			}
+			partial.Properties = append(partial.Properties, prop)
+		}
+		if len(partial.Properties) == 0 {
+			return nil
+		}
+		return partial
+	case *parser.ArrayLiteral:
+		if !isArrayContext(param) {
+			return nil
+		}
+		partial := &parser.ArrayLiteral{BaseExpression: e.BaseExpression, Token: e.Token}
+		for i, el := range e.Elements {
+			kept := c.withoutContextSensitive(el, elementContext(param, i), depth+1)
+			if kept == nil {
+				break // the elements after it would change places
+			}
+			partial.Elements = append(partial.Elements, kept)
+		}
+		if len(partial.Elements) == 0 {
+			return nil
+		}
+		return partial
+	}
+	return nil
 }
 
 // writtenParametersType is the type of a function argument whose parameters
@@ -1566,7 +1630,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 	fromReturn := c.returnContextInferences(callNode, genericSig)
 	for i, argNode := range callNode.Arguments {
 		// Skip function arguments in phase 1
-		if c.isLikelyFunctionArgument(argNode) {
+		if c.isLikelyFunctionArgument(argNode, parameterTypeAt(genericSig, i)) {
 			argTypes = append(argTypes, nil) // Placeholder
 			debugPrintf("// [Checker Inference] Phase 1: Skipping function argument %d\n", i)
 			continue
@@ -1589,6 +1653,10 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			// An array literal for a tuple-constrained type parameter is a
 			// tuple (see visitWithContext).
 			c.visitWithContext(argNode, &ContextualType{ExpectedType: tp, IsContextual: true})
+		} else if param := parameterTypeAt(genericSig, i); isArrayLiteralNode(argNode) && isArrayContext(param) {
+			// `["a", 1]` for a [K, V] is a tuple of its own elements, and
+			// `["a"]` for a K[] keeps the literal where K's constraint does.
+			c.visitWithContext(argNode, &ContextualType{ExpectedType: stripReadonlyArrays(param), IsContextual: true, OfParameter: true})
 		} else if param := parameterTypeAt(genericSig, i); isTemplateExpression(argNode) && param != nil {
 			// Its context says whether a template is more than a string.
 			c.visitWithContext(argNode, &ContextualType{ExpectedType: param, IsContextual: true})
@@ -1625,8 +1693,8 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 		if argTypes[i] != nil {
 			continue
 		}
-		if obj, ok := argNode.(*parser.ObjectLiteral); ok {
-			phase1Types[i] = c.partialObjectLiteralType(obj)
+		if isObjectOrArrayLiteral(argNode) {
+			phase1Types[i] = c.partialLiteralType(argNode, parameterTypeAt(genericSig, i))
 		} else if fn, ok := parameterTypeAt(genericSig, i).(*types.ObjectType); ok && sensitive && len(fn.CallSigs()) > 0 {
 			// (A bare `T` would be inferred as this type without a result.)
 			phase1Types[i] = c.writtenParametersType(argNode)
@@ -1706,10 +1774,11 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			debugPrintf("// [Checker Inference] Phase 2: Final solution with %d type parameter bindings\n", len(finalSolution))
 		}
 
+		c.inferFromExpected(callNode, genericSig, finalSolution)
 		dropUncarried(genericSig, argTypes, finalSolution)
 		c.applyTypeParameterDefaults(genericSig, finalSolution)
 		if len(finalSolution) > 0 {
-			c.applyTypeParameterConstraints(genericSig, finalSolution)
+			c.applyTypeParameterConstraints(genericSig, len(callNode.Arguments), finalSolution)
 			c.fallBackToConstraints(finalSolution)
 			inferredSig := c.substituteTypeParameters(genericSig, finalSolution)
 			if checkerDebug {
@@ -1764,8 +1833,27 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 	}
 	maps.Copy(solution, fixed)
 
-	// Type parameters no argument determines are inferred from the type the
-	// call's result is expected to have, at lower priority than arguments.
+	c.inferFromExpected(callNode, genericSig, solution)
+	dropUncarried(genericSig, argTypes, solution)
+	c.applyTypeParameterDefaults(genericSig, solution)
+	c.applyTypeParameterConstraints(genericSig, len(callNode.Arguments), solution)
+	if len(solution) == 0 {
+		debugPrintf("// [Checker Inference] No type parameters could be inferred\n")
+		return nil // Inference failed
+	}
+
+	c.fallBackToConstraints(solution)
+	inferredSig := c.substituteTypeParameters(genericSig, solution)
+	if checkerDebug {
+		debugPrintf("// [Checker Inference] Created fallback inferred signature: %s\n", inferredSig.String())
+	}
+
+	return inferredSig
+}
+
+// inferFromExpected infers the type parameters of genericSig no argument
+// determines from the type the call's result is expected to have.
+func (c *Checker) inferFromExpected(callNode *parser.CallExpression, genericSig *types.Signature, solution map[*types.TypeParameter]types.Type) {
 	if expected := c.returnContexts[callNode]; expected != nil && expected != types.Any && genericSig.ReturnType != nil {
 		// The null and undefined of `let d: null | Deferred<T> = f()`
 		// infer nothing; the rest is what the result is matched against.
@@ -1787,22 +1875,6 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			}
 		}
 	}
-
-	dropUncarried(genericSig, argTypes, solution)
-	c.applyTypeParameterDefaults(genericSig, solution)
-	c.applyTypeParameterConstraints(genericSig, solution)
-	if len(solution) == 0 {
-		debugPrintf("// [Checker Inference] No type parameters could be inferred\n")
-		return nil // Inference failed
-	}
-
-	c.fallBackToConstraints(solution)
-	inferredSig := c.substituteTypeParameters(genericSig, solution)
-	if checkerDebug {
-		debugPrintf("// [Checker Inference] Created fallback inferred signature: %s\n", inferredSig.String())
-	}
-
-	return inferredSig
 }
 
 // applyTypeParameterDefaults gives the type parameters of sig that nothing
@@ -1878,14 +1950,18 @@ func (c *Checker) uninferredType(tp *types.TypeParameter, sig *types.Signature, 
 // nothing inferred and that have no default their constraints: tsc infers
 // unknown for them, which a constraint it does not satisfy replaces
 // (`g<R extends { ctx: any }>(c: R['ctx'])` called as g(1) takes any).
-// FIXME: an unconstrained one should become unknown.
-func (c *Checker) applyTypeParameterConstraints(sig *types.Signature, solution map[*types.TypeParameter]types.Type) {
+// FIXME: one that the parameters of the args given arguments mention stays
+// itself where it should be unknown: what such an argument gives is not always
+// inferred (a class for a `new () => T`, reverse mapped types in callbacks).
+func (c *Checker) applyTypeParameterConstraints(sig *types.Signature, args int, solution map[*types.TypeParameter]types.Type) {
 	for _, tp := range sig.TypeParameters {
-		if _, inferred := solution[tp]; inferred || tp.Default != nil || tp.Constraint == nil {
+		if _, inferred := solution[tp]; inferred || tp.Default != nil {
 			continue
 		}
 		constraint := c.uninferredType(tp, sig, solutionByName(solution))
-		if constraint == nil || constraint == types.Unknown {
+		if constraint == nil || constraint == types.Unknown && slices.ContainsFunc(sig.ParameterTypes[:min(args, len(sig.ParameterTypes))], func(p types.Type) bool {
+			return p == types.Any || mentionsOneOf(p, []*types.TypeParameter{tp})
+		}) {
 			continue
 		}
 		solution[tp] = constraint
@@ -2196,6 +2272,19 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		}
 	}
 
+	if union, ok := argType.(*types.UnionType); ok && !c.inferContra {
+		// FIXME: the parameter of a callback gives candidates of its own,
+		// which are intersected (tsc's contraCandidates).
+		switch paramType.(type) {
+		case *types.ObjectType, *types.ArrayType, *types.TupleType:
+			// Each member of a union infers on its own.
+			for _, member := range union.Types {
+				constraints = append(constraints, c.collectConstraintsFromTypeSeen(paramType, member, seen)...)
+			}
+			return constraints
+		}
+	}
+
 	switch pType := paramType.(type) {
 	case *types.TypeParameterType:
 		// Direct constraint: T should be inferred as argType
@@ -2213,6 +2302,9 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 			// `T extends string` / `K extends keyof O` keep the literal
 			// ("a"), as tsc does for a primitive-constrained parameter.
 			inferredType = argType
+			keepsLiteral = true
+		} else if !isLit && isLiteralLike(argType) && hasPrimitiveConstraint(pType.Parameter.Constraint) {
+			inferredType = argType // Enum.A, or a union of literals
 			keepsLiteral = true
 		} else if isLit && c.inferSig != nil && c.keepsLiteralCandidate(pType.Parameter, paramType) {
 			inferredType = argType
@@ -2308,6 +2400,11 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 				restConstraints := c.collectConstraintsFromTypeSeen(pType.RestElementType, aTuple.RestElementType, seen)
 				constraints = append(constraints, restConstraints...)
 			}
+			if rest, ok := pType.RestElementType.(*types.ArrayType); ok && len(pType.Trailing) == 0 {
+				for _, e := range aTuple.ElementTypes[minLen:] {
+					constraints = append(constraints, c.collectConstraintsFromTypeSeen(rest.ElementType, e, seen)...)
+				}
+			}
 		}
 
 	case *types.ObjectType:
@@ -2353,10 +2450,12 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 				if len(aSig.ParameterTypes) < minParams {
 					minParams = len(aSig.ParameterTypes)
 				}
+				c.inferContra = !c.inferContra
 				for i := 0; i < minParams; i++ {
 					paramConstraints := c.collectConstraintsFromTypeSeen(pSig.ParameterTypes[i], aSig.ParameterTypes[i], seen)
 					constraints = append(constraints, paramConstraints...)
 				}
+				c.inferContra = !c.inferContra
 				// `(...a: A) => R` against `(x: number, y: string) => R`: A is
 				// the tuple of the parameters left for it.
 				if rest, ok := pSig.RestParameterType.(*types.TypeParameterType); ok {
@@ -2459,6 +2558,7 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 						TypeParameter: constraintTypeParam.Parameter,
 						InferredType:  inferredKeyType,
 						Confidence:    90, // Slightly lower confidence for mapped type inference
+						Combine:       true,
 					})
 					if checkerDebug {
 						debugPrintf("// [Checker Constraints] Mapped type key constraint: %s = %s\n",
@@ -2477,8 +2577,6 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		}
 
 	case *types.IntersectionType:
-		// Infer to every member of an intersection, as tsc does
-		// (`IntrinsicAttributes & { items: T[] }`).
 		// Infer to every member of an intersection, as tsc does
 		// (`IntrinsicAttributes & { items: T[] }`).
 		// FIXME: against an intersection argument ({ id } &
@@ -2511,6 +2609,9 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		if a, ok := argType.(*types.IndexedAccessType); ok {
 			constraints = append(constraints, c.collectConstraintsFromTypeSeen(pType.ObjectType, a.ObjectType, seen)...)
 			constraints = append(constraints, c.collectConstraintsFromTypeSeen(pType.IndexType, a.IndexType, seen)...)
+		} else if t := c.simplifiedIndexedAccess(pType, 0); t != nil && t != types.Type(pType) {
+			// `{ [P in K]: { name: P } }[K]` is { name: K }.
+			constraints = append(constraints, c.collectConstraintsFromTypeSeen(t, argType, seen)...)
 		}
 
 	case *types.UnionType:
@@ -3489,6 +3590,18 @@ func (c *Checker) overloadArgMatches(node *parser.CallExpression, j int, argType
 	return true
 }
 
+// isLiteralLike reports whether t is a literal or enum member type, or a union
+// of them.
+func isLiteralLike(t types.Type) bool {
+	switch tt := t.(type) {
+	case *types.LiteralType, *types.EnumMemberType:
+		return true
+	case *types.UnionType:
+		return !slices.ContainsFunc(tt.Types, func(m types.Type) bool { return !isLiteralLike(m) })
+	}
+	return false
+}
+
 // hasPrimitiveConstraint reports whether a type parameter's constraint admits
 // primitive values (a primitive, literal, keyof or template literal type, or a
 // union containing one), which stops inference widening its literal candidates.
@@ -3496,7 +3609,7 @@ func hasPrimitiveConstraint(constraint types.Type) bool {
 	switch t := constraint.(type) {
 	case nil:
 		return false
-	case *types.KeyofType, *types.LiteralType, *types.TemplateLiteralType, *types.StringMappingType:
+	case *types.KeyofType, *types.LiteralType, *types.TemplateLiteralType, *types.StringMappingType, *types.EnumType, *types.EnumMemberType:
 		return true
 	case *types.ConditionalType:
 		// Its default constraint: either branch. The checked type in the true
@@ -4222,6 +4335,31 @@ func parameterTypeAt(sig *types.Signature, i int) types.Type {
 func isTemplateExpression(n parser.Expression) bool {
 	_, ok := n.(*parser.TemplateLiteral)
 	return ok
+}
+
+// elementContext is the type the array or tuple type t gives its element at i.
+func elementContext(t types.Type, i int) types.Type {
+	switch tt := stripReadonlyArrays(t).(type) {
+	case *types.TupleType:
+		return tupleElementAt(tt, i)
+	case *types.ArrayType:
+		return tt.ElementType
+	}
+	return nil
+}
+
+// isArrayContext reports whether t is an array or tuple type, readonly or not.
+func isArrayContext(t types.Type) bool {
+	switch stripReadonlyArrays(t).(type) {
+	case *types.TupleType, *types.ArrayType:
+		return true
+	}
+	return false
+}
+
+func isObjectOrArrayLiteral(node parser.Expression) bool {
+	_, isObject := node.(*parser.ObjectLiteral)
+	return isObject || isArrayLiteralNode(node)
 }
 
 func isArrayLiteralNode(n parser.Expression) bool {

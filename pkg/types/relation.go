@@ -67,6 +67,11 @@ type Relation struct {
 	// constraints), or nil when nothing is known. The checker supplies it.
 	ConditionalConstraint func(*ConditionalType) Type
 
+	// KnownMembers is the object of the members a generic type has whatever
+	// its type parameters turn out to be, or nil when that is not modelled.
+	// The checker supplies it.
+	KnownMembers func(Type) *ObjectType
+
 	// Settle evaluates the conditional types and indexed accesses in t that a
 	// substitution decided. The checker supplies it.
 	Settle func(Type) Type
@@ -118,7 +123,7 @@ type Relation struct {
 type query struct {
 	// weakExempt is the intersection-target member currently being related,
 	// which is exempt from the weak-type check.
-	weakExempt *ObjectType
+	weakExempt Type
 
 	// expandingAliases counts, per alias name, the references being
 	// expanded to relate two different recursive aliases.
