@@ -94,6 +94,10 @@ func (c *Checker) missingFromImplementation(classType, implemented *types.Object
 	required := implemented.GetEffectiveProperties()
 	for _, prop := range types.SortedPropertyNames(required) {
 		t, has := own[prop]
+		if !has && !implemented.IsPropertyOptional(prop) {
+			t = c.rel.ObjectMember(prop)
+			has = t != nil
+		}
 		if !has {
 			if implemented.IsPropertyOptional(prop) {
 				continue
@@ -114,7 +118,7 @@ func (c *Checker) missingFromImplementation(classType, implemented *types.Object
 	}
 	// Nor is an index signature implied by a class's members.
 	for _, sig := range implemented.IndexSigs() {
-		if sig != nil && !sig.Synthetic && sig.ValueType != nil && !c.hasIndexFor(classType, sig) {
+		if sig != nil && !sig.Synthetic && !sig.Permissive && sig.ValueType != nil && !c.hasIndexFor(classType, sig) {
 			return fmt.Sprintf("Index signature for type '%s' is missing in type '%s'.", sig.KeyType, className)
 		}
 	}
