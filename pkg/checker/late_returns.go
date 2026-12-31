@@ -135,23 +135,39 @@ func (c *Checker) inferMethodsLater(owner *types.ObjectType, className string, b
 	}
 }
 
+// awaitsReturn reports whether t is the type of a function whose return type
+// cannot be inferred yet, since the declarations its body may use are still
+// being collected. `typeof f` waits until it can.
+func (c *Checker) awaitsReturn(t types.Type) bool {
+	return c.deferMethodBodies && c.lateReturnOf(t) != nil
+}
+
+// lateReturnOf is the function of type t if its return type is not inferred
+// yet, and nil otherwise.
+func (c *Checker) lateReturnOf(t types.Type) *lateReturn {
+	fn, ok := t.(*types.ObjectType)
+	if !ok || len(c.lateReturns) == 0 || len(fn.CallSigs()) != 1 {
+		return nil
+	}
+	late := c.lateReturns[fn.CallSigs()[0]]
+	if late == nil {
+		return nil
+	}
+	if name, ok := late.name.(*parser.Identifier); ok && len(late.env.GetPendingOverloads(name.Value)) > 0 {
+		return nil // callers see the overloads
+	}
+	return late
+}
+
 // settleReturn is t, the type of a function being used, with the return type
 // its body gives. called tells that it is about to be called.
 func (c *Checker) settleReturn(t types.Type, called bool) types.Type {
-	if len(c.lateReturns) == 0 || c.deferMethodBodies {
+	if c.deferMethodBodies {
 		return t
 	}
-	fn, ok := t.(*types.ObjectType)
-	if !ok || len(fn.CallSigs()) != 1 {
-		return t
-	}
-	sig := fn.CallSigs()[0]
-	late := c.lateReturns[sig]
+	late := c.lateReturnOf(t)
 	if late == nil {
 		return t
-	}
-	if name, ok := late.name.(*parser.Identifier); ok && len(late.env.GetPendingOverloads(name.Value)) > 0 {
-		return t // callers see the overloads
 	}
 	if n := len(c.runningReturns); n > 0 {
 		asking := c.runningReturns[n-1]
@@ -168,6 +184,7 @@ func (c *Checker) settleReturn(t types.Type, called bool) types.Type {
 	c.runningReturns = append(c.runningReturns, late)
 	settled := late.infer()
 	c.runningReturns = c.runningReturns[:len(c.runningReturns)-1]
+	sig := t.(*types.ObjectType).CallSigs()[0]
 	delete(c.lateReturns, sig)
 	if c.inferredEarly == nil {
 		c.inferredEarly = map[*types.Signature]bool{}

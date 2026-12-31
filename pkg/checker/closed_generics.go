@@ -220,43 +220,48 @@ func (w *closedWalk) any(ts []types.Type, names []string) bool {
 
 // collectInferTypeNames appends the names `infer X` declares in t.
 func collectInferTypeNames(t types.Type, names *[]string, seen map[types.Type]bool) {
+	forEachInferType(t, seen, func(it *types.InferType) { *names = append(*names, it.TypeParameter) })
+}
+
+// forEachInferType calls fn with each `infer X` in t.
+func forEachInferType(t types.Type, seen map[types.Type]bool, fn func(*types.InferType)) {
 	switch tt := t.(type) {
 	case *types.InferType:
-		*names = append(*names, tt.TypeParameter)
+		fn(tt)
 	case *types.ArrayType:
-		collectInferTypeNames(tt.ElementType, names, seen)
+		forEachInferType(tt.ElementType, seen, fn)
 	case *types.ReadonlyType:
-		collectInferTypeNames(tt.InnerType, names, seen)
+		forEachInferType(tt.InnerType, seen, fn)
 	case *types.UnionType:
 		for _, m := range tt.Types {
-			collectInferTypeNames(m, names, seen)
+			forEachInferType(m, seen, fn)
 		}
 	case *types.IntersectionType:
 		for _, m := range tt.Types {
-			collectInferTypeNames(m, names, seen)
+			forEachInferType(m, seen, fn)
 		}
 	case *types.TupleType:
 		for _, m := range tt.ElementTypes {
-			collectInferTypeNames(m, names, seen)
+			forEachInferType(m, seen, fn)
 		}
-		collectInferTypeNames(tt.RestElementType, names, seen)
+		forEachInferType(tt.RestElementType, seen, fn)
 		for _, m := range tt.VariadicTypes() {
-			collectInferTypeNames(m, names, seen)
+			forEachInferType(m, seen, fn)
 		}
 		for _, m := range tt.Trailing {
-			collectInferTypeNames(m, names, seen)
+			forEachInferType(m, seen, fn)
 		}
 	case *types.TemplateLiteralType:
 		for _, p := range tt.Parts {
-			collectInferTypeNames(p.Type, names, seen)
+			forEachInferType(p.Type, seen, fn)
 		}
 	case *types.InstantiatedType:
 		for _, a := range tt.TypeArguments {
-			collectInferTypeNames(a, names, seen)
+			forEachInferType(a, seen, fn)
 		}
 	case *types.GenericTypeAliasForwardReference:
 		for _, a := range tt.TypeArguments {
-			collectInferTypeNames(a, names, seen)
+			forEachInferType(a, seen, fn)
 		}
 	case *types.ObjectType:
 		if seen[t] {
@@ -265,33 +270,34 @@ func collectInferTypeNames(t types.Type, names *[]string, seen map[types.Type]bo
 		seen[t] = true
 		if tt.OnlyArgumentsMention() {
 			for _, a := range tt.GenericArgs {
-				collectInferTypeNames(a, names, seen)
+				forEachInferType(a, seen, fn)
 			}
 			return
 		}
 		if source, subst, lazy := tt.LazySource(); lazy {
 			for _, v := range subst {
-				collectInferTypeNames(v, names, seen)
+				forEachInferType(v, seen, fn)
 			}
-			collectInferTypeNames(source, names, seen)
+			forEachInferType(source, seen, fn)
 			return
 		}
 		for _, p := range tt.Props() {
-			collectInferTypeNames(p, names, seen)
+			forEachInferType(p, seen, fn)
 		}
 		for _, a := range tt.GenericArgs {
-			collectInferTypeNames(a, names, seen)
+			forEachInferType(a, seen, fn)
 		}
 		for _, sigs := range [][]*types.Signature{tt.CallSigs(), tt.ConstructSigs()} {
 			for _, sig := range sigs {
 				if sig == nil {
 					continue
 				}
+				forEachInferType(sig.ThisType, seen, fn)
 				for _, p := range sig.ParameterTypes {
-					collectInferTypeNames(p, names, seen)
+					forEachInferType(p, seen, fn)
 				}
-				collectInferTypeNames(sig.ReturnType, names, seen)
-				collectInferTypeNames(sig.RestParameterType, names, seen)
+				forEachInferType(sig.ReturnType, seen, fn)
+				forEachInferType(sig.RestParameterType, seen, fn)
 			}
 		}
 	}

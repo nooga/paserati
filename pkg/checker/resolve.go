@@ -851,8 +851,10 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 			case *types.TypeParameterType:
 				// [...T] is T (a variadic rest parameter's `...l: [...T]`).
 				if len(elementTypes) == 0 && len(trailing) == 0 {
-					node.SetComputedType(rt)
-					return rt
+					spread := *rt
+					spread.Spread = true
+					node.SetComputedType(&spread)
+					return &spread
 				}
 				if !node.InPattern {
 					return c.spreadLast(elementTypes, node.OptionalFlags, restType)
@@ -2767,6 +2769,13 @@ func (c *Checker) resolveTypeofTypeExpression(node *parser.TypeofTypeExpression)
 			varType = c.globalThisType()
 		}
 		varType = c.checkNamespaceUsedAsValue(&parser.Identifier{Token: node.Token, Value: path[0]}, varType)
+		if len(path) == 1 {
+			if c.awaitsReturn(varType) {
+				c.deferredQueries = true
+				return &types.TypeofType{Identifier: node.Identifier, Scope: c.env}
+			}
+			varType = c.settleReturn(varType, false)
+		}
 	}
 	if !found {
 		if len(path) == 1 {
@@ -2848,7 +2857,10 @@ func (c *Checker) resolveTypeofTypeIfNeeded(t types.Type) types.Type {
 				}
 				return walked
 			}
-			return varType
+			if c.awaitsReturn(varType) {
+				return typeofType
+			}
+			return c.settleReturn(varType, false)
 		} else {
 			debugPrintf("// [Checker resolveTypeofTypeIfNeeded] Still cannot resolve typeof %s, keeping forward reference\n", typeofType.Identifier)
 			// Keep the forward reference for now
@@ -3637,6 +3649,12 @@ func (c *Checker) computeConditional(checkType, extendsType, trueType, falseType
 	// Resolve typeof forward references before processing
 	checkType = c.resolveTypeofTypeIfNeeded(checkType)
 	extendsType = c.resolveTypeofTypeIfNeeded(extendsType)
+	for _, side := range []*types.Type{&checkType, &extendsType} {
+		if _, isConditional := (*side).(*types.ConditionalType); isConditional {
+			// ThisParameterType<typeof f>, deferred until f had a type.
+			*side = c.resolveTypeofInType(*side)
+		}
+	}
 
 	if checkerDebug {
 		debugPrintf("// [ConditionalType] After resolving typeof: CheckType: %s (Go type: %T)\n", checkType.String(), checkType)
@@ -3678,6 +3696,7 @@ func (c *Checker) computeConditional(checkType, extendsType, trueType, falseType
 		}
 
 		// Apply the inferences to the true type
+		fillInferences(extendsType, inferences)
 		substitutedTrueType := c.substituteInferredTypes(trueType, inferences)
 		if checkerDebug {
 			debugPrintf("// [ConditionalType] YES with inference: %s extends %s -> %s\n",
@@ -3696,7 +3715,8 @@ func (c *Checker) computeConditional(checkType, extendsType, trueType, falseType
 		if checkerDebug {
 			debugPrintf("// [ConditionalType] YES: %s extends %s -> %s\n", checkType.String(), extendsType.String(), trueType.String())
 		}
-		return trueType
+		fillInferences(extendsType, inferences)
+		return c.substituteInferredTypes(trueType, inferences)
 	} else {
 		if checkerDebug {
 			debugPrintf("// [ConditionalType] NO: %s does not extend %s -> %s\n", checkType.String(), extendsType.String(), falseType.String())
@@ -4655,6 +4675,8 @@ func cloneSignaturesWithTypes(signatures []*types.Signature, rewrite func(types.
 			ParamOfTypeParam:  sig.NoteReplacedParams(paramTypes),
 			IsMethodDecl:      sig.IsMethodDecl,
 			RestParameterType: rewrite(sig.RestParameterType),
+			ThisType:          rewrite(sig.ThisType),
+			MentionsThis:      sig.MentionsThis,
 		}
 	}
 	return result
@@ -4891,19 +4913,8 @@ func (c *Checker) tryInferTypes(checkType, extendsType types.Type, inferences ma
 	case *types.InstantiatedType:
 		// Promise<X> against Promise<infer T> infers argument by argument;
 		// anything else matches the instantiation's members.
-		if ct, ok := checkType.(*types.InstantiatedType); ok && ct.Generic == et.Generic && len(ct.TypeArguments) == len(et.TypeArguments) {
-			scratch := maps.Clone(inferences)
-			matched := true
-			for i := range et.TypeArguments {
-				if !c.tryInferTypes(ct.TypeArguments[i], et.TypeArguments[i], scratch) {
-					matched = false
-					break
-				}
-			}
-			if matched {
-				maps.Copy(inferences, scratch)
-				return true
-			}
+		if ct, ok := checkType.(*types.InstantiatedType); ok && ct.Generic == et.Generic && c.tryInferArguments(ct.TypeArguments, et.TypeArguments, inferences) {
+			return true
 		}
 		if expanded := et.Substitute(); expanded != nil && expanded != extendsType {
 			if ct, ok := checkType.(*types.InstantiatedType); ok {
@@ -4947,6 +4958,10 @@ func (c *Checker) tryInferTypes(checkType, extendsType types.Type, inferences ma
 			if checkerDebug {
 				debugPrintf("// [TryInfer] Extends has %d call sigs, %d construct sigs\n", len(et.CallSigs()), len(et.ConstructSigs()))
 			}
+			if len(et.Props()) == 0 && len(et.CallSigs()) == 0 && len(et.ConstructSigs()) == 0 && sameGeneric(ct, et) &&
+				c.tryInferArguments(ct.GenericArgs, et.GenericArgs, inferences) {
+				return true // its members tell nothing
+			}
 			// Try call signatures first
 			if len(ct.CallSigs()) > 0 && len(et.CallSigs()) > 0 {
 				// Match function signature structure (use first call signature)
@@ -4967,13 +4982,32 @@ func (c *Checker) tryInferTypes(checkType, extendsType types.Type, inferences ma
 					names = append(names, name)
 				}
 				sort.Strings(names)
+				members := ct.Props()
 				for _, name := range names {
-					checkProp, ok := ct.Props()[name]
+					checkProp, ok := members[name]
+					if !ok {
+						members = ct.GetEffectiveProperties() // of its bases too
+						checkProp, ok = members[name]
+					}
+					if !ok && et.IsPropertyOptional(name) {
+						continue
+					}
 					if !ok {
 						return false
 					}
 					if !c.tryInferTypes(checkProp, et.Props()[name], inferences) {
 						return false
+					}
+				}
+				if sameGeneric(ct, et) {
+					// What no member mentions, the type arguments tell.
+					fromArguments := map[string]types.Type{}
+					if c.tryInferArguments(ct.GenericArgs, et.GenericArgs, fromArguments) {
+						for name, t := range fromArguments {
+							if _, known := inferences[name]; !known {
+								inferences[name] = t
+							}
+						}
 					}
 				}
 				return true
@@ -5029,6 +5063,27 @@ func (c *Checker) tryInferTypes(checkType, extendsType types.Type, inferences ma
 		// For other types, check if they're structurally compatible
 		return c.rel.IsAssignable(checkType, extendsType)
 	}
+}
+
+// sameGeneric reports whether a and b are instances of one generic.
+func sameGeneric(a, b *types.ObjectType) bool {
+	return a.Instantiates != nil && a.Instantiates == b.Instantiates
+}
+
+// tryInferArguments infers from the type arguments args of an instance of a
+// generic those of pattern, another instance of it.
+func (c *Checker) tryInferArguments(args, pattern []types.Type, inferences map[string]types.Type) bool {
+	if len(args) != len(pattern) {
+		return false
+	}
+	found := maps.Clone(inferences)
+	for i := range pattern {
+		if !c.tryInferTypes(args[i], pattern[i], found) {
+			return false
+		}
+	}
+	maps.Copy(inferences, found)
+	return true
 }
 
 // tryInferUnionPattern matches checkType against a union pattern holding
@@ -5223,6 +5278,12 @@ func (c *Checker) tryInferFromFunctionTypes(checkSig, extendsSig *types.Signatur
 	if checkerDebug {
 		debugPrintf("// [TryInferFunc] Check params: %d, Extends params: %d\n", len(checkSig.ParameterTypes), len(extendsSig.ParameterTypes))
 	}
+	if extendsSig.RestParameterType == nil && requiredParameters(checkSig) > len(extendsSig.ParameterTypes) {
+		return false // called as the pattern is, it would miss an argument
+	}
+	if checkSig.ThisType != nil && extendsSig.ThisType != nil && !c.inferFromParameter(checkSig, extendsSig, checkSig.ThisType, extendsSig.ThisType, inferences) {
+		return false
+	}
 	minParams := len(checkSig.ParameterTypes)
 	if len(extendsSig.ParameterTypes) < minParams {
 		minParams = len(extendsSig.ParameterTypes)
@@ -5237,7 +5298,7 @@ func (c *Checker) tryInferFromFunctionTypes(checkSig, extendsSig *types.Signatur
 		if checkerDebug {
 			debugPrintf("// [TryInferFunc] Inferring param %d: %s -> %s\n", i, checkSig.ParameterTypes[i].String(), extendsSig.ParameterTypes[i].String())
 		}
-		if !c.tryInferTypes(checkSig.ParameterTypes[i], extendsSig.ParameterTypes[i], inferences) {
+		if !c.inferFromParameter(checkSig, extendsSig, checkSig.ParameterTypes[i], extendsSig.ParameterTypes[i], inferences) {
 			debugPrintf("// [TryInferFunc] Parameter %d inference failed\n", i)
 			return false
 		}
@@ -5310,6 +5371,47 @@ func (c *Checker) tryInferFromFunctionTypes(checkSig, extendsSig *types.Signatur
 	}
 
 	return true
+}
+
+// inferFromParameter matches a parameter of the signature check against the
+// pattern's. Where nothing is inferred the pattern's has to be assignable to
+// it, as parameters are compared (`(...args: never) => any` takes every
+// function), or for a method the other way round.
+func (c *Checker) inferFromParameter(checkSig, extendsSig *types.Signature, check, extends types.Type, inferences map[string]types.Type) bool {
+	var names []string
+	collectInferTypeNames(extends, &names, map[types.Type]bool{})
+	if len(names) > 0 {
+		return c.tryInferTypes(check, extends, inferences)
+	}
+	return c.rel.IsAssignable(extends, check) ||
+		(checkSig.IsMethodDecl || extendsSig.IsMethodDecl) && c.rel.IsAssignable(check, extends)
+}
+
+// requiredParameters is the number of arguments a call of sig needs.
+func requiredParameters(sig *types.Signature) int {
+	n := len(sig.ParameterTypes)
+	for n > 0 && n <= len(sig.OptionalParams) && sig.OptionalParams[n-1] {
+		n--
+	}
+	return n
+}
+
+// fillInferences gives the `infer X` of a matched pattern that got nothing to
+// infer from what tsc does: their constraint, or unknown.
+func fillInferences(pattern types.Type, inferences map[string]types.Type) {
+	forEachInferType(pattern, map[types.Type]bool{}, func(it *types.InferType) {
+		if _, found := inferences[it.TypeParameter]; found {
+			return
+		}
+		switch {
+		case it.Extends != nil:
+			inferences[it.TypeParameter] = it.Extends
+		case it.Constraint != nil:
+			inferences[it.TypeParameter] = it.Constraint
+		default:
+			inferences[it.TypeParameter] = types.Unknown
+		}
+	})
 }
 
 // substituteInferredTypes substitutes inferred types into the target type
@@ -6030,6 +6132,8 @@ func (c *Checker) substituteTypesPreservingInferVisited(typ types.Type, substitu
 					ParamOfTypeParam:  sig.NoteReplacedParams(newParamTypes),
 					IsMethodDecl:      sig.IsMethodDecl,
 					RestParameterType: c.substituteTypesPreservingInferVisited(sig.RestParameterType, substitution, visited),
+					ThisType:          c.substituteTypesPreservingInferVisited(sig.ThisType, substitution, visited),
+					MentionsThis:      sig.MentionsThis,
 				}
 			}
 

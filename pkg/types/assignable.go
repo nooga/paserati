@@ -1646,6 +1646,7 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 	default:
 		source = r.eraseSignature(source)
 	}
+	source, target = source.WithExpandedRest(), target.WithExpandedRest()
 	strict := r.StrictFunctionTypes && target.StrictVariance
 
 	related := func(i int, sp, tp Type) bool {
