@@ -10168,7 +10168,9 @@ func (p *Parser) parseInterfaceDeclaration() *InterfaceDeclaration {
 		tok.Type = lexer.IDENT
 		p.peekToken = &tok
 	}
-	if !p.expectPeek(lexer.IDENT) {
+	if isContextualKeywordType(p.peekToken.Type) {
+		p.nextToken() // `interface type {}`
+	} else if !p.expectPeek(lexer.IDENT) {
 		return nil // Expected identifier after 'interface'
 	}
 

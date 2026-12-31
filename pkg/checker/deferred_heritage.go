@@ -59,6 +59,7 @@ func (c *Checker) heritageResolved(d deferredHeritage) {
 		c.completeGeneric(d.generic)
 		c.refillInstances(d.generic)
 	}
+	c.passOnReopened(d.target, nil)
 }
 
 // baseNotDeclaredYet reports whether the type reference expr names nothing
@@ -74,6 +75,7 @@ func (c *Checker) baseNotDeclaredYet(expr parser.Expression) bool {
 			// down (a global NodeJS namespace merged into by a later block).
 			_, isNS := rootType.(*types.NamespaceType)
 			base := c.resolveQualifiedTypeQuietly(qualifiedName(expr))
+			isNS = isNS || c.env.ResolveQualifier(root.Value) != nil
 			return isNS && base == nil && c.env.ResolveMergedNamespace(root.Value) == nil || notReached(base)
 		}
 		_, _, found := c.env.Resolve(root.Value)

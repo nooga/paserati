@@ -177,7 +177,7 @@ func (c *Checker) resolveQualifiedTypeQuietly(e *parser.MemberExpression) types.
 	case *parser.Identifier:
 		container, _ = c.env.ResolveType(obj.Value)
 		if _, isNs := container.(*types.NamespaceType); !isNs {
-			if ns := c.env.ResolveMergedNamespace(obj.Value); ns != nil {
+			if ns := c.env.ResolveQualifier(obj.Value); ns != nil {
 				container = ns
 			}
 		}
