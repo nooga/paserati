@@ -419,7 +419,7 @@ func (c *Checker) nestedNamespace(expr parser.Expression) *types.NamespaceType {
 		if ns, ok := t.(*types.NamespaceType); ok {
 			return ns
 		}
-		return c.env.ResolveMergedNamespace(e.Value)
+		return c.env.ResolveQualifier(e.Value)
 	case *parser.MemberExpression:
 		prop, ok := e.Property.(*parser.Identifier)
 		if outer := c.nestedNamespace(e.Object); ok && outer != nil {

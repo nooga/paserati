@@ -916,6 +916,32 @@ func (e *Environment) ResolveMergedNamespace(name string) *types.NamespaceType {
 	return nil
 }
 
+// ResolveQualifier finds the namespace name refers to at the start of a
+// qualified type name, when the type of that name is something else, or nil.
+// An interface or a class alone has no such meaning and does not hide a
+// namespace further out: express-serve-static-core declares an `interface
+// Express`, and its Request extends the global namespace's Express.Request.
+func (e *Environment) ResolveQualifier(name string) *types.NamespaceType {
+	for env := e; env != nil; env = env.outer {
+		env.settlePendingChildren(name)
+		if ns := env.mergedNamespaces[name]; ns != nil {
+			return ns
+		}
+		t, hasType := env.typeAliases[name]
+		if _, hasValue := env.symbols[name]; !hasType && !hasValue {
+			continue
+		}
+		switch tt := types.GetEffectiveType(t).(type) {
+		case *types.NamespaceType:
+			return tt
+		case *types.ObjectType, *types.GenericType:
+		default:
+			return nil // an import, an enum: it may have the meaning itself
+		}
+	}
+	return nil
+}
+
 func (e *Environment) recordRequireAlias(name, spec string) {
 	if e.requireAliases == nil {
 		e.requireAliases = map[string]string{}

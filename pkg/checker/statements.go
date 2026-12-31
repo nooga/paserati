@@ -314,7 +314,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 
 	// Check that interface name is not a primitive type name (TS2427)
 	switch node.Name.Value {
-	case "string", "number", "boolean", "symbol", "bigint", "object":
+	case "string", "number", "boolean", "symbol", "bigint", "object", "any", "unknown", "never", "undefined":
 		c.addErrorWithCode(node.Name, errors.TS2427, fmt.Sprintf("Interface name cannot be '%s'.", node.Name.Value))
 	}
 
@@ -341,6 +341,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 		if objType, ok := existingType.(*types.ObjectType); ok {
 			// Merge into the existing interface type (declaration merging).
 			interfaceType = objType
+			defer c.reopening(node, objType)()
 			debugPrintf("// [Checker Interface P1] Merging into existing interface '%s'\n", node.Name.Value)
 		}
 		// If it's not an ObjectType (e.g., a class type alias), fall through to create new.
@@ -361,6 +362,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 		if !c.env.DefineTypeAlias(node.Name.Value, interfaceType) {
 			debugPrintf("// [Checker Interface P1] WARNING: DefineTypeAlias failed for interface '%s'.\n", node.Name.Value)
 		}
+		c.recordDeclaration(node, interfaceType)
 		debugPrintf("// [Checker Interface P1] Registered interface '%s'\n", node.Name.Value)
 	}
 
@@ -646,6 +648,7 @@ func (c *Checker) checkInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 // checkGenericInterfaceDeclaration handles generic interface declarations
 func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclaration) {
 	var reopened *types.GenericType
+	passOn := func() {}
 	defer func() {
 		c.markGenericComplete(node.Name.Value)
 		if g, ok := c.lookupTypeNoPending(node.Name.Value).(*types.GenericType); ok && c.instCache.complete[g] && !c.env.InGenericScope() {
@@ -656,6 +659,7 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 			// this file to the generic another file declared) take its
 			// members too.
 			c.refillInstances(reopened)
+			passOn()
 		}
 	}()
 	if checkerDebug {
@@ -670,6 +674,9 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 		switch existing := existingType.(type) {
 		case *types.GenericType:
 			existingGeneric = existing
+			if body, ok := existing.Body.(*types.ObjectType); ok {
+				passOn = c.reopening(node, body)
+			}
 			if c.instCache.reopen(existing) {
 				reopened = existing
 			}
@@ -753,6 +760,7 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 				IsInterface:        true,
 			}
 		}
+		c.recordDeclaration(node, bodyType)
 		earlyGeneric := &types.GenericType{Name: node.Name.Value, TypeParameters: typeParams, Body: bodyType}
 		if replaceNonGeneric {
 			c.env.ReplaceTypeAliasLocal(node.Name.Value, earlyGeneric)

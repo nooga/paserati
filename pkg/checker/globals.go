@@ -21,6 +21,9 @@ type GlobalDeclarations struct {
 
 	lateBases []lateBase
 	derived   map[*types.ObjectType][]*types.ObjectType
+	// declarations are the declarations of each interface, by its type or a
+	// generic one's body (see reopened.go).
+	declarations map[*types.ObjectType][]*parser.InterfaceDeclaration
 
 	instCache *instantiationCache
 

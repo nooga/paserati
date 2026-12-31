@@ -234,40 +234,13 @@ func (c *Checker) mergeAugmentedType(target types.Type, aug *moduleAugmentation,
 		target = inst
 	}
 	c.mergeInterfaceInto(target, aug.ns.TypeMembers[name])
-	c.passOnMembers(target, map[types.Type]bool{})
+	c.passOnMembers(target, nil, map[types.Type]bool{})
 }
 
 func mergeAugmentedValues(exports map[string]types.Type, ns *types.NamespaceType) {
 	for _, name := range ns.ValueShape.PropertyNames() {
 		if _, exists := exports[name]; !exists {
 			exports[name] = ns.ValueShape.Props()[name]
-		}
-	}
-}
-
-// passOnMembers gives what inherits from the interface or class instance t,
-// and the instances of a generic one, the members an augmentation added to it.
-func (c *Checker) passOnMembers(t types.Type, seen map[types.Type]bool) {
-	if seen[t] {
-		return
-	}
-	seen[t] = true
-	switch tt := t.(type) {
-	case *types.GenericType:
-		c.refillInstances(tt)
-		for _, inst := range c.instCache.instancesOf(tt) {
-			c.passOnMembers(inst, seen)
-		}
-	case *types.ObjectType:
-		if c.sharedGlobals != nil {
-			for _, derived := range slices.Clone(c.sharedGlobals.derived[tt]) {
-				if derived != tt && inheritMissing(tt, derived) {
-					c.passOnMembers(derived, seen)
-				}
-			}
-		}
-		if g := c.instCache.genericOf(tt); g != nil {
-			c.passOnMembers(g, seen)
 		}
 	}
 }

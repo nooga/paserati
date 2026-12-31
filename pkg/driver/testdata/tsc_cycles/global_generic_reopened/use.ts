@@ -1,0 +1,15 @@
+import { hub, em, ctor, type Store, type Two, type User } from "./core";
+import "./ext";
+em.on("b", n => n.toFixed()).on("a", () => {}).mine.toFixed();
+em.on("b", n => n.trim());
+em.on("c", () => {});
+em.off(true).off(1).mine.trim();
+const t = hub.two;
+const a: string = t.get("x"), b: string = t.get(1), c: number = t.get("x")[0];
+t.set("k", ["v"]).b.toFixed(); t.set("k", [1]); t.clear(); t.nope;
+const d: string = t(5)[1];
+const e: number = new ctor("x"), f: number = new ctor(1);
+hub.user.name.trim(); hub.user.friends[0].name.trim(); hub.user.friends[0].id; hub.user.name.nope;
+declare const s: Store<boolean>;
+const g: null = s.get(1);
+const u: User = { id: "1", name: "x" };
