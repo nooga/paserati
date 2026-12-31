@@ -21,11 +21,10 @@ func (o *ObjectInitializer) Priority() int {
 
 func (o *ObjectInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Object.prototype type using fluent API
-	// For property key parameters, accept string | symbol
-	keyStringOrSymbol := types.NewUnionType(types.String, types.Symbol)
+	propertyKey := types.NewUnionType(types.String, types.Number, types.Symbol)
 	objectProtoType := types.NewObjectType().
-		WithProperty("hasOwnProperty", types.NewSimpleFunction([]types.Type{keyStringOrSymbol}, types.Boolean)).
-		WithProperty("propertyIsEnumerable", types.NewSimpleFunction([]types.Type{keyStringOrSymbol}, types.Boolean)).
+		WithProperty("hasOwnProperty", types.NewSimpleFunction([]types.Type{propertyKey}, types.Boolean)).
+		WithProperty("propertyIsEnumerable", types.NewSimpleFunction([]types.Type{propertyKey}, types.Boolean)).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("toLocaleString", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("valueOf", types.NewSimpleFunction([]types.Type{}, types.Any)).
@@ -48,13 +47,13 @@ func (o *ObjectInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("getOwnPropertyNames", types.NewSimpleFunction([]types.Type{types.Any}, &types.ArrayType{ElementType: types.String})).
 		WithProperty("getOwnPropertySymbols", types.NewSimpleFunction([]types.Type{types.Any}, &types.ArrayType{ElementType: types.Symbol})).
 		WithProperty("assign", types.NewVariadicFunction([]types.Type{types.Any}, types.Any, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("hasOwn", types.NewSimpleFunction([]types.Type{types.Any, keyStringOrSymbol}, types.Boolean)).
+		WithProperty("hasOwn", types.NewSimpleFunction([]types.Type{types.Any, propertyKey}, types.Boolean)).
 		WithProperty("fromEntries", types.NewSimpleFunction([]types.Type{types.Any}, types.Any)).
 		WithProperty("getPrototypeOf", types.NewSimpleFunction([]types.Type{types.Any}, types.Any)).
 		WithProperty("setPrototypeOf", types.NewSimpleFunction([]types.Type{types.Any, types.Any}, types.Any)).
-		WithProperty("defineProperty", types.NewSimpleFunction([]types.Type{types.Any, keyStringOrSymbol, types.Any}, types.Any)).
+		WithProperty("defineProperty", types.NewSimpleFunction([]types.Type{types.Any, propertyKey, types.Any}, types.Any)).
 		WithProperty("defineProperties", types.NewSimpleFunction([]types.Type{types.Any, types.Any}, types.Any)).
-		WithProperty("getOwnPropertyDescriptor", types.NewSimpleFunction([]types.Type{types.Any, keyStringOrSymbol}, types.Any)).
+		WithProperty("getOwnPropertyDescriptor", types.NewSimpleFunction([]types.Type{types.Any, propertyKey}, types.Any)).
 		WithProperty("getOwnPropertyDescriptors", types.NewSimpleFunction([]types.Type{types.Any}, types.Any)).
 		WithProperty("isExtensible", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
 		WithProperty("preventExtensions", types.NewSimpleFunction([]types.Type{types.Any}, types.Any)).
@@ -63,14 +62,10 @@ func (o *ObjectInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("isFrozen", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
 		WithProperty("isSealed", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
 		WithProperty("is", types.NewSimpleFunction([]types.Type{types.Any, types.Any}, types.Boolean)).
-		// Object.groupBy(items, callbackfn)
-		WithProperty("groupBy", types.NewSimpleFunction(
-			[]types.Type{
-				types.Any, // items: Iterable<T>
-				types.NewSimpleFunction([]types.Type{types.Any, types.Number}, keyStringOrSymbol), // callbackfn: (value: T, index: number) => PropertyKey
-			},
-			types.NewObjectType(), // Record<PropertyKey, T[]>
-		)).
+		// groupBy<K extends PropertyKey, T>(items: Iterable<T>, keySelector: (item: T, index: number) => K): Partial<Record<K, T[]>>
+		WithProperty("groupBy", groupBy(types.NewUnionType(types.String, types.Number, types.Symbol), func(k, t types.Type) types.Type {
+			return &types.MappedType{TypeParameter: "P", ConstraintType: k, ValueType: &types.ArrayType{ElementType: t}, OptionalModifier: "+"}
+		})).
 		WithProperty("prototype", objectProtoType)
 
 	// Define the constructor globally
@@ -80,6 +75,7 @@ func (o *ObjectInitializer) InitTypes(ctx *TypeContext) error {
 
 	// Store the prototype type for primitive "object"
 	ctx.SetPrimitivePrototype("object", objectProtoType)
+	ctx.objectPrototype = objectProtoType
 
 	return nil
 }

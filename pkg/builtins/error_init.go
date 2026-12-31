@@ -17,13 +17,7 @@ func (e *ErrorInitializer) Priority() int {
 }
 
 func (e *ErrorInitializer) InitTypes(ctx *TypeContext) error {
-	// Create Error.prototype type
-	errorProtoType := types.NewObjectType().
-		WithProperty("name", types.String).
-		WithProperty("message", types.String).
-		WithProperty("stack", types.String).
-		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String))
-	errorProtoType.OptionalProperties["stack"] = true
+	errorProtoType := makeErrorInstance()
 
 	// Allow arbitrary properties on Error instances (common JS pattern: err.code, etc.)
 	errorProtoType.Materialize()
@@ -33,22 +27,13 @@ func (e *ErrorInitializer) InitTypes(ctx *TypeContext) error {
 		Permissive: true, // FIXME: tsc's lib Error has no index signature
 	})
 
-	// Create Error constructor type
-	errorCtorType := types.NewObjectType().
-		// Constructor is callable with optional message parameter
-		WithSimpleCallSignature([]types.Type{}, errorProtoType).
-		WithSimpleCallSignature([]types.Type{types.String}, errorProtoType).
-		WithSimpleCallSignature([]types.Type{types.String, types.Any}, errorProtoType).      // Error(msg, options)
-		WithSimpleConstructSignature([]types.Type{}, errorProtoType).                        // new Error()
-		WithSimpleConstructSignature([]types.Type{types.String}, errorProtoType).            // new Error(msg)
-		WithSimpleConstructSignature([]types.Type{types.String, types.Any}, errorProtoType). // new Error(msg, options)
-		WithProperty("isError", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
-		WithProperty("captureStackTrace", types.NewObjectType().
-			WithSimpleCallSignature([]types.Type{types.Any}, types.Void).
-			WithSimpleCallSignature([]types.Type{types.Any, types.Any}, types.Void)).
+	options := makeErrorOptions()
+	if err := ctx.DefineTypeAlias("ErrorOptions", options); err != nil {
+		return err
+	}
+	errorCtorType := makeErrorConstructor(errorProtoType, options).
 		WithProperty("stackTraceLimit", types.Number).
-		WithProperty("prepareStackTrace", types.Any).
-		WithProperty("prototype", errorProtoType)
+		WithProperty("prepareStackTrace", types.Any)
 
 	// Define the constructor globally
 	return ctx.DefineGlobal("Error", errorCtorType)
@@ -276,13 +261,7 @@ type EvalErrorInitializer struct{}
 func (e *EvalErrorInitializer) Name() string  { return "EvalError" }
 func (e *EvalErrorInitializer) Priority() int { return 22 }
 func (e *EvalErrorInitializer) InitTypes(ctx *TypeContext) error {
-	t := types.NewObjectType().WithSimpleCallSignature([]types.Type{}, types.Any).WithSimpleCallSignature([]types.Type{types.String}, types.Any).
-		WithSimpleConstructSignature([]types.Type{}, types.Any).
-		WithSimpleConstructSignature([]types.Type{types.String}, types.Any).
-		WithProperty("captureStackTrace", types.NewObjectType().
-			WithSimpleCallSignature([]types.Type{types.Any}, types.Void).
-			WithSimpleCallSignature([]types.Type{types.Any, types.Any}, types.Void))
-	return ctx.DefineGlobal("EvalError", t)
+	return defineErrorType(ctx, "EvalError")
 }
 func (e *EvalErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 	return initErrorSubclass(ctx, "EvalError")
@@ -294,13 +273,7 @@ type RangeErrorInitializer struct{}
 func (e *RangeErrorInitializer) Name() string  { return "RangeError" }
 func (e *RangeErrorInitializer) Priority() int { return 22 }
 func (e *RangeErrorInitializer) InitTypes(ctx *TypeContext) error {
-	t := types.NewObjectType().WithSimpleCallSignature([]types.Type{}, types.Any).WithSimpleCallSignature([]types.Type{types.String}, types.Any).
-		WithSimpleConstructSignature([]types.Type{}, types.Any).
-		WithSimpleConstructSignature([]types.Type{types.String}, types.Any).
-		WithProperty("captureStackTrace", types.NewObjectType().
-			WithSimpleCallSignature([]types.Type{types.Any}, types.Void).
-			WithSimpleCallSignature([]types.Type{types.Any, types.Any}, types.Void))
-	return ctx.DefineGlobal("RangeError", t)
+	return defineErrorType(ctx, "RangeError")
 }
 func (e *RangeErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 	return initErrorSubclass(ctx, "RangeError")
@@ -312,13 +285,7 @@ type URIErrorInitializer struct{}
 func (e *URIErrorInitializer) Name() string  { return "URIError" }
 func (e *URIErrorInitializer) Priority() int { return 22 }
 func (e *URIErrorInitializer) InitTypes(ctx *TypeContext) error {
-	t := types.NewObjectType().WithSimpleCallSignature([]types.Type{}, types.Any).WithSimpleCallSignature([]types.Type{types.String}, types.Any).
-		WithSimpleConstructSignature([]types.Type{}, types.Any).
-		WithSimpleConstructSignature([]types.Type{types.String}, types.Any).
-		WithProperty("captureStackTrace", types.NewObjectType().
-			WithSimpleCallSignature([]types.Type{types.Any}, types.Void).
-			WithSimpleCallSignature([]types.Type{types.Any, types.Any}, types.Void))
-	return ctx.DefineGlobal("URIError", t)
+	return defineErrorType(ctx, "URIError")
 }
 func (e *URIErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 	return initErrorSubclass(ctx, "URIError")
@@ -330,15 +297,12 @@ type AggregateErrorInitializer struct{}
 func (e *AggregateErrorInitializer) Name() string  { return "AggregateError" }
 func (e *AggregateErrorInitializer) Priority() int { return 22 }
 func (e *AggregateErrorInitializer) InitTypes(ctx *TypeContext) error {
-	// AggregateError(errors, message?, options?)
-	t := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Any}, types.Any).
-		WithSimpleCallSignature([]types.Type{types.Any, types.String}, types.Any).
-		WithSimpleCallSignature([]types.Type{types.Any, types.String, types.Any}, types.Any).
-		WithSimpleConstructSignature([]types.Type{types.Any}, types.Any).
-		WithSimpleConstructSignature([]types.Type{types.Any, types.String}, types.Any).
-		WithSimpleConstructSignature([]types.Type{types.Any, types.String, types.Any}, types.Any)
-	return ctx.DefineGlobal("AggregateError", t)
+	// interface AggregateError extends Error { errors: any[] }
+	// new (errors: Iterable<any>, message?: string, options?: ErrorOptions): AggregateError
+	instance := makeErrorInstance().WithProperty("errors", &types.ArrayType{ElementType: types.Any})
+	instance.LibName = "AggregateError"
+	iterable := types.NewInstantiatedType(types.IterableGeneric, []types.Type{types.Any, types.Any, types.Any})
+	return ctx.DefineGlobal("AggregateError", makeErrorConstructor(instance, errorOptionsType(ctx), iterable))
 }
 func (e *AggregateErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 	vmInstance := ctx.VM
@@ -448,13 +412,13 @@ type SuppressedErrorInitializer struct{}
 func (e *SuppressedErrorInitializer) Name() string  { return "SuppressedError" }
 func (e *SuppressedErrorInitializer) Priority() int { return 23 }
 func (e *SuppressedErrorInitializer) InitTypes(ctx *TypeContext) error {
-	// SuppressedError(error, suppressed, message?)
-	t := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Any, types.Any}, types.Any).
-		WithSimpleCallSignature([]types.Type{types.Any, types.Any, types.String}, types.Any).
-		WithSimpleConstructSignature([]types.Type{types.Any, types.Any}, types.Any).
-		WithSimpleConstructSignature([]types.Type{types.Any, types.Any, types.String}, types.Any)
-	return ctx.DefineGlobal("SuppressedError", t)
+	// interface SuppressedError extends Error { error: any; suppressed: any }
+	// new (error: any, suppressed: any, message?: string): SuppressedError
+	instance := makeErrorInstance().WithProperty("error", types.Any).WithProperty("suppressed", types.Any)
+	instance.LibName = "SuppressedError"
+	sig := types.SigOptional([]types.Type{types.Any, types.Any, types.String}, instance, []bool{false, false, true})
+	return ctx.DefineGlobal("SuppressedError", types.NewObjectType().
+		WithCallSignature(sig).WithConstructSignature(sig).WithProperty("prototype", instance))
 }
 func (e *SuppressedErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 	vmInstance := ctx.VM

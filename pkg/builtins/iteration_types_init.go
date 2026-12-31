@@ -51,7 +51,7 @@ func (i *IterationTypesInitializer) InitTypes(ctx *TypeContext) error {
 	define("IterableIterator", types.IterableIteratorGeneric)
 
 	define("IteratorObject", types.IteratorObjectGeneric)
-	for _, g := range []*types.GenericType{ctx.iterators().Array, ctx.iterators().Map, ctx.iterators().Set, ctx.iterators().String} {
+	for _, g := range []*types.GenericType{ctx.iterators().Array, ctx.iterators().Map, ctx.iterators().Set, ctx.iterators().String, ctx.iterators().RegExp} {
 		define(g.Name, g)
 	}
 

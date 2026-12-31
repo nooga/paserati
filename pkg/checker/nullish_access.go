@@ -95,11 +95,11 @@ func (c *Checker) reportNullishFacts(operand parser.Expression, hasNull, hasUnde
 		case name == "undefined":
 			c.addErrorWithCode(operand, errors.TS18050, "The value 'undefined' cannot be used here.")
 		case hasNull && hasUndefined:
-			c.addErrorWithCode(operand, errors.TS18049, "'"+name+"' is possibly 'null' or 'undefined'.")
+			c.addErrorAtStart(operand, errors.TS18049, "'"+name+"' is possibly 'null' or 'undefined'.")
 		case hasNull:
-			c.addErrorWithCode(operand, errors.TS18047, "'"+name+"' is possibly 'null'.")
+			c.addErrorAtStart(operand, errors.TS18047, "'"+name+"' is possibly 'null'.")
 		default:
-			c.addErrorWithCode(operand, errors.TS18048, "'"+name+"' is possibly 'undefined'.")
+			c.addErrorAtStart(operand, errors.TS18048, "'"+name+"' is possibly 'undefined'.")
 		}
 		return
 	}
@@ -134,9 +134,9 @@ func (c *Checker) stripNullishObject(operand parser.Expression, t types.Type) (t
 func (c *Checker) reportNonIndexable(node *parser.IndexExpression, leftType types.Type) {
 	if leftType == types.Unknown && c.strictNullChecks {
 		if name := entityNameText(node.Left); name != "" && len(name) < 100 {
-			c.addErrorWithCode(node.Left, errors.TS18046, "'"+name+"' is of type 'unknown'.")
+			c.addErrorAtStart(node.Left, errors.TS18046, "'"+name+"' is of type 'unknown'.")
 		} else {
-			c.addErrorWithCode(node.Left, errors.TS2571, "Object is of type 'unknown'.")
+			c.addErrorAtStart(node.Left, errors.TS2571, "Object is of type 'unknown'.")
 		}
 		return
 	}

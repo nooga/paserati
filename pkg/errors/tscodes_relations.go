@@ -5,6 +5,7 @@ package errors
 // other diagnostic additions).
 const (
 	TS2353 = "TS2353" // Object literal may only specify known properties, and 'X' does not exist in type 'Y'
+	TS2561 = "TS2561" // Object literal may only specify known properties, but 'X' does not exist in type 'Y'. Did you mean to write 'Z'?
 	TS2403 = "TS2403" // Subsequent variable declarations must have the same type
 	TS2415 = "TS2415" // Class 'X' incorrectly extends base class 'Y'
 	TS2417 = "TS2417" // static side incorrectly extends base static side

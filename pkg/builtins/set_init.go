@@ -48,15 +48,12 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("values", iteratorOf(tType)).
 		WithProperty("entries", iteratorOf(&types.TupleType{ElementTypes: []types.Type{tType, tType}})).
 		WithProperty("__COMPUTED_PROPERTY__", iteratorOf(tType)). // [Symbol.iterator]()
-		// ES2024 Set methods
-		WithProperty("union", types.NewSimpleFunction([]types.Type{setType}, setType)).
-		WithProperty("intersection", types.NewSimpleFunction([]types.Type{setType}, setType)).
-		WithProperty("difference", types.NewSimpleFunction([]types.Type{setType}, setType)).
-		WithProperty("symmetricDifference", types.NewSimpleFunction([]types.Type{setType}, setType)).
-		WithProperty("isSubsetOf", types.NewSimpleFunction([]types.Type{setType}, types.Boolean)).
-		WithProperty("isSupersetOf", types.NewSimpleFunction([]types.Type{setType}, types.Boolean)).
-		WithProperty("isDisjointFrom", types.NewSimpleFunction([]types.Type{setType}, types.Boolean)).
 		WithProperty("size", types.Number)
+	setLike := makeReadonlySetLike(ctx)
+	if err := ctx.DefineTypeAlias("ReadonlySetLike", setLike); err != nil {
+		return err
+	}
+	addSetOperations(setInstanceType, setType, setLike, tType)
 
 	// Now set the body of the generic type
 	setType.Body = setInstanceType
@@ -74,14 +71,8 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("values", iteratorOf(tType)).
 		WithProperty("entries", iteratorOf(&types.TupleType{ElementTypes: []types.Type{tType, tType}})).
 		WithProperty("__COMPUTED_PROPERTY__", iteratorOf(tType)). // [Symbol.iterator]()
-		WithProperty("union", types.NewSimpleFunction([]types.Type{setType}, setType)).
-		WithProperty("intersection", types.NewSimpleFunction([]types.Type{setType}, setType)).
-		WithProperty("difference", types.NewSimpleFunction([]types.Type{setType}, setType)).
-		WithProperty("symmetricDifference", types.NewSimpleFunction([]types.Type{setType}, setType)).
-		WithProperty("isSubsetOf", types.NewSimpleFunction([]types.Type{setType}, types.Boolean)).
-		WithProperty("isSupersetOf", types.NewSimpleFunction([]types.Type{setType}, types.Boolean)).
-		WithProperty("isDisjointFrom", types.NewSimpleFunction([]types.Type{setType}, types.Boolean)).
 		WithProperty("size", types.Number)
+	addSetOperations(setProtoType, setType, setLike, tType)
 
 	// Register set primitive prototype
 	ctx.SetPrimitivePrototype("set", setProtoType)

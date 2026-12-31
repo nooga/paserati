@@ -871,6 +871,10 @@ type Checker struct {
 	// Track type aliases being resolved to prevent infinite recursion
 	resolvingTypeAliases map[string]bool
 
+	// constraintsToCome has the type parameters of the alias being declared
+	// whose constraints are not resolved yet.
+	constraintsToCome map[*types.TypeParameter]bool
+
 	// --- NEW: Anonymous class tracking ---
 	// Counter for generating unique anonymous class names
 	anonymousClassCounter int
@@ -1044,6 +1048,7 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 		abstractClasses:            make(map[string]bool),
 		generatorFunctions:         make(map[string]bool),
 		resolvingTypeAliases:       make(map[string]bool),
+		constraintsToCome:          make(map[*types.TypeParameter]bool),
 	}
 	c.instCache.addLib(globalEnv.libGenerics)
 	c.rel.ExpandMapped = c.expandIfMappedType
@@ -5441,6 +5446,10 @@ func (c *Checker) checkArrayDestructuringDeclaration(node *parser.ArrayDestructu
 		for range node.Elements {
 			elementTypes = append(elementTypes, types.Any)
 		}
+	} else if elemType := unionOfArraysElement(destructureType); elemType != nil {
+		for range node.Elements {
+			elementTypes = append(elementTypes, elemType)
+		}
 	} else if c.isSpreadableIterableType(destructureType) {
 		// Iterable protocol values (objects with Symbol.iterator, strings, etc.)
 		// destructure element-wise using the iterator's declared value type.
@@ -5503,16 +5512,34 @@ func (c *Checker) checkArrayDestructuringDeclaration(node *parser.ArrayDestructu
 				defaultType = types.Any
 			}
 
-			// The resulting type is the union of element type and default type
-			// Use the default type if element type is undefined or unknown
-			if elemType == types.Undefined || elemType == types.Unknown {
-				elemType = c.rel.GetWidenedType(defaultType)
-			}
+			elemType = c.typeWithPatternDefault(elemType, defaultType)
 		}
 
 		// Define the variable(s) with inferred type - support both identifiers and nested patterns
 		c.checkDestructuringTargetForDeclaration(element.Target, elemType, node.IsConst, node.Token != nil && node.Token.Literal == "var")
 	}
+}
+
+// unionOfArraysElement is the type of an element of t, a union of arrays
+// (`match ?? []`), or nil when t is something else or has a tuple in it.
+func unionOfArraysElement(t types.Type) types.Type {
+	union, ok := t.(*types.UnionType)
+	if !ok {
+		return nil
+	}
+	elements := make([]types.Type, len(union.Types))
+	for i, member := range union.Types {
+		array := stripReadonlyArrays(member)
+		if heritage := types.ArrayHeritage(member); heritage != nil {
+			array = stripReadonlyArrays(heritage)
+		}
+		arr, ok := array.(*types.ArrayType)
+		if !ok || arr.ElementType == nil {
+			return nil
+		}
+		elements[i] = arr.ElementType
+	}
+	return types.NewUnionType(elements...)
 }
 
 // checkObjectDestructuringDeclaration handles type checking for object destructuring declarations
@@ -5658,7 +5685,7 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 			if objType != nil {
 				if pt, exists := c.resolveObjectMemberForDestructuring(objType, propName); exists {
 					c.checkMemberAccessible(objType, propName, prop.Key, node.Value, false)
-					propType = pt
+					propType = c.withOptionalUndefined(objType, propName, pt)
 				} else if prop.Default == nil {
 					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propName, objType.String()))
 				}
@@ -5710,11 +5737,7 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 				defaultType = types.Any
 			}
 
-			// The resulting type is the union of property type and default type
-			// Use the default type if property type is undefined or unknown
-			if propType == types.Undefined || propType == types.Unknown {
-				propType = c.rel.GetWidenedType(defaultType)
-			}
+			propType = c.typeWithPatternDefault(propType, defaultType)
 		}
 
 		// Define the variable(s) with inferred type - support both identifiers and nested patterns

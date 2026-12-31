@@ -2114,7 +2114,10 @@ func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArg
 					argType.String(), constraintType.String())
 			}
 
-			if reachesPending(origArg, 0, nil) || reachesPending(argType, 0, nil) || reachesPending(constraintType, 0, nil) || c.reachesUnresolvedTypeof(constraintType, 0) || c.awaitsUndeclaredAlias(argType) {
+			// A later parameter of the list being declared, whose constraint
+			// is still to come: <K extends Keys<N>, N extends number>.
+			param, isParam := argType.(*types.TypeParameterType)
+			if isParam && c.constraintsToCome[param.Parameter] || reachesPending(origArg, 0, nil) || reachesPending(argType, 0, nil) || reachesPending(constraintType, 0, nil) || c.reachesUnresolvedTypeof(constraintType, 0) || c.awaitsUndeclaredAlias(argType) {
 				// A class or interface not filled in yet is reachable (a
 				// hoisted alias names it, or `interface BB extends AA<BB>`
 				// names BB in its own heritage): its members are filled in
@@ -3712,6 +3715,50 @@ func (c *Checker) withOptionalUndefined(obj *types.ObjectType, name string, prop
 	return types.NewUnionType(propType, types.Undefined)
 }
 
+// arrayMemberType is the type of the member name of t, an array or a tuple:
+// its length or a method for its elements. It is nil for any other type.
+func (c *Checker) arrayMemberType(t types.Type, name string) types.Type {
+	element := types.Type(nil)
+	switch tt := t.(type) {
+	case *types.ArrayType:
+		if name == "length" {
+			return types.Number
+		}
+		element = tt.ElementType
+	case *types.TupleType:
+		if name == "length" {
+			if len(tt.Variadic) > 0 {
+				return nil // [...A, ...B] before A and B are known
+			}
+			return tupleLengthType(tt)
+		}
+		element = getTupleElementUnion(tt)
+	default:
+		return nil
+	}
+	if method := c.env.GetPrimitivePrototypeMethodType("array", name); method != nil {
+		return types.ElementMethod(method, element)
+	}
+	return nil
+}
+
+// tupleLengthType is the type of t's length: a number literal for each count
+// of elements t can have, or number when it has a rest element.
+func tupleLengthType(t *types.TupleType) types.Type {
+	if t.RestElementType != nil {
+		return types.Number
+	}
+	fewest := len(t.ElementTypes)
+	for fewest > 0 && fewest <= len(t.OptionalElements) && t.OptionalElements[fewest-1] {
+		fewest--
+	}
+	var lengths []types.Type
+	for n := fewest; n <= len(t.ElementTypes); n++ {
+		lengths = append(lengths, &types.LiteralType{Value: vm.Number(float64(n)), Regular: true})
+	}
+	return types.NewUnionType(lengths...)
+}
+
 func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) types.Type {
 	if mapped, ok := objectType.(*types.MappedType); ok && indexType == types.Never {
 		if _, overKeys := mapped.ConstraintType.(*types.KeyofType); overKeys {
@@ -3885,6 +3932,12 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 				return nil
 			}
 			return getTupleElementUnion(ot)
+		}
+	}
+	// A member of an array by its name: `string[]["map"]`.
+	if lit, ok := indexType.(*types.LiteralType); ok && lit.Value.Type() == vm.TypeString {
+		if t := c.arrayMemberType(elementsOf, lit.Value.AsString()); t != nil {
+			return t
 		}
 	}
 

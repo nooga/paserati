@@ -483,8 +483,7 @@ func (c *Checker) reportLeaf(node parser.Node, expr parser.Expression, source, t
 					"Type '%s' is not assignable to type '%s'.\n  Property '%s' does not exist on type '%s'.", srcStr, tgtStr, ex.name, tgtStr))
 				return
 			}
-			c.addErrorAtStart(ex.node, errors.TS2353, fmt.Sprintf(
-				"Object literal may only specify known properties, and '%s' does not exist in type '%s'.", ex.name, tgtStr))
+			c.reportExcessProperty(ex, tgtStr)
 			return
 		}
 	}
@@ -910,6 +909,24 @@ func (c *Checker) didYouMeanToCall(source, target types.Type) bool {
 		}
 	}
 	return false
+}
+
+// reportExcessProperty reports ex, a property its target, printed as text,
+// lacks: TS2561 when it is close to the name of one that target has.
+func (c *Checker) reportExcessProperty(ex *excessProperty, text string) {
+	if _, isIdent := ex.node.(*parser.Identifier); isIdent {
+		var names []string
+		for _, obj := range c.targetObjects(ex.target) {
+			names = append(names, c.memberNames(obj)...)
+		}
+		if suggestion := getSpellingSuggestion(ex.name, names); suggestion != "" {
+			c.addErrorAtStart(ex.node, errors.TS2561, fmt.Sprintf(
+				"Object literal may only specify known properties, but '%s' does not exist in type '%s'. Did you mean to write '%s'?", ex.name, text, suggestion))
+			return
+		}
+	}
+	c.addErrorAtStart(ex.node, errors.TS2353, fmt.Sprintf(
+		"Object literal may only specify known properties, and '%s' does not exist in type '%s'.", ex.name, text))
 }
 
 // checkDestructuringExcess reports TS2353 for a property of a fresh object

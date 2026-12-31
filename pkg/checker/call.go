@@ -889,7 +889,7 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 	// `(...args: [A, B?])` takes what `(a: A, b?: B)` does.
 	expanded := make([]*types.Signature, len(objType.CallSigs()))
 	for i, sig := range objType.CallSigs() {
-		expanded[i] = withTupleRestExpanded(sig)
+		expanded[i] = c.withOptionalParameters(withTupleRestExpanded(sig))
 	}
 	objType = types.NewObjectType()
 	objType.Materialize()
@@ -3579,6 +3579,22 @@ func (c *Checker) overloadArgType(arg parser.Expression, t, param types.Type) ty
 // overloadArgMatches reports whether argument j of the call is acceptable for
 // a candidate parameter type: assignable, and (for an object literal written
 // in place) free of excess properties.
+// withOptionalParameters is sig with undefined in the type of each optional
+// parameter, which it takes too under strictNullChecks.
+func (c *Checker) withOptionalParameters(sig *types.Signature) *types.Signature {
+	if !c.strictNullChecks || !slices.Contains(sig.OptionalParams, true) {
+		return sig
+	}
+	out := *sig
+	out.ParameterTypes = slices.Clone(sig.ParameterTypes)
+	for i, optional := range sig.OptionalParams {
+		if optional && i < len(out.ParameterTypes) && out.ParameterTypes[i] != nil {
+			out.ParameterTypes[i] = types.OptionalDisplayType(out.ParameterTypes[i])
+		}
+	}
+	return &out
+}
+
 func (c *Checker) overloadArgMatches(node *parser.CallExpression, j int, argType, paramType types.Type) bool {
 	if !c.rel.IsAssignable(argType, paramType) {
 		return false

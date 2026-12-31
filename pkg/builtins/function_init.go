@@ -33,9 +33,13 @@ func (f *FunctionInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("bind", types.NewVariadicFunction([]types.Type{types.Any}, types.Any, &types.ArrayType{ElementType: types.Any})).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("arguments", types.Any).
+		WithProperty("prototype", types.Any).
 		WithReadOnlyProperty("name", types.String) // lib.es2015.core
 	// caller: Function
 	functionProtoType.WithProperty("caller", functionProtoType)
+	if ctx.objectPrototype != nil {
+		ctx.objectPrototype.WithProperty("constructor", functionProtoType)
+	}
 
 	// Create Function constructor type using fluent API
 	functionCtorType := types.NewObjectType().

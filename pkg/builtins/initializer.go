@@ -38,7 +38,15 @@ type TypeContext struct {
 	looseIteratorReturn bool
 
 	// streams holds the Web Streams typings the stream initializers share.
-	streams              *streamTypeSet
+	streams *streamTypeSet
+
+	// arrayPrototype has the members of Array.prototype, generic in the
+	// element type; matchArray and execArray are RegExpMatchArray and
+	// RegExpExecArray (see defineMatchTypes).
+	arrayPrototype        *types.ObjectType
+	objectPrototype       *types.ObjectType // the members of Object.prototype
+	matchArray, execArray types.Type
+
 	streamAliasesDefined bool
 }
 
