@@ -111,7 +111,7 @@ func (r *Relation) DeeplyWidenType(t Type) Type {
 		newFields := make(map[string]Type, len(objType.Props()))
 		for _, name := range SortedPropertyNames(objType.Props()) {
 			propType := objType.Props()[name]
-			if objType.ReadOnlyProps()[name] {
+			if objType.ReadOnlyProps()[name] || keepsDeclaredLiteral(objType, propType) {
 				// A readonly property keeps its literal type.
 				newFields[name] = propType
 				continue
@@ -187,6 +187,14 @@ func WidenEnumMember(t Type) Type {
 	return t
 }
 
+// keepsDeclaredLiteral reports whether member, a member of obj, is a literal
+// type someone wrote, as in V<"a"> with `type V<S> = { val: S }`: only the
+// literals of object literals widen.
+func keepsDeclaredLiteral(obj *ObjectType, member Type) bool {
+	_, isLit := member.(*LiteralType)
+	return isLit && !obj.ObjectLiteral
+}
+
 // widenNested widens literal types in a property position: literals become
 // their base type and plain nested object (literal) types are widened the same
 // way. Callable types, class instances and everything else are left alone.
@@ -206,6 +214,10 @@ func (r *Relation) widenNested(t Type, depth int) Type {
 	props := make(map[string]Type, len(obj.Props()))
 	for _, name := range SortedPropertyNames(obj.Props()) {
 		pt := obj.Props()[name]
+		if keepsDeclaredLiteral(obj, pt) {
+			props[name] = pt
+			continue
+		}
 		w := r.widenNested(pt, depth+1)
 		if w != pt {
 			changed = true
