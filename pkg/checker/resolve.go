@@ -108,6 +108,14 @@ func (c *Checker) settleTypeDepth(t types.Type, depth int) types.Type {
 	case *types.IndexedAccessType:
 		obj := c.settleTypeDepth(tt.ObjectType, depth+1)
 		idx := c.settleTypeDepth(tt.IndexType, depth+1)
+		if keyof, ok := idx.(*types.KeyofType); ok && keyof != tt.IndexType && !hasGenericKeyof(keyof, 0) {
+			// `Result[keyof FastifySchema['response']]`, where FastifySchema
+			// had no members yet when it was written: an index is its keys,
+			// not a keyof some mapped type is over.
+			if keys := c.computeKeyofType(keyof.OperandType); keys != nil {
+				idx = keys
+			}
+		}
 		_, objIsParam := obj.(*types.TypeParameterType)
 		_, idxIsParam := idx.(*types.TypeParameterType)
 		if !objIsParam && !idxIsParam {
@@ -392,6 +400,10 @@ func (c *Checker) mentionsUndeclared(t types.Type, depth int) bool {
 		return c.mentionsUndeclared(tt.ObjectType, depth+1) || c.mentionsUndeclared(tt.IndexType, depth+1)
 	case *types.KeyofType:
 		return c.mentionsUndeclared(tt.OperandType, depth+1)
+	case *types.MappedType:
+		return c.mentionsUndeclared(tt.ConstraintType, depth+1)
+	case *types.TupleType:
+		return slices.ContainsFunc(tt.ElementTypes, func(e types.Type) bool { return c.mentionsUndeclared(e, depth+1) })
 	case *types.UnionType:
 		for _, m := range tt.Types {
 			if c.mentionsUndeclared(m, depth+1) {
@@ -2203,9 +2215,27 @@ func (c *Checker) substituteTypes(t types.Type, substitution map[string]types.Ty
 }
 
 func (c *Checker) substituteTypesWithVisited(t types.Type, substitution map[string]types.Type, visited map[types.Type]types.Type) types.Type {
-	if t == nil {
+	switch t.(type) {
+	case nil:
 		return nil
+	case *types.ConditionalType:
+		// Deferred types share their parts: an argument that waits for a
+		// parameter is in every place that names it. Substituted once per
+		// place, the parts would no longer be shared, and there would be
+		// more of them at each level (expect-type's DeepBrandPropNotes).
+		// Remembering the conditional types is enough to prevent that, and
+		// remembering all would cost more than it saves.
+		if done, ok := visited[t]; ok {
+			return done
+		}
+		result := c.substituteIn(t, substitution, visited)
+		visited[t] = result
+		return result
 	}
+	return c.substituteIn(t, substitution, visited)
+}
+
+func (c *Checker) substituteIn(t types.Type, substitution map[string]types.Type, visited map[types.Type]types.Type) types.Type {
 
 	switch typ := t.(type) {
 	case *types.TypePredicateType:
@@ -3339,6 +3369,99 @@ func (c *Checker) expandConcreteMapped(t types.Type) types.Type {
 	return t
 }
 
+// conditionWaits reports whether `check extends ext` cannot be decided before
+// a type parameter in it is known.
+func (c *Checker) conditionWaits(check, ext types.Type, depth int) bool {
+	if sideWaits(check, true) || sideWaits(ext, false) {
+		return true
+	}
+	// `[keyof T] extends [never]` waits for T as `keyof T extends never`
+	// does: tsc looks into two tuples of one length.
+	ct, ok := check.(*types.TupleType)
+	if !ok || ct.RestElementType != nil {
+		return false
+	}
+	et, ok := ext.(*types.TupleType)
+	if !ok || et.RestElementType != nil || len(ct.ElementTypes) != len(et.ElementTypes) {
+		return false
+	}
+	for i := range ct.ElementTypes {
+		if sideWaits(ct.ElementTypes[i], true) || sideWaits(et.ElementTypes[i], false) {
+			return true
+		}
+		if ref, ok := ct.ElementTypes[i].(*types.GenericTypeAliasForwardReference); ok && c.aliasConditionWaits(ref, depth) {
+			return true
+		}
+	}
+	return false
+}
+
+// settleSide evaluates an indexed access on a side of a condition that waits
+// for nothing: written over an interface that had no members yet (fastify's
+// FastifySchema['response']), it was left as it was, and would compare as
+// nothing in particular.
+func (c *Checker) settleSide(side types.Type) types.Type {
+	switch st := side.(type) {
+	case *types.IndexedAccessType:
+		return c.settleType(st)
+	case *types.TupleType:
+		for i, e := range st.ElementTypes {
+			ia, ok := e.(*types.IndexedAccessType)
+			if !ok {
+				continue
+			}
+			if settled := c.settleType(ia); settled != e {
+				cp := *st
+				cp.ElementTypes = slices.Clone(st.ElementTypes)
+				cp.ElementTypes[i] = settled
+				st = &cp
+			}
+		}
+		return st
+	}
+	return side
+}
+
+// aliasConditionWaits reports whether ref names a conditional type that cannot
+// be decided yet. Its branches are not instantiated to find out, as in tsc: a
+// recursive alias (`D<T> = T extends any[] ? D<X<T>> : { [K in keyof T]:
+// Extract<D<T[K]>, U> }`) has further references in both of them, and
+// expanding all of those never ends.
+func (c *Checker) aliasConditionWaits(ref *types.GenericTypeAliasForwardReference, depth int) bool {
+	if depth > maxAliasInstantiationDepth {
+		return false
+	}
+	resolved, found := c.env.ResolveType(ref.AliasName)
+	if ref.Scope != nil {
+		if t, ok := ref.Scope(ref.AliasName); ok {
+			resolved, found = t, true
+		}
+	}
+	generic, ok := resolved.(*types.GenericType)
+	if !found || !ok || len(ref.TypeArguments) > len(generic.TypeParameters) || slices.Contains(ref.TypeArguments, nil) {
+		return false
+	}
+	body, ok := generic.Body.(*types.ConditionalType)
+	if !ok {
+		return false
+	}
+	args := make(map[string]types.Type, len(generic.TypeParameters))
+	for i, p := range generic.TypeParameters {
+		if i < len(ref.TypeArguments) {
+			args[p.Name] = ref.TypeArguments[i]
+		} else if p.Default != nil {
+			args[p.Name] = c.substituteTypes(p.Default, args)
+		} else {
+			return false
+		}
+	}
+	check := c.substituteTypes(body.CheckType, args)
+	if inner, ok := check.(*types.GenericTypeAliasForwardReference); ok {
+		return c.aliasConditionWaits(inner, depth+1)
+	}
+	return c.conditionWaits(check, c.substituteTypesPreservingInferVisited(body.ExtendsType, args, map[types.Type]types.Type{}), depth+1)
+}
+
 // computeConditionalType computes the result of a conditional type like T extends U ? X : Y
 // Enhanced to handle infer types for type inference
 func (c *Checker) computeConditionalType(checkType, extendsType, trueType, falseType types.Type) types.Type {
@@ -3399,20 +3522,10 @@ func (c *Checker) computeConditionalType(checkType, extendsType, trueType, false
 	// `{ [k in keyof T]: undefined extends T[k] ? k : never }`. A bare type
 	// parameter on either side defers too: zod's CatchallOutput<T> is
 	// `ZodType extends T ? unknown : ...`, decided only once T is known.
-	if sideWaits(checkType, true) || sideWaits(extendsType, false) {
+	if c.conditionWaits(checkType, extendsType, 0) {
 		return nil
 	}
-	// `[keyof T] extends [never]` waits for T as `keyof T extends never`
-	// does: tsc looks into two tuples of one length.
-	if ct, ok := checkType.(*types.TupleType); ok && ct.RestElementType == nil {
-		if et, ok := extendsType.(*types.TupleType); ok && et.RestElementType == nil && len(ct.ElementTypes) == len(et.ElementTypes) {
-			for i := range ct.ElementTypes {
-				if sideWaits(ct.ElementTypes[i], true) || sideWaits(et.ElementTypes[i], false) {
-					return nil
-				}
-			}
-		}
-	}
+	checkType, extendsType = c.settleSide(checkType), c.settleSide(extendsType)
 
 	// A reference to a generic declared later (ZodTypeAny = ZodType<any, any,
 	// any>, resolved before class ZodType) is instantiated now if it can be,
@@ -3422,6 +3535,9 @@ func (c *Checker) computeConditionalType(checkType, extendsType, trueType, false
 		ref, ok := (*side).(*types.GenericTypeAliasForwardReference)
 		if !ok {
 			continue
+		}
+		if c.aliasConditionWaits(ref, 0) {
+			return nil
 		}
 		if inst := c.instantiateAliasReference(ref); inst != nil {
 			*side = inst
@@ -3472,6 +3588,9 @@ func (c *Checker) computeConditionalType(checkType, extendsType, trueType, false
 				permissive[name] = types.Any
 			}
 			if c.inferFromConditional(c.substituteTypes(checkType, permissive), c.substituteTypes(extendsType, permissive), map[string]types.Type{}) {
+				return nil
+			}
+			if holdsParamsInConditions(checkType) || holdsParamsInConditions(extendsType) {
 				return nil
 			}
 			return falseType
@@ -3529,6 +3648,14 @@ func (c *Checker) withOptionalUndefined(obj *types.ObjectType, name string, prop
 }
 
 func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) types.Type {
+	if mapped, ok := objectType.(*types.MappedType); ok && indexType == types.Never {
+		if _, overKeys := mapped.ConstraintType.(*types.KeyofType); overKeys {
+			// No key, whatever the mapped type's keys turn out to be:
+			// `{ [K in keyof unknown]: ... }[never]`. (Record<string, X>
+			// has an index signature, which answers for never too.)
+			return types.Never
+		}
+	}
 	objectType = types.Unwrap(objectType)
 	// `(typeof X)[K]` written before X had a type: index X's type now.
 	if _, ok := objectType.(*types.TypeofType); ok {
@@ -5227,17 +5354,54 @@ func (c *Checker) substituteMappedType(mappedType *types.MappedType, typeParams 
 func genericParamsOf(sides ...types.Type) map[string]bool {
 	params := map[string]bool{}
 	seen := map[types.Type]bool{}
+	own := map[*types.TypeParameter]bool{}
+	inSignature := 0
 	var walk func(t types.Type, depth int)
+	// What a generic signature mentions, other than its own type parameters:
+	// `<T>() => T extends L ? 1 : 2` waits for L.
+	walkSignatures := func(sigs []*types.Signature, depth int) {
+		inSignature++
+		defer func() { inSignature-- }()
+		for _, sig := range sigs {
+			if len(sig.TypeParameters) == 0 {
+				continue
+			}
+			for _, tp := range sig.TypeParameters {
+				own[tp] = true
+			}
+			for _, p := range sig.ParameterTypes {
+				walk(p, depth+1)
+			}
+			walk(sig.RestParameterType, depth+1)
+			walk(sig.ReturnType, depth+1)
+		}
+	}
 	walk = func(t types.Type, depth int) {
 		if t == nil || depth > 6 || seen[t] {
 			return
 		}
 		seen[t] = true
+		if inSignature == 0 {
+			switch t.(type) {
+			case *types.ConditionalType, *types.KeyofType, *types.IndexedAccessType:
+				return // sideWaits judges these
+			}
+		}
 		switch tt := t.(type) {
 		case *types.TypeParameterType:
-			if tt.Parameter != nil {
+			if tt.Parameter != nil && !own[tt.Parameter] {
 				params[tt.Parameter.Name] = true
 			}
+		case *types.ConditionalType:
+			walk(tt.CheckType, depth+1)
+			walk(tt.ExtendsType, depth+1)
+			walk(tt.TrueType, depth+1)
+			walk(tt.FalseType, depth+1)
+		case *types.KeyofType:
+			walk(tt.OperandType, depth+1)
+		case *types.IndexedAccessType:
+			walk(tt.ObjectType, depth+1)
+			walk(tt.IndexType, depth+1)
 		case *types.TupleType:
 			for _, e := range tt.ElementTypes {
 				walk(e, depth+1)
@@ -5269,18 +5433,62 @@ func genericParamsOf(sides ...types.Type) map[string]bool {
 				}
 				return
 			}
-			if _, _, lazy := tt.LazySource(); tt.ClassMeta != nil || lazy || len(tt.Bases()) > 0 {
+			if tt.ClassMeta != nil || isLazyBeyondSignatures(tt) || len(tt.Bases()) > 0 {
 				return
 			}
 			for _, name := range types.SortedPropertyNames(tt.Props()) {
 				walk(tt.Props()[name], depth+1)
 			}
+			walkSignatures(tt.CallSigs(), depth)
+			walkSignatures(tt.ConstructSigs(), depth)
 		}
 	}
 	for _, side := range sides {
 		walk(side, 0)
 	}
 	return params
+}
+
+// holdsParamsInConditions reports whether t is a function type returning a
+// conditional type whose extends type waits for type parameters other than the
+// function's own: `<T>() => T extends X ? 1 : 2`. Two of those relate only if
+// what they extend is identical, so with X as any they do not, whatever X
+// turns out to be. tsc has no such half instantiated form to judge: it
+// instantiates from the declaration with all arguments at once.
+func holdsParamsInConditions(t types.Type) bool {
+	fn, ok := t.(*types.ObjectType)
+	if !ok || isLazyBeyondSignatures(fn) {
+		return false
+	}
+	return slices.ContainsFunc(fn.CallSigs(), func(sig *types.Signature) bool {
+		ct, ok := sig.ReturnType.(*types.ConditionalType)
+		if !ok || len(sig.TypeParameters) == 0 {
+			return false
+		}
+		params := genericParamsOf(ct.ExtendsType)
+		for _, tp := range sig.TypeParameters {
+			delete(params, tp.Name)
+		}
+		return len(params) > 0
+	})
+}
+
+// isLazyBeyondSignatures reports whether t is a substitution not made yet of
+// something other than a generic function type. That one is cheap to make, and
+// what its signature mentions must not depend on whether somebody has made it.
+func isLazyBeyondSignatures(t *types.ObjectType) bool {
+	source, _, lazy := t.LazySource()
+	if !lazy {
+		return false
+	}
+	if source == nil || source.ClassMeta != nil || len(source.Bases()) > 0 {
+		return true
+	}
+	if _, _, nested := source.LazySource(); nested {
+		return true
+	}
+	generic := func(sig *types.Signature) bool { return len(sig.TypeParameters) > 0 }
+	return len(source.Props()) > 0 || !slices.ContainsFunc(source.CallSigs(), generic) && !slices.ContainsFunc(source.ConstructSigs(), generic)
 }
 
 // hasGenericKeyof reports whether t is, or is a union or intersection
@@ -5303,6 +5511,8 @@ func hasGenericKeyof(t types.Type, depth int) bool {
 			}
 			_, isParam := op.ConstraintType.(*types.TypeParameterType)
 			return isParam
+		case *types.ConditionalType:
+			return waitsForTypeParameter(op, depth+1)
 		}
 	case *types.IntersectionType:
 		for _, m := range tt.Types {
@@ -5325,7 +5535,7 @@ func hasGenericKeyof(t types.Type, depth int) bool {
 // through further indexed accesses (`$Value['_def']['type']`).
 func indexedAccessWaits(ia *types.IndexedAccessType) bool {
 	for depth := 0; ia != nil && depth < 16; depth++ {
-		if _, idxIsParam := ia.IndexType.(*types.TypeParameterType); idxIsParam || hasGenericKeyof(ia.IndexType, 0) {
+		if _, idxIsParam := ia.IndexType.(*types.TypeParameterType); idxIsParam || hasGenericKeyof(ia.IndexType, 0) || waitsForTypeParameter(ia.IndexType, 0) {
 			return true
 		}
 		switch obj := ia.ObjectType.(type) {
@@ -5334,6 +5544,8 @@ func indexedAccessWaits(ia *types.IndexedAccessType) bool {
 		case *types.IndexedAccessType:
 			ia = obj
 			continue
+		case *types.ConditionalType:
+			return waitsForTypeParameter(obj, 0)
 		}
 		return false
 	}
@@ -5393,21 +5605,27 @@ func waitsForTypeParameter(t types.Type, depth int) bool {
 	case *types.IntersectionType:
 		return slices.ContainsFunc(tt.Types, func(m types.Type) bool { return waitsForTypeParameter(m, depth+1) })
 	case *types.ConditionalType:
-		for _, side := range []types.Type{tt.CheckType, tt.ExtendsType} {
-			if _, isParam := side.(*types.TypeParameterType); isParam || waitsForTypeParameter(side, depth+1) || hasGenericKeyof(side, 0) {
-				return true
-			}
-			// `S[k] extends { … }` waits for k: NoUndefined<output<S[k]>>.
-			if ia, ok := side.(*types.IndexedAccessType); ok && indexedAccessWaits(ia) {
-				return true
-			}
-			// expect-type's IsAny<Actual> is `[Actual] extends [Secret]`.
-			if len(genericParamsOf(side)) > 0 {
-				return true
-			}
-		}
+		return partWaits(tt.CheckType, depth) || partWaits(tt.ExtendsType, depth)
 	}
 	return false
+}
+
+// partWaits reports whether side, a side of a conditional type or an element
+// of a tuple there, waits for a type parameter.
+func partWaits(side types.Type, depth int) bool {
+	if _, isParam := side.(*types.TypeParameterType); isParam || waitsForTypeParameter(side, depth+1) || hasGenericKeyof(side, 0) {
+		return true
+	}
+	// `S[k] extends { … }` waits for k: NoUndefined<output<S[k]>>.
+	if ia, ok := side.(*types.IndexedAccessType); ok && indexedAccessWaits(ia) {
+		return true
+	}
+	// `[Exclude<U, L>] extends [never]` waits for U.
+	if tuple, ok := side.(*types.TupleType); ok && slices.ContainsFunc(tuple.ElementTypes, func(e types.Type) bool { return partWaits(e, depth+1) }) {
+		return true
+	}
+	// expect-type's IsAny<Actual> is `[Actual] extends [Secret]`.
+	return len(genericParamsOf(side)) > 0
 }
 
 // evaluateConditionalType evaluates a conditional type after substitution.
@@ -6168,6 +6386,17 @@ func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visit
 	if t == nil {
 		return false
 	}
+	switch t.(type) {
+	case *types.ConditionalType, *types.MappedType, *types.IndexedAccessType, *types.KeyofType, *types.TemplateLiteralType:
+		// The walk ends at the first mention, so what it has been through
+		// has none. Deferred types share their parts (both sides of
+		// `T[keyof T]`, nested), and walking those anew each time is
+		// exponential: vitest's config types never finished.
+		if visited[t] {
+			return false
+		}
+		visited[t] = true
+	}
 	switch tt := t.(type) {
 	case *types.Primitive, *types.LiteralType:
 		return false
@@ -6636,8 +6865,9 @@ func (c *Checker) mergeOuterSubstitution(earlier, later map[string]types.Type) m
 		return later
 	}
 	merged := make(map[string]types.Type, len(earlier)+len(later))
+	visited := make(map[types.Type]types.Type)
 	for name, t := range earlier {
-		merged[name] = c.substituteTypes(t, later)
+		merged[name] = c.substituteTypesWithVisited(t, later, visited)
 	}
 	for name, t := range later {
 		if _, ok := merged[name]; !ok {
