@@ -269,6 +269,10 @@ func (r *RegExpInitializer) Priority() int {
 }
 
 func (r *RegExpInitializer) InitTypes(ctx *TypeContext) error {
+	_, execArray, err := defineMatchTypes(ctx)
+	if err != nil {
+		return err
+	}
 	// Create RegExp.prototype type with methods
 	regexpProtoType := types.NewObjectType().
 		WithProperty("source", types.String).
@@ -283,7 +287,7 @@ func (r *RegExpInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("unicodeSets", types.Boolean).
 		WithProperty("lastIndex", types.Number).
 		WithProperty("test", types.NewSimpleFunction([]types.Type{types.String}, types.Boolean)).
-		WithProperty("exec", types.NewSimpleFunction([]types.Type{types.String}, types.NewUnionType(types.Null, &types.ArrayType{ElementType: types.String}))).
+		WithProperty("exec", types.NewSimpleFunction([]types.Type{types.String}, types.NewUnionType(execArray, types.Null))).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String))
 
 	// Register RegExp primitive prototype

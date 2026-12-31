@@ -14,9 +14,9 @@ func (c *Checker) reportNotCallable(node *parser.CallExpression, calleeType type
 	callee := leftmostExpression(node.Function)
 	if calleeType == types.Unknown && c.strictNullChecks {
 		if name := entityNameText(node.Function); name != "" && len(name) < 100 {
-			c.addErrorWithCode(callee, errors.TS18046, fmt.Sprintf("'%s' is of type 'unknown'.", name))
+			c.addErrorAtStart(callee, errors.TS18046, fmt.Sprintf("'%s' is of type 'unknown'.", name))
 		} else {
-			c.addErrorWithCode(callee, errors.TS2571, "Object is of type 'unknown'.")
+			c.addErrorAtStart(callee, errors.TS2571, "Object is of type 'unknown'.")
 		}
 		return
 	}

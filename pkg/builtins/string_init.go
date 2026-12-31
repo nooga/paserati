@@ -306,14 +306,8 @@ func (s *StringInitializer) Priority() int {
 }
 
 func (s *StringInitializer) InitTypes(ctx *TypeContext) error {
-	templateStringsArrayType := types.NewObjectType().
-		WithProperty("raw", &types.ArrayType{ElementType: types.String}).
-		WithProperty("length", types.Number)
-	templateStringsArrayType.Materialize()
-	templateStringsArrayType.IndexSignatures = append(templateStringsArrayType.IndexSigs(), &types.IndexSignature{
-		KeyType:   types.Number,
-		ValueType: types.String,
-	})
+	templateStringsArrayType := ctx.arraySubtype("TemplateStringsArray", types.String, true).
+		WithProperty("raw", types.NewReadonlyType(&types.ArrayType{ElementType: types.String}))
 	_ = ctx.DefineTypeAlias("TemplateStringsArray", templateStringsArrayType)
 
 	// Create String constructor type first (needed for constructor property)
@@ -353,20 +347,15 @@ func (s *StringInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("padEnd", types.NewOptionalFunction([]types.Type{types.Number, types.String}, types.String, []bool{false, true})).
 		WithProperty("concat", types.NewVariadicFunction([]types.Type{}, types.String, &types.ArrayType{ElementType: types.String})).
 		WithProperty("split", types.NewOptionalFunction([]types.Type{types.NewUnionType(types.String, types.RegExp), types.Number}, &types.ArrayType{ElementType: types.String}, []bool{true, true})).
-		WithProperty("replace", types.NewSimpleFunction([]types.Type{
-			types.NewUnionType(types.String, types.RegExp),
-			types.NewUnionType(types.String, types.NewVariadicFunction([]types.Type{types.String}, types.String, &types.ArrayType{ElementType: types.Any})),
-		}, types.String)).
-		WithProperty("replaceAll", types.NewSimpleFunction([]types.Type{
-			types.NewUnionType(types.String, types.RegExp),
-			types.NewUnionType(types.String, types.NewVariadicFunction([]types.Type{types.String}, types.String, &types.ArrayType{ElementType: types.Any})),
-		}, types.String)).
+		WithProperty("replace", replaceMethod()).
+		WithProperty("replaceAll", replaceMethod()).
 		WithProperty("valueOf", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("isWellFormed", types.NewSimpleFunction([]types.Type{}, types.Boolean)).
 		WithProperty("toWellFormed", types.NewSimpleFunction([]types.Type{}, types.String)).
-		WithProperty("match", types.NewSimpleFunction([]types.Type{types.NewUnionType(types.String, types.RegExp)}, types.NewUnionType(&types.ArrayType{ElementType: types.String}, types.Null))).
-		WithProperty("matchAll", types.NewSimpleFunction([]types.Type{types.NewUnionType(types.String, types.RegExp)}, types.Any)). // Returns IterableIterator<RegExpMatchArray>
+		WithProperty("match", types.NewSimpleFunction([]types.Type{types.NewUnionType(types.String, types.RegExp)}, types.NewUnionType(ctx.matchArray, types.Null))).
+		WithProperty("matchAll", types.NewSimpleFunction([]types.Type{types.RegExp}, types.NewInstantiatedType(ctx.iterators().RegExp, []types.Type{ctx.execArray}))).
+		WithProperty("length", types.Number).
 		WithProperty("search", types.NewSimpleFunction([]types.Type{types.NewUnionType(types.String, types.RegExp)}, types.Number)).
 		WithProperty("constructor", types.Any) // Avoid circular reference, use Any for constructor property
 	stringProtoType = annexBStringProtoTypes(stringProtoType)

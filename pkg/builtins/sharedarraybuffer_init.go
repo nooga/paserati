@@ -22,7 +22,7 @@ func (s *SharedArrayBufferInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("maxByteLength", types.Number).
 		WithProperty("growable", types.Boolean).
 		WithProperty("grow", types.NewSimpleFunction([]types.Type{types.Number}, types.Undefined)).
-		WithProperty("slice", types.NewSimpleFunction([]types.Type{types.Number, types.Number}, types.Any)) // Returns new SharedArrayBuffer
+		WithProperty("slice", types.NewOptionalFunction([]types.Type{types.Number, types.Number}, types.Any, []bool{true, true})) // Returns new SharedArrayBuffer
 
 	// Create SharedArrayBuffer constructor type: new SharedArrayBuffer(length, options?)
 	ctorSig := &types.Signature{

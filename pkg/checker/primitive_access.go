@@ -13,10 +13,10 @@ func (c *Checker) reportUnknownObject(operand parser.Expression) {
 		return
 	}
 	if name := entityNameText(operand); name != "" && len(name) < 100 {
-		c.addErrorWithCode(operand, errors.TS18046, "'"+name+"' is of type 'unknown'.")
+		c.addErrorAtStart(operand, errors.TS18046, "'"+name+"' is of type 'unknown'.")
 		return
 	}
-	c.addErrorWithCode(operand, errors.TS2571, "Object is of type 'unknown'.")
+	c.addErrorAtStart(operand, errors.TS2571, "Object is of type 'unknown'.")
 }
 
 // primitivePropertyType resolves a property read on a primitive-like type that

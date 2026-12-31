@@ -2327,6 +2327,11 @@ func (c *Checker) discriminantProperty(memberType types.Type, propName string) (
 		optional := i < len(tuple.OptionalElements) && tuple.OptionalElements[i]
 		return tuple.ElementTypes[i], optional, tuple.ElementTypes[i] != nil
 	}
+	if propName == "length" {
+		if length := c.arrayMemberType(stripReadonlyArrays(memberType), propName); length != nil {
+			return length, false, true
+		}
+	}
 	objType, ok := c.resolveObjectTypeForNarrowing(memberType)
 	if !ok {
 		return nil, false, false

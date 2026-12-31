@@ -17,14 +17,19 @@ func (a *ArrayBufferInitializer) Priority() int {
 
 func (a *ArrayBufferInitializer) InitTypes(ctx *TypeContext) error {
 	// Create ArrayBuffer.prototype type
-	arrayBufferProtoType := types.NewObjectType().
+	arrayBufferProtoType := types.NewObjectType()
+	ofLength := func(ret types.Type) types.Type {
+		return types.NewOptionalFunction([]types.Type{types.Number}, ret, []bool{true})
+	}
+	arrayBufferProtoType.
 		WithProperty("byteLength", types.Number).
 		WithProperty("maxByteLength", types.Number).
 		WithProperty("resizable", types.Boolean).
-		WithProperty("resize", types.NewSimpleFunction([]types.Type{types.Number}, types.Undefined)).
-		WithProperty("transfer", types.NewOptionalFunction([]types.Type{types.Number}, types.Any, []bool{true})).
-		WithProperty("transferToFixedLength", types.NewOptionalFunction([]types.Type{types.Number}, types.Any, []bool{true})).
-		WithProperty("slice", types.NewSimpleFunction([]types.Type{types.Number, types.Number}, types.Any)) // Returns new ArrayBuffer
+		WithProperty("detached", types.Boolean).
+		WithProperty("resize", ofLength(types.Void)).
+		WithProperty("transfer", ofLength(arrayBufferProtoType)).
+		WithProperty("transferToFixedLength", ofLength(arrayBufferProtoType)).
+		WithProperty("slice", types.NewOptionalFunction([]types.Type{types.Number, types.Number}, arrayBufferProtoType, []bool{true, true}))
 
 	// Create ArrayBuffer constructor type: new ArrayBuffer(length, options?)
 	ctorSig := &types.Signature{
@@ -33,7 +38,7 @@ func (a *ArrayBufferInitializer) InitTypes(ctx *TypeContext) error {
 		OptionalParams: []bool{false, true},
 	}
 	arrayBufferCtorType := types.NewObjectType().
-		WithCallSignature(ctorSig).
+		WithConstructSignature(ctorSig).
 		WithProperty("isView", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
 		WithProperty("prototype", arrayBufferProtoType)
 

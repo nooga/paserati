@@ -83,14 +83,10 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Map constructor type - use an ObjectType with call signature and static methods
 	mapCtorType := types.NewObjectType().
 		WithSimpleCallSignature([]types.Type{}, mapType). // new Map()
-		// Map.groupBy(items, callbackfn)
-		WithProperty("groupBy", types.NewSimpleFunction(
-			[]types.Type{
-				types.Any, // items: Iterable<T>
-				types.NewSimpleFunction([]types.Type{types.Any, types.Number}, types.Any), // callbackfn: (value: T, index: number) => K
-			},
-			mapType, // Map<K, T[]>
-		))
+		// groupBy<K, T>(items: Iterable<T>, keySelector: (item: T, index: number) => K): Map<K, T[]>
+		WithProperty("groupBy", groupBy(nil, func(k, t types.Type) types.Type {
+			return types.NewInstantiatedType(mapType, []types.Type{k, &types.ArrayType{ElementType: t}})
+		}))
 
 	// Define Map constructor in global environment
 	err := ctx.DefineGlobal("Map", mapCtorType)

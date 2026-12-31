@@ -32,9 +32,9 @@ var ambientValueGlobals = []string{
 // ambientTypeGlobals are interface/alias names from lib.dom and lib.es5 that
 // have no Paserati type; they resolve to any.
 var ambientTypeGlobals = []string{
-	"PropertyDescriptorMap", "RegExpExecArray", "RegExpMatchArray",
+	"PropertyDescriptorMap",
 	"ArrayBufferLike", "ArrayBufferView", "CallableFunction", "NewableFunction",
-	"PromiseConstructorLike", "SymbolConstructor", "CloseEvent", "MessageEvent",
+	"PromiseConstructorLike", "CloseEvent", "MessageEvent",
 	"EventTarget", "EventListener", "AddEventListenerOptions", "RequestInit", "ResponseInit",
 	"HTMLElement", "HTMLCanvasElement", "HTMLDivElement", "HTMLSpanElement",
 	"HTMLAnchorElement", "HTMLImageElement", "HTMLInputElement", "HTMLButtonElement",
@@ -53,6 +53,7 @@ func declareAmbientLibGlobals(env *Environment) {
 			env.Define(name, types.Any, false)
 		}
 	}
+	declareConstructorInterfaces(env)
 	for _, name := range ambientTypeGlobals {
 		if _, found := env.ResolveType(name); !found {
 			env.DefineTypeAlias(name, types.Any)
@@ -79,6 +80,29 @@ func declareAmbientLibGlobals(env *Environment) {
 		pd.OptionalProps()["set"] = true
 		env.DefineTypeAlias("PropertyDescriptor", pd)
 	}
+}
+
+// declareConstructorInterfaces declares the interfaces of the built-in
+// constructors: StringConstructor is the type of String.
+func declareConstructorInterfaces(env *Environment) {
+	declare := func(iface, global string) {
+		if _, found := env.ResolveType(iface); found || iface == global {
+			return
+		}
+		if t, _, found := env.Resolve(global); found && t != nil {
+			env.DefineTypeAlias(iface, t)
+		}
+	}
+	for global, lib := range libGlobalInterfaces {
+		declare(lib.iface, global)
+	}
+	for name := range typedArrayNames {
+		declare(name+"Constructor", name)
+	}
+	declare("Float16ArrayConstructor", "Float16Array")
+	declare("DataViewConstructor", "DataView")
+	declare("AggregateErrorConstructor", "AggregateError")
+	declare("SharedArrayBufferConstructor", "SharedArrayBuffer")
 }
 
 // isLibGlobalValue reports whether name is a value the builtin initializers

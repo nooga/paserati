@@ -190,8 +190,13 @@ func (c *Checker) destructurableObject(t types.Type) types.Type {
 		}
 	}
 	if eff := c.resolveStructural(types.GetEffectiveType(t)); eff != nil {
-		if _, ok := eff.(*types.IntersectionType); ok {
+		switch eff.(type) {
+		case *types.IntersectionType:
 			t = eff
+		case *types.ObjectType, *types.ArrayType, *types.UnionType:
+			if _, ok := t.(*types.InstantiatedType); ok {
+				t = eff
+			}
 		}
 	}
 	switch tt := t.(type) {
@@ -223,7 +228,7 @@ func (c *Checker) destructurableObject(t types.Type) types.Type {
 		for i, m := range tt.Types {
 			members[i] = m
 			switch m.(type) {
-			case *types.IntersectionType, *types.MappedType:
+			case *types.IntersectionType, *types.MappedType, *types.InstantiatedType:
 				members[i] = c.destructurableObject(m)
 				changed = changed || members[i] != m
 			}
@@ -247,7 +252,7 @@ func (c *Checker) resolveObjectMemberForDestructuringUnion(members []*types.Obje
 	missingOnSome := false
 	for _, obj := range members {
 		if pt, exists := c.resolveObjectMemberForDestructuring(obj, propName); exists {
-			found = append(found, pt)
+			found = append(found, c.withOptionalUndefined(obj, propName, pt))
 		} else {
 			missingOnSome = true
 		}

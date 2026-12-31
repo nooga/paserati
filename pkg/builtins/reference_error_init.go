@@ -1,7 +1,6 @@
 package builtins
 
 import (
-	"github.com/nooga/paserati/pkg/types"
 	"github.com/nooga/paserati/pkg/vm"
 )
 
@@ -17,28 +16,7 @@ func (r *ReferenceErrorInitializer) Priority() int {
 }
 
 func (r *ReferenceErrorInitializer) InitTypes(ctx *TypeContext) error {
-	// Create ReferenceError.prototype type (inherits from Error.prototype)
-	referenceErrorProtoType := types.NewObjectType().
-		WithProperty("name", types.String).
-		WithProperty("message", types.String).
-		WithProperty("stack", types.String).
-		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String))
-	referenceErrorProtoType.OptionalProperties["stack"] = true
-
-	// Create ReferenceError constructor type
-	referenceErrorCtorType := types.NewObjectType().
-		// Constructor is callable with optional message parameter
-		WithSimpleCallSignature([]types.Type{}, referenceErrorProtoType).
-		WithSimpleCallSignature([]types.Type{types.String}, referenceErrorProtoType).
-		WithSimpleConstructSignature([]types.Type{}, referenceErrorProtoType).
-		WithSimpleConstructSignature([]types.Type{types.String}, referenceErrorProtoType).
-		WithProperty("captureStackTrace", types.NewObjectType().
-			WithSimpleCallSignature([]types.Type{types.Any}, types.Void).
-			WithSimpleCallSignature([]types.Type{types.Any, types.Any}, types.Void)).
-		WithProperty("prototype", referenceErrorProtoType)
-
-	// Define the constructor globally
-	return ctx.DefineGlobal("ReferenceError", referenceErrorCtorType)
+	return defineErrorType(ctx, "ReferenceError")
 }
 
 func (r *ReferenceErrorInitializer) InitRuntime(ctx *RuntimeContext) error {

@@ -49,9 +49,7 @@ func (c *Checker) unwrapNestedPatternTarget(target parser.Expression, expectedTy
 			if defaultType == nil {
 				defaultType = types.Any
 			}
-			if expectedType == types.Undefined || expectedType == types.Unknown {
-				expectedType = c.rel.GetWidenedType(defaultType)
-			}
+			expectedType = c.typeWithPatternDefault(expectedType, defaultType)
 		}
 		return t.Left, expectedType
 	case *parser.SpreadElement:
@@ -82,9 +80,7 @@ func (c *Checker) unwrapNestedPatternTarget(target parser.Expression, expectedTy
 			if defaultType == nil {
 				defaultType = types.Any
 			}
-			if expectedType == types.Undefined || expectedType == types.Unknown {
-				expectedType = c.rel.GetWidenedType(defaultType)
-			}
+			expectedType = c.typeWithPatternDefault(expectedType, defaultType)
 		}
 		return &parser.ObjectParameterPattern{
 			Token:        t.Token,
@@ -102,9 +98,7 @@ func (c *Checker) unwrapNestedPatternTarget(target parser.Expression, expectedTy
 			if defaultType == nil {
 				defaultType = types.Any
 			}
-			if expectedType == types.Undefined || expectedType == types.Unknown {
-				expectedType = c.rel.GetWidenedType(defaultType)
-			}
+			expectedType = c.typeWithPatternDefault(expectedType, defaultType)
 		}
 		return &parser.ArrayParameterPattern{
 			Token:    t.Token,
@@ -598,7 +592,7 @@ func (c *Checker) checkNestedObjectTargetForDeclaration(objectTarget *parser.Obj
 			if objType != nil {
 				if foundType, exists := c.resolveObjectMemberForDestructuring(objType, propName); exists {
 					c.checkMemberAccessible(objType, propName, prop.Key, nil, false)
-					propType = foundType
+					propType = c.withOptionalUndefined(objType, propName, foundType)
 				} else if namedKey && !hasDefault {
 					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propName, objType.String()))
 					propType = types.Any
@@ -792,6 +786,30 @@ func (c *Checker) checkNestedObjectParameterPatternForDeclaration(pattern *parse
 	}
 }
 
+// typeWithPatternDefault is the type a binding gets from a value of type t
+// when defaultType stands in for undefined: `{ size = 1 }` over an optional
+// number is a number.
+func (c *Checker) typeWithPatternDefault(t, defaultType types.Type) types.Type {
+	if t == types.Undefined || t == types.Unknown {
+		return c.rel.GetWidenedType(defaultType)
+	}
+	if _, hasUndefined, _ := nullishFacts(t); !hasUndefined || !c.strictNullChecks {
+		return t
+	}
+	defined := removeUndefinedMember(t)
+	if c.annotatedPattern {
+		// The annotation decides, whatever the default is.
+		if _, maybeUndefined, _ := nullishFacts(defaultType); maybeUndefined {
+			return t
+		}
+		return defined
+	}
+	if c.rel.IsAssignable(defaultType, defined) {
+		return defined
+	}
+	return types.NewUnionType(defined, c.rel.GetWidenedType(defaultType))
+}
+
 // visitPatternDefault checks a binding element's default. Under a type
 // annotation the default is contextually typed by, and must be assignable to,
 // the element's declared type (tsc checks every binding initializer against
@@ -809,6 +827,9 @@ func (c *Checker) visitPatternDefault(def parser.Expression, declared types.Type
 		return
 	}
 	if t := def.GetComputedType(); t != nil && !c.isAssignableWithExpansion(t, declared) {
+		if hasNull, hasUndefined, _ := nullishFacts(t); c.strictNullChecks && (hasNull || hasUndefined) {
+			declared = removeUndefinedMember(declared)
+		}
 		c.reportNotAssignable(def, def, t, declared, headAssign)
 	}
 }

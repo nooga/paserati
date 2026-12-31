@@ -1,7 +1,6 @@
 package builtins
 
 import (
-	"github.com/nooga/paserati/pkg/types"
 	"github.com/nooga/paserati/pkg/vm"
 )
 
@@ -17,28 +16,7 @@ func (s *SyntaxErrorInitializer) Priority() int {
 }
 
 func (s *SyntaxErrorInitializer) InitTypes(ctx *TypeContext) error {
-	// Create SyntaxError.prototype type (inherits from Error.prototype)
-	syntaxErrorProtoType := types.NewObjectType().
-		WithProperty("name", types.String).
-		WithProperty("message", types.String).
-		WithProperty("stack", types.String).
-		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String))
-	syntaxErrorProtoType.OptionalProperties["stack"] = true
-
-	// Create SyntaxError constructor type
-	syntaxErrorCtorType := types.NewObjectType().
-		// Constructor is callable with optional message parameter
-		WithSimpleCallSignature([]types.Type{}, syntaxErrorProtoType).
-		WithSimpleCallSignature([]types.Type{types.String}, syntaxErrorProtoType).
-		WithSimpleConstructSignature([]types.Type{}, syntaxErrorProtoType).
-		WithSimpleConstructSignature([]types.Type{types.String}, syntaxErrorProtoType).
-		WithProperty("captureStackTrace", types.NewObjectType().
-			WithSimpleCallSignature([]types.Type{types.Any}, types.Void).
-			WithSimpleCallSignature([]types.Type{types.Any, types.Any}, types.Void)).
-		WithProperty("prototype", syntaxErrorProtoType)
-
-	// Define the constructor globally
-	return ctx.DefineGlobal("SyntaxError", syntaxErrorCtorType)
+	return defineErrorType(ctx, "SyntaxError")
 }
 
 func (s *SyntaxErrorInitializer) InitRuntime(ctx *RuntimeContext) error {

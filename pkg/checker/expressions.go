@@ -1954,7 +1954,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 			}
 		case *types.TupleType:
 			if propertyName == "length" {
-				resultType = types.Number
+				resultType = tupleLengthType(obj)
 			} else if methodType := c.env.GetPrimitivePrototypeMethodType("array", propertyName); methodType != nil {
 				resultType = c.instantiateGenericMethod(methodType, getTupleElementUnion(obj))
 			} else {
@@ -2276,13 +2276,23 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 			if len(unionMembers) > 1 {
 				if _, generic := c.env.GetPrimitivePrototypeMethodType("array", propertyName).(*types.GenericType); generic {
 					var elems []types.Type
+					readonly := false
 					for _, m := range unionMembers {
-						arr, ok := m.(*types.ArrayType)
-						if !ok {
+						if types.IsReadonlyArrayLike(m) {
+							readonly = true
+						}
+						var elem types.Type
+						switch arr := stripReadonlyArrays(m).(type) {
+						case *types.ArrayType:
+							elem = arr.ElementType
+						case *types.TupleType:
+							elem = getTupleElementUnion(arr)
+						}
+						if elem == nil || readonly && slices.Contains(arrayMutators, propertyName) {
 							elems = nil
 							break
 						}
-						elems = append(elems, arr.ElementType)
+						elems = append(elems, elem)
 					}
 					if elems != nil {
 						unionMembers = []types.Type{&types.ArrayType{ElementType: types.NewUnionType(elems...)}}
@@ -2337,6 +2347,14 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 					} else if methodType := c.env.GetPrimitivePrototypeMethodType("array", propertyName); methodType != nil {
 						memberHasProperty = true
 						memberResultType = c.instantiateGenericMethod(methodType, member.ElementType)
+					}
+				case *types.TupleType:
+					memberResultType = c.arrayMemberType(member, propertyName)
+					memberHasProperty = memberResultType != nil
+				case *types.ReadonlyType:
+					if !slices.Contains(arrayMutators, propertyName) {
+						memberResultType = c.arrayMemberType(member.InnerType, propertyName)
+						memberHasProperty = memberResultType != nil
 					}
 				case *types.IntersectionType:
 					// As a lone intersection is read (see the case above).
@@ -3292,7 +3310,14 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 		}
 	}
 
-	c.checkConstructorVisibility(node, constructorType)
+	if !c.checkConstructorVisibility(node, constructorType) {
+		// The call is in error, and any (tsc's resolveErrorCall).
+		for _, arg := range node.Arguments {
+			c.visit(arg)
+		}
+		node.SetComputedType(types.Any)
+		return
+	}
 
 	written := node.Arguments
 	node.Arguments = c.effectiveArguments(written)
@@ -4017,31 +4042,9 @@ func (c *Checker) tryGetConstantStringValue(ident *parser.Identifier) string {
 func (c *Checker) instantiateGenericMethod(methodType types.Type, elementType types.Type) types.Type {
 	// If the method type is a generic type, instantiate it with the element type
 	if genericType, ok := methodType.(*types.GenericType); ok {
-		var typeArgs []types.Type
-
-		// FIXME why is this hardcoded?
-		if genericType.Name == "map" && len(genericType.TypeParameters) == 2 {
-			// map<U> keeps U for the call to infer from the callback:
-			// [1].map(x => x + 1) is number[].
-			u := genericType.TypeParameters[1]
-			instantiated := (&types.InstantiatedType{
-				Generic:       genericType,
-				TypeArguments: []types.Type{elementType, &types.TypeParameterType{Parameter: u}},
-			}).Substitute()
-			if fn, ok := instantiated.(*types.ObjectType); ok && len(fn.CallSignatures) == 1 {
-				sig := *fn.CallSignatures[0]
-				sig.TypeParameters = []*types.TypeParameter{u}
-				return types.NewFunctionType(&sig)
-			}
-			typeArgs = []types.Type{elementType, types.Any}
-		} else {
-			// For other methods with single type parameter T
-			typeArgs = []types.Type{elementType}
-		}
-
 		instantiated := &types.InstantiatedType{
 			Generic:       genericType,
-			TypeArguments: typeArgs,
+			TypeArguments: []types.Type{elementType},
 		}
 		return instantiated.Substitute()
 	}
@@ -4407,6 +4410,16 @@ func (c *Checker) getSpreadElementType(t types.Type) types.Type {
 	}
 	if tupleType, ok := t.(*types.TupleType); ok {
 		return getTupleElementUnion(tupleType)
+	}
+	if ro, ok := t.(*types.ReadonlyType); ok {
+		return c.getSpreadElementType(ro.InnerType)
+	}
+	if union, ok := t.(*types.UnionType); ok {
+		elements := make([]types.Type, len(union.Types))
+		for i, member := range union.Types {
+			elements[i] = c.getSpreadElementType(member)
+		}
+		return types.NewUnionType(elements...)
 	}
 	if instantiatedType, ok := t.(*types.InstantiatedType); ok {
 		if instantiatedType.Generic != nil && len(instantiatedType.TypeArguments) > 0 &&
@@ -4888,14 +4901,14 @@ func unionAccessConflict(members []types.Type, name string) bool {
 
 // checkConstructorVisibility reports `new C()` outside the class when C's
 // constructor is private (TS2673), or outside C and its subclasses when it
-// is protected (TS2674).
-func (c *Checker) checkConstructorVisibility(node *parser.NewExpression, ctor types.Type) {
+// is protected (TS2674), and whether it is accessible.
+func (c *Checker) checkConstructorVisibility(node *parser.NewExpression, ctor types.Type) bool {
 	if g, ok := ctor.(*types.GenericType); ok {
 		ctor = g.Body
 	}
 	obj, ok := ctor.(*types.ObjectType)
 	if !ok || obj.ClassMeta == nil || !obj.ClassMeta.IsClassConstructor || obj.ClassMeta.ConstructorAccess == types.AccessPublic {
-		return
+		return true
 	}
 	name := obj.ClassMeta.DisplayName()
 	var instance *types.ObjectType
@@ -4903,11 +4916,11 @@ func (c *Checker) checkConstructorVisibility(node *parser.NewExpression, ctor ty
 		instance, _ = sigs[0].ReturnType.(*types.ObjectType)
 	}
 	if c.insideClassDecl(obj.ClassMeta, node) {
-		return
+		return true
 	}
 	if current := c.currentClassInstanceType; current != nil && current.ClassMeta != nil {
 		if obj.ClassMeta.ConstructorAccess == types.AccessProtected && instance != nil && classChainContains(current, instance, 0) {
-			return
+			return true
 		}
 	}
 	if obj.ClassMeta.ConstructorAccess == types.AccessPrivate {
@@ -4915,6 +4928,7 @@ func (c *Checker) checkConstructorVisibility(node *parser.NewExpression, ctor ty
 	} else {
 		c.addErrorWithCode(node, "TS2674", fmt.Sprintf("Constructor of class '%s' is protected and only accessible within the class declaration.", name))
 	}
+	return false
 }
 
 // hasTopLevelSpread reports whether an array literal spreads anything into

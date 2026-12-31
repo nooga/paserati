@@ -158,6 +158,10 @@ func (c *Checker) checkGenericTypeAliasStatement(node *parser.TypeAliasStatement
 			In:    param.IsIn,
 			Out:   param.IsOut,
 		}
+		if param.Constraint != nil {
+			c.constraintsToCome[typeParams[i]] = true
+			defer delete(c.constraintsToCome, typeParams[i])
+		}
 	}
 
 	// Create a new environment with type parameters available as TypeParameterType
@@ -177,6 +181,7 @@ func (c *Checker) checkGenericTypeAliasStatement(node *parser.TypeAliasStatement
 		// Handle constraint if present
 		if param.Constraint != nil {
 			constraintType := c.resolveTypeAnnotation(param.Constraint)
+			delete(c.constraintsToCome, typeParam)
 			if constraintType != nil {
 				typeParam.SetConstraint(constraintType)
 			}
@@ -1492,6 +1497,8 @@ func (c *Checker) checkForOfStatement(node *parser.ForOfStatement) {
 						elemTypes = append(elemTypes, at.ElementType)
 					} else if member == types.String {
 						elemTypes = append(elemTypes, types.String)
+					} else if _, isTuple := member.(*types.TupleType); isTuple || c.isSpreadableIterableType(member) {
+						elemTypes = append(elemTypes, c.getSpreadElementType(member))
 					}
 					// Skip undefined/null members (they're non-iterable but guarded at runtime)
 				}
@@ -1687,8 +1694,8 @@ func (c *Checker) checkObjectDestructuringInForLoop(node *parser.ObjectDestructu
 					propType = types.Any
 				}
 			} else if objType, ok := sourceType.(*types.ObjectType); ok {
-				if pt, exists := objType.Props()[propKey]; exists {
-					propType = pt
+				if pt, exists := c.resolveObjectMemberForDestructuring(objType, propKey); exists {
+					propType = c.withOptionalUndefined(objType, propKey, pt)
 				} else {
 					propType = types.Any
 				}
@@ -1704,8 +1711,10 @@ func (c *Checker) checkObjectDestructuringInForLoop(node *parser.ObjectDestructu
 		if prop.Default != nil {
 			c.visit(prop.Default)
 			defaultType := prop.Default.GetComputedType()
-			if defaultType != nil {
+			if defaultType != nil && propType == types.Any {
 				propType = defaultType
+			} else if defaultType != nil {
+				propType = c.typeWithPatternDefault(propType, defaultType)
 			}
 		}
 
