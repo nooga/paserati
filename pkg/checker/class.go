@@ -733,6 +733,7 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 				Index:      i,
 			}
 		}
+		c.classTypeParameters[typeParams[i]] = true
 		param.SetComputedType(&types.TypeParameterType{Parameter: typeParams[i]})
 	}
 
@@ -1366,6 +1367,7 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 	debugPrintf("// [Checker Class] Final pass: checking method bodies for class '%s'\n", className)
 
 	// Check all method bodies (including constructors, but excluding static and generic methods)
+	generic, stale := c.instCache.genericOf(instanceType), false
 	for _, method := range body.Methods {
 		if !method.IsStatic && method.Value != nil {
 			// Generic methods were already checked when their signature was
@@ -1391,8 +1393,11 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 			// Check the method body - but preserve the context established here
 			c.checkMethodBodyWithContext(method.Value)
 			c.ctorFunctionDepth = savedCtorDepth
-			c.refineMethodReturnType(instanceType, body, method)
+			stale = c.refineMethodReturnType(instanceType, generic, body, method) || stale
 		}
+	}
+	if stale {
+		c.refillInstances(generic)
 	}
 
 	// Instance property initializers were checked with `this` as any while
@@ -1454,7 +1459,11 @@ func readsThis(e parser.Node) bool {
 // return type its body was found to have. The method's signature is built
 // before bodies are checked, with an any return; this is tsc's inferred
 // return type for callers checked afterwards.
-func (c *Checker) refineMethodReturnType(owner *types.ObjectType, body *parser.ClassBody, method *parser.MethodDefinition) {
+//
+// With owner the body of generic, it reports whether the instances made of it
+// so far lack the change: they share only the members that mention none of its
+// type parameters.
+func (c *Checker) refineMethodReturnType(owner *types.ObjectType, generic *types.GenericType, body *parser.ClassBody, method *parser.MethodDefinition) (stale bool) {
 	if owner != nil && method != nil && method.Value != nil && method.Kind == "getter" && method.Value.ReturnTypeAnnotation == nil {
 		// An accessor property typed any before its getter body was checked
 		// takes the getter's inferred return type.
@@ -1463,45 +1472,46 @@ func (c *Checker) refineMethodReturnType(owner *types.ObjectType, body *parser.C
 			name, known = c.tryExtractConstantComputedPropertyName(ck.Expr)
 		}
 		if !known {
-			return
+			return false
 		}
 		// An annotated setter's parameter type is the write type; the
 		// property keeps it.
 		if owner.Props()[name] != types.Any || hasAnnotatedSetter(body, name, method.IsStatic) {
-			return
+			return false
 		}
 		if fnType, ok := method.Value.GetComputedType().(*types.ObjectType); ok && len(fnType.CallSigs()) == 1 {
 			if inferred := fnType.CallSigs()[0].ReturnType; inferred != nil && inferred != types.Any {
 				owner.Props()[name] = inferred
+				return generic != nil
 			}
 		}
-		return
+		return false
 	}
 	if owner == nil || method == nil || method.Value == nil || method.Kind != "method" ||
 		method.Value.ReturnTypeAnnotation != nil || len(method.Value.TypeParameters) > 0 {
-		return
+		return false
 	}
 	name, known := getMethodKeyString(method.Key)
 	if ck, isComputed := method.Key.(*parser.ComputedPropertyName); !known && isComputed {
 		name, known = c.tryExtractConstantComputedPropertyName(ck.Expr)
 	}
 	if !known {
-		return
+		return false
 	}
 	for _, m := range body.Methods {
 		if m != method && m.IsStatic == method.IsStatic && m.Kind == "method" {
 			if other, ok := getMethodKeyString(m.Key); ok && other == name {
-				return // overloads or duplicates: leave the declared signatures alone
+				return false // overloads or duplicates: leave the declared signatures alone
 			}
 		}
 	}
 	fnType, ok := method.Value.GetComputedType().(*types.ObjectType)
 	if !ok || len(fnType.CallSigs()) != 1 {
-		return
+		return false
 	}
 	inferred := fnType.CallSigs()[0].ReturnType
 	if inferred == nil || inferred == types.Any {
-		return
+		return false
 	}
 	// `return this` has the polymorphic this type in tsc: a method whose
 	// every return is a bare `this` gets it, as `m(): this` would. Other
@@ -1509,13 +1519,13 @@ func (c *Checker) refineMethodReturnType(owner *types.ObjectType, body *parser.C
 	// subclasses, so such methods keep the any return.
 	propType, ok := owner.Props()[name].(*types.ObjectType)
 	if !ok || len(propType.CallSigs()) != 1 || propType == fnType {
-		return
+		return false
 	}
 	if method.Value.Body != nil && !method.Value.IsGenerator && !method.Value.IsAsync && returnsOnlyThis(method.Value.Body) {
 		if sig := propType.CallSigs()[0]; sig.ReturnType == types.Any {
 			sig.ReturnType = &types.TypeParameterType{Parameter: types.PolymorphicThis}
 		}
-		return
+		return false
 	}
 	members := []types.Type{inferred}
 	if u, ok := inferred.(*types.UnionType); ok {
@@ -1523,12 +1533,21 @@ func (c *Checker) refineMethodReturnType(owner *types.ObjectType, body *parser.C
 	}
 	for _, m := range members {
 		if mo, ok := m.(*types.ObjectType); ok && mo.IsClassInstance() && (mo == owner || c.rel.IsAssignable(owner, mo)) {
-			return
+			return false
 		}
 	}
-	if sig := propType.CallSigs()[0]; sig.ReturnType == types.Any {
-		sig.ReturnType = inferred
+	sig := propType.CallSigs()[0]
+	if sig.ReturnType != types.Any {
+		return false
 	}
+	if generic == nil || !mentionsOneOf(inferred, generic.TypeParameters) {
+		sig.ReturnType = inferred
+		return false
+	}
+	refined := *sig
+	refined.ReturnType = inferred
+	owner.Props()[name] = types.NewFunctionType(&refined)
+	return true
 }
 
 // returnsOnlyThis reports whether a function body returns, and only ever
@@ -2265,7 +2284,7 @@ func (c *Checker) deferStaticMethodBodies(className string, body *parser.ClassBo
 		for _, method := range methods {
 			c.setClassContext(className, types.AccessContextStaticMethod)
 			c.checkMethodBodyWithContext(method.Value)
-			c.refineMethodReturnType(constructorType, body, method)
+			c.refineMethodReturnType(constructorType, nil, body, method)
 		}
 		c.checkStaticBlocks(className, body)
 	}

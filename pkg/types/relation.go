@@ -89,6 +89,11 @@ type Relation struct {
 	// (Foo<T> in its own body), or returns nil. The checker supplies it.
 	ResolveAliasRef func(*GenericTypeAliasForwardReference) Type
 
+	// KeepWidening reports whether widening leaves a type parameter as it is,
+	// as it does in tsc, rather than taking its constraint: those of the
+	// classes around the code being checked. The checker supplies it.
+	KeepWidening func(*TypeParameter) bool
+
 	// SubstituteNames is t with the type parameters by names replaced. The
 	// checker supplies it.
 	SubstituteNames func(t Type, by map[string]Type) Type

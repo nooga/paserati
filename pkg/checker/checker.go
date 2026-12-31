@@ -380,6 +380,7 @@ type Checker struct {
 	// type with its infer placeholders inferred from the check type's
 	// constraint (see baseConstraint).
 	conditionalTrueConstraints map[*types.ConditionalType]types.Type
+	classTypeParameters        map[*types.TypeParameter]bool                  // the type parameters classes declare
 	callOuterSubstitution      map[*types.TypeParameter]map[string]types.Type // the call being inferred: its type parameters' outer substitution
 	outerConstraints           map[outerConstraintKey]types.Type              // constraintOf's substituted constraints
 	apparentDepth              int                                            // > 0 while apparentContextualType takes base constraints
@@ -1020,6 +1021,7 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 		abstractClasses:            make(map[string]bool),
 		generatorFunctions:         make(map[string]bool),
 		resolvingTypeAliases:       make(map[string]bool),
+		classTypeParameters:        make(map[*types.TypeParameter]bool),
 	}
 	c.instCache.addLib(globalEnv.libGenerics)
 	c.rel.ExpandMapped = c.expandIfMappedType
@@ -1036,6 +1038,7 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 	c.rel.ResolveAliasRef = c.instantiateAliasReference
 	c.rel.WithThis = c.withThisFor
 	c.rel.SubstituteNames = c.substituteTypes
+	c.rel.KeepWidening = c.ofEnclosingClass
 	c.rel.ResolveTypeof = func(q *types.TypeofType) types.Type { return c.resolveTypeofTypeIfNeeded(q) }
 	return c
 }
@@ -3778,6 +3781,9 @@ func (c *Checker) visit(node parser.Node) {
 		// Add to inferred types - widen literal types for better inference
 		// This is especially important for generators where the return type becomes TReturn parameter
 		widenedReturnType := c.rel.GetWidenedType(actualReturnType)
+		if c.rel.KeepsTypeParameter(actualReturnType) {
+			widenedReturnType = actualReturnType
+		}
 		if c.inAsyncFunction && c.uncheckedReturns {
 			actualReturnType = c.getAwaitedType(actualReturnType)
 		}
