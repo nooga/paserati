@@ -54,6 +54,7 @@ func NewGlobalDeclarations() *GlobalDeclarations {
 func (c *Checker) SetSharedGlobals(g *GlobalDeclarations) {
 	c.sharedGlobals = g
 	c.instCache = g.instCache
+	c.instCache.addLib(c.builtinEnv.libGenerics)
 }
 
 // importSharedGlobals defines the registry's declarations in env (the global

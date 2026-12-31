@@ -37,6 +37,7 @@ func (e *Environment) cloneGlobal() *Environment {
 		withObjects:         []WithObject{},
 		narrowings:          maps.Clone(e.narrowings),
 		builtinNames:        maps.Clone(e.builtinNames),
+		libGenerics:         e.libGenerics,
 	}
 }
 

@@ -1,0 +1,18 @@
+declare const pl: PromiseLike<number>; const pl1: PromiseLike<string> = pl; const pl2: PromiseLike<number | string> = pl;
+declare const m: Map<string, number>; const m1: Map<string, string> = m; const m2: Map<number, number> = m; const m3: Map<string, number | string> = m;
+declare const s: Set<number>; const s1: Set<string> = s; const s2: Set<number | string> = s;
+declare const wm: WeakMap<{ a: 1 }, number>; const wm1: WeakMap<{ a: 1 }, string> = wm; const wm2: WeakMap<{ a: 1 }, number> = wm;
+declare const rm: ReadonlyMap<string, number>; const rm1: ReadonlyMap<string, string> = rm; const rm2: ReadonlyMap<string, number | string> = rm;
+declare const rs: ReadonlySet<number>; const rs1: ReadonlySet<string> = rs; const rs2: ReadonlySet<number | string> = rs;
+declare const it: Iterable<number>; const it1: Iterable<string> = it; const it2: Iterable<number | string> = it;
+declare const ir: Iterator<number>; const ir1: Iterator<string> = ir; const ir2: Iterator<number | string> = ir;
+declare const g: Generator<number, string, boolean>; const g1: Generator<string, string, boolean> = g; const g2: Generator<number, number, boolean> = g; const g3: Generator<number, string, string> = g; const g4: Generator<number | string, unknown, true> = g;
+declare const ag: AsyncGenerator<number, string, boolean>; const ag1: AsyncGenerator<string, string, boolean> = ag; const ag2: AsyncGenerator<number, number, boolean> = ag; const ag3: AsyncGenerator<number, string, string> = ag; const ag4: AsyncGenerator<number | string, unknown, true> = ag;
+declare const al: ArrayLike<number>; const al1: ArrayLike<string> = al; const al2: ArrayLike<number | string> = al;
+declare const aw: Awaited<Promise<number>>; const aw1: string = aw; const aw2: number = aw;
+declare const ws: WeakSet<{ a: 1 }>; const ws1: WeakSet<{ a: 2 }> = ws; const ws2: WeakSet<{ a: 1 }> = ws;
+declare const wr: WeakRef<{ a: 1 }>; const wr1: WeakRef<{ a: 2 }> = wr; const wr2: WeakRef<{ a: 1 }> = wr;
+declare const ai: AsyncIterable<number>; const ai1: AsyncIterable<string> = ai; const ai2: AsyncIterable<number | string> = ai;
+declare const ii: IterableIterator<number>; const ii1: IterableIterator<string> = ii; const ii2: IterableIterator<number | string> = ii;
+declare const ra: ReadonlyArray<number>; const ra1: ReadonlyArray<string> = ra; const ra2: ReadonlyArray<number | string> = ra;
+declare const rr: IteratorResult<number, string>; const rr1: IteratorResult<string, string> = rr; const rr2: IteratorResult<number | string, unknown> = rr;

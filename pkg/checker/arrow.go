@@ -30,7 +30,13 @@ func (c *Checker) checkArrowFunctionLiteral(node *parser.ArrowFunctionLiteral) {
 	originalEnv := c.setupFunctionEnvironment(ctx, paramTypes, paramNames, restParameterType, restParameterName, preliminarySignature, typeParamEnv)
 
 	// 3. Check function body and determine return type
-	finalReturnType := c.checkFunctionBody(ctx, preliminarySignature.ReturnType)
+	expectedReturnType := preliminarySignature.ReturnType
+	if rt, ok := c.immediateReturnContext[node]; ok {
+		delete(c.immediateReturnContext, node)
+		ctx.InferUnderContext = true
+		expectedReturnType, ctx.KeepBodyType = c.contextualBodyReturn(rt, node.IsAsync, false)
+	}
+	finalReturnType := c.checkFunctionBody(ctx, expectedReturnType)
 
 	// 4. Handle async arrow functions - wrap return type in Promise<T>
 	if node.IsAsync {

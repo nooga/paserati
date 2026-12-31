@@ -41,10 +41,6 @@ func (c *Checker) checkFunctionLiteral(node *parser.FunctionLiteral) {
 	}
 
 	// 1. Resolve parameters and signature
-	// FIXME: a function expression gets contextual parameter types but no
-	// contextual return type, so a generator expression passed where a
-	// Generator<0, 0, 1> is expected widens `return 0` (tsc keeps 0;
-	// generatorYieldContextualType).
 	if ctxTypes, ok := c.functionLiteralContext[node]; ok {
 		ctx.ContextualParameterTypes = ctxTypes
 		delete(c.functionLiteralContext, node)
@@ -67,14 +63,21 @@ func (c *Checker) checkFunctionLiteral(node *parser.FunctionLiteral) {
 
 	// Returns are contextually typed by a contextual return type, but not
 	// checked against it (see InferUnderContext).
+	var generatorContext types.Type
 	if rt, ok := c.functionLiteralReturnContext[node]; ok {
 		delete(c.functionLiteralReturnContext, node)
-		if node.ReturnTypeAnnotation == nil && !node.IsGenerator && !node.IsAsync {
+		if node.ReturnTypeAnnotation == nil {
 			expectedReturnTypeForBody = rt
+			if node.IsGenerator || node.IsAsync {
+				expectedReturnTypeForBody, ctx.KeepBodyType = c.contextualBodyReturn(rt, node.IsAsync, node.IsGenerator)
+			}
 			ctx.InferUnderContext = true
+			if node.IsGenerator {
+				generatorContext = rt
+			}
 		}
 	}
-	if node.IsGenerator {
+	if node.IsGenerator && !ctx.InferUnderContext {
 		// For generators, we want to check the body against the inner return type
 		if preliminarySignature.ReturnType != nil {
 			// If there's an explicit return type annotation, extract TReturn from Generator<T, TReturn, TNext>
@@ -88,13 +91,14 @@ func (c *Checker) checkFunctionLiteral(node *parser.FunctionLiteral) {
 	}
 
 	outerGeneratorAnnotation := c.currentGeneratorAnnotation
-	c.currentGeneratorAnnotation = nil
-	if node.IsGenerator {
+	outerGeneratorContext := c.currentGeneratorContext
+	c.currentGeneratorAnnotation, c.currentGeneratorContext = nil, generatorContext
+	if node.IsGenerator && !ctx.InferUnderContext {
 		c.currentGeneratorAnnotation = preliminarySignature.ReturnType
 		c.checkGeneratorAnnotation(node.ReturnTypeAnnotation, preliminarySignature.ReturnType, node.IsAsync)
 	}
 	finalReturnType := c.checkFunctionBody(ctx, expectedReturnTypeForBody)
-	c.currentGeneratorAnnotation = outerGeneratorAnnotation
+	c.currentGeneratorAnnotation, c.currentGeneratorContext = outerGeneratorAnnotation, outerGeneratorContext
 
 	// 4. Handle async generator functions (both flags) - wrap in AsyncGenerator<T, TReturn, TNext>
 	if node.IsAsync && node.IsGenerator {
@@ -176,8 +180,8 @@ func (c *Checker) createGeneratorType(returnType types.Type, yieldTypes []types.
 	// Determine the yield type (T) from collected yield expressions
 	var yieldType types.Type
 	if len(yieldTypes) == 0 {
-		// No yield expressions found, use undefined
-		yieldType = types.Undefined
+		// Nothing is yielded.
+		yieldType = types.Never
 	} else if len(yieldTypes) == 1 {
 		// Single yield type
 		yieldType = yieldTypes[0]
@@ -214,8 +218,8 @@ func (c *Checker) createAsyncGeneratorType(returnType types.Type, yieldTypes []t
 	// Determine the yield type (T) from collected yield expressions
 	var yieldType types.Type
 	if len(yieldTypes) == 0 {
-		// No yield expressions found, use undefined
-		yieldType = types.Undefined
+		// Nothing is yielded.
+		yieldType = types.Never
 	} else if len(yieldTypes) == 1 {
 		// Single yield type
 		yieldType = yieldTypes[0]

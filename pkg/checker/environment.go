@@ -26,6 +26,10 @@ type Environment struct {
 	typeAliases map[string]types.Type // Stores resolved types for type aliases
 	outer       *Environment          // Pointer to the enclosing environment
 
+	// libGenerics are, in the global environment, the generics the built-ins
+	// declare: complete from the start.
+	libGenerics []*types.GenericType
+
 	// --- Scope type tracking for var hoisting ---
 	isFunctionScope bool // True if this is a function scope (for var hoisting)
 	isClosure       bool // a function scope opened by a function expression or arrow
@@ -230,6 +234,9 @@ func NewGlobalEnvironment(initializers []builtins.BuiltinInitializer) *Environme
 		DefineTypeAlias: func(name string, typ types.Type) error {
 			if obj, ok := typ.(*types.ObjectType); ok && libInterfaceNames[name] {
 				nameLibType(obj, name)
+			}
+			if g, ok := typ.(*types.GenericType); ok {
+				env.libGenerics = append(env.libGenerics, g)
 			}
 			if !env.DefineTypeAlias(name, typ) {
 				return fmt.Errorf("type alias %s already defined", name)

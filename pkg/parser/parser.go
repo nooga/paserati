@@ -42,6 +42,12 @@ func debugPrint(format string, args ...interface{}) {
 
 // --- End Debug Flag ---
 
+// typeArgsOf are the type arguments written after an expression.
+type typeArgsOf struct {
+	of   Expression
+	args []Expression
+}
+
 // Parser takes a lexer and builds an AST.
 type Parser struct {
 	// funcTypeOptional is the optional-parameter flags of the most recent
@@ -170,6 +176,8 @@ type Parser struct {
 	// heritageTypeArgs are the type arguments of the instantiation expression
 	// last parsed in an `extends` clause.
 	heritageTypeArgs []Expression
+	// tagTypeArgs are the type arguments last parsed before a template.
+	tagTypeArgs typeArgsOf
 
 	// inStaticBlock is true directly inside a class static block (not within a
 	// nested function), where `return` has its own diagnostic.
@@ -6750,13 +6758,19 @@ func (p *Parser) parseTaggedTemplateInfix(left Expression) Expression {
 	if isOptionalChain(left) {
 		p.addError(p.curToken, "Tagged template cannot be used in optional chain.")
 	}
+	typeArgs := p.tagTypeArgs
+	p.tagTypeArgs = typeArgsOf{}
 	// Parse template literal starting at current TEMPLATE_START
 	tmpl := p.parseTemplateLiteral()
 	if tmpl == nil {
 		return nil
 	}
 	if tl, ok := tmpl.(*TemplateLiteral); ok {
-		return &TaggedTemplateExpression{Token: p.curToken, Tag: left, Template: tl}
+		tagged := &TaggedTemplateExpression{Token: p.curToken, Tag: left, Template: tl}
+		if typeArgs.of == left {
+			tagged.TypeArguments = typeArgs.args
+		}
+		return tagged
 	}
 	return nil
 }
@@ -13512,6 +13526,8 @@ func (p *Parser) parseGenericCallOrComparison(left Expression) Expression {
 			if p.inHeritage > 0 {
 				// `extends React.Component<P>`: the checker needs them.
 				p.heritageTypeArgs = tagArgs
+			} else if p.peekTokenIs(lexer.TEMPLATE_START) {
+				p.tagTypeArgs = typeArgsOf{left, tagArgs}
 			} else if p.tscDiagnostics && p.peekTokenIs(lexer.DOT) {
 				// tsc's parsePropertyAccessExpressionRest
 				p.addErrorWithCode(savedCur, "TS1477", "An instantiation expression cannot be followed by a property access.")

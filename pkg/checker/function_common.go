@@ -763,10 +763,20 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 		if inferred == nil {
 			inferred = types.Any
 		}
+		if ctx.IsAsync && !ctx.IsGenerator {
+			inferred = c.getAwaitedType(inferred)
+			if _, undefined, _ := nullishFacts(expectedReturnType); undefined && inferred == types.Void {
+				inferred = types.Undefined
+			}
+		}
 		// The inferred type stands in for the contextual one when it fits,
 		// unless it is any or the context still names type parameters being
 		// inferred: then the body's own type is what inference needs.
-		if lit, ok := inferred.(*types.LiteralType); ok && ctx.KeepBodyType {
+		if c.immediateBodies[ctx.Body] && isLiteralTypeForReport(inferred) {
+			// A function called where it is written has no contextual
+			// signature, so a literal it returns widens all the same.
+			inferred = c.rel.GetWidenedType(inferred)
+		} else if lit, ok := inferred.(*types.LiteralType); ok && ctx.KeepBodyType {
 			if !literalKeptByContext(lit, expectedReturnType) {
 				inferred = c.rel.GetWidenedType(lit)
 			}

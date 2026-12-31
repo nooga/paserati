@@ -579,6 +579,7 @@ type TaggedTemplateExpression struct {
 	BaseExpression              // Embed base for ComputedType
 	Token          *lexer.Token // token of the tag expression's first token (for position)
 	Tag            Expression   // the tag function/expression
+	TypeArguments  []Expression // type arguments between the two (tag<T>`...`)
 	Template       *TemplateLiteral
 }
 
