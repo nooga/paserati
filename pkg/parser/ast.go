@@ -3667,11 +3667,11 @@ type ClassDeclaration struct {
 	// SuperTypeArgs are the type arguments of a qualified superclass
 	// (`extends React.Component<P>`), which SuperClass leaves out.
 	SuperTypeArgs []Expression
-	Implements    []*Identifier // Interfaces this class implements
-	Body          *ClassBody    // Class body containing methods and properties
-	IsAbstract    bool          // true if this is an abstract class
-	Declare       bool          // true for `declare class` (ambient, type-only)
-	Decorators    []*Decorator  // Decorators applied to the class
+	Implements    []Expression // the types this class implements: names, qualified names and GenericTypeRefs
+	Body          *ClassBody   // Class body containing methods and properties
+	IsAbstract    bool         // true if this is an abstract class
+	Declare       bool         // true for `declare class` (ambient, type-only)
+	Decorators    []*Decorator // Decorators applied to the class
 	// Expression is the class expression the checker made this declaration
 	// of, nil for a class that was declared.
 	Expression *ClassExpression
@@ -3734,10 +3734,10 @@ type ClassExpression struct {
 	// SuperTypeArgs are the type arguments of a qualified superclass
 	// (`extends React.Component<P>`), which SuperClass leaves out.
 	SuperTypeArgs []Expression
-	Implements    []*Identifier // Interfaces this class implements
-	Body          *ClassBody    // Class body containing methods and properties
-	IsAbstract    bool          // true if this is an abstract class
-	Decorators    []*Decorator  // Decorators applied to the class
+	Implements    []Expression // the types this class implements: names, qualified names and GenericTypeRefs
+	Body          *ClassBody   // Class body containing methods and properties
+	IsAbstract    bool         // true if this is an abstract class
+	Decorators    []*Decorator // Decorators applied to the class
 }
 
 func (ce *ClassExpression) TokenLiteral() string { return ce.Token.Literal }

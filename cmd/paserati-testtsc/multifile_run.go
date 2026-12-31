@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path"
@@ -184,6 +186,7 @@ func runMultiJob(conformanceDir string, req workerReq, source string, resp *work
 			files = append(files, disk(vfsPath(units[i].Name)))
 		}
 	}
+	files = append(typeRootFiles(opts, disk), files...)
 	keys := unitKeySet(units)
 	// FIXME: JavaScript files are checked as TypeScript (no JSDoc types);
 	// an unchecked one (no checkJs) reports only its syntax errors.
@@ -239,6 +242,33 @@ func runMultiJob(conformanceDir string, req workerReq, source string, resp *work
 		}
 	}
 	resp.Actual = dedupeDiags(resp.Actual)
+}
+
+// typeRootFiles are the declaration files of the packages --types names, looked
+// up in the directories --typeRoots lists.
+func typeRootFiles(opts Options, disk func(string) string) []string {
+	var files []string
+	for _, name := range strings.Split(opts["types"], ",") {
+		if name = strings.TrimSpace(name); name == "" || name == "*" {
+			continue
+		}
+		for _, root := range strings.Split(opts["typeroots"], ",") {
+			if root = strings.TrimSpace(root); root == "" {
+				continue
+			}
+			dir := disk(vfsPath(path.Join(root, name)))
+			var pkg struct{ Types, Typings string }
+			if data, err := os.ReadFile(filepath.Join(dir, "package.json")); err == nil {
+				_ = json.Unmarshal(data, &pkg)
+			}
+			file := filepath.Join(dir, cmp.Or(pkg.Typings, pkg.Types, "index.d.ts"))
+			if info, err := os.Stat(file); err == nil && !info.IsDir() {
+				files = append(files, file)
+				break
+			}
+		}
+	}
+	return files
 }
 
 // rootedResolver resolves rooted specifiers (`/// <reference

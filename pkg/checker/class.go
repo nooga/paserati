@@ -989,7 +989,7 @@ func (c *Checker) mergeableInterface(node *parser.ClassDeclaration) *types.Gener
 }
 
 // createInstanceType builds an object type representing instances of the class
-func (c *Checker) createInstanceType(className string, body *parser.ClassBody, superClass parser.Expression, implements []*parser.Identifier) *types.ObjectType {
+func (c *Checker) createInstanceType(className string, body *parser.ClassBody, superClass parser.Expression, implements []parser.Expression) *types.ObjectType {
 	// Create class instance type with metadata
 	instanceType := types.NewClassInstanceType(className)
 	return c.createInstanceTypeInPlace(className, body, superClass, implements, instanceType)
@@ -997,7 +997,7 @@ func (c *Checker) createInstanceType(className string, body *parser.ClassBody, s
 
 // createInstanceTypeInPlace populates an existing ObjectType with class members
 // This allows pre-registering the type for self-referencing return types
-func (c *Checker) createInstanceTypeInPlace(className string, body *parser.ClassBody, superClass parser.Expression, implements []*parser.Identifier, instanceType *types.ObjectType) *types.ObjectType {
+func (c *Checker) createInstanceTypeInPlace(className string, body *parser.ClassBody, superClass parser.Expression, implements []parser.Expression, instanceType *types.ObjectType) *types.ObjectType {
 	// Set current instance type for use in method type inference
 	prevInstanceType := c.currentClassInstanceType
 	c.currentClassInstanceType = instanceType
@@ -1016,10 +1016,10 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 
 	// Handle interface implementations (registration only, validation deferred)
 	classNameNode := c.classNameNode
-	var interfaceNames []string
-	for _, iface := range implements {
-		interfaceNames = append(interfaceNames, iface.Value)
-		c.registerInterfaceImplementation(instanceType, iface.Value)
+	if instanceType.ClassMeta != nil {
+		for _, iface := range implements {
+			instanceType.ClassMeta.AddImplementedInterface(iface.String())
+		}
 	}
 
 	// Collect getters and setters to handle them specially
@@ -1333,11 +1333,11 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 	// Members must be assignable to the same members of the base class (TS2416).
 	c.recordClassMemberKinds(body, instanceType)
 	c.deferRelationCheck(func() {
-		c.checkClassMembersAgainstBase(className, body, instanceType)
+		c.checkClassMembersAgainstBase(className, classNameNode, body, instanceType)
 		c.checkClassIndexAgainstBase(classNameNode, body, instanceType)
 		c.checkMemberKindOverrides(className, instanceType)
-		for _, interfaceName := range interfaceNames {
-			c.checkImplementsClause(body, instanceType, interfaceName, classNameNode)
+		for _, iface := range implements {
+			c.checkImplementsClause(body, instanceType, iface, classNameNode)
 		}
 	})
 
@@ -2822,72 +2822,6 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 	}
 }
 
-// registerInterfaceImplementation registers that a class implements an interface (without validation)
-func (c *Checker) registerInterfaceImplementation(instanceType *types.ObjectType, interfaceName string) {
-	if checkerDebug {
-		debugPrintf("// [Checker Class] Registering interface implementation: %s implements %s\n", instanceType.GetClassName(), interfaceName)
-	}
-
-	// Check if interface exists
-	interfaceType, exists := c.env.ResolveType(interfaceName)
-	if !exists {
-		// An unresolvable implements target is reported where the clause is
-		// resolved (TS2304); qualified names are not resolved here (FIXME).
-		return
-	}
-
-	// Verify interfaceType is an interface (ObjectType without constructor signatures)
-	if _, ok := interfaceType.(*types.ObjectType); !ok {
-		return // a generic or merged interface: not modelled here
-	}
-
-	// Add interface to class metadata
-	if instanceType.ClassMeta != nil {
-		instanceType.ClassMeta.AddImplementedInterface(interfaceName)
-	}
-
-	// An implemented interface is no base type: the class does not get its
-	// members (it has to declare them), and an interface may extend the very
-	// class that implements it, which as a base would be a cycle.
-
-	if checkerDebug {
-		debugPrintf("// [Checker Class] Successfully registered interface implementation: %s implements %s\n", instanceType.GetClassName(), interfaceName)
-	}
-}
-
-// checkImplementsClause checks a class against one interface it implements.
-func (c *Checker) checkImplementsClause(body *parser.ClassBody, instanceType *types.ObjectType, interfaceName string, errNode parser.Node) {
-	if checkerDebug {
-		debugPrintf("// [Checker Class] Validating deferred interface implementation: %s implements %s\n", instanceType.GetClassName(), interfaceName)
-	}
-
-	// Check if interface exists (should exist since we registered it earlier)
-	interfaceType, exists := c.env.ResolveType(interfaceName)
-	if !exists {
-		// FIXME: qualified names in an implements clause are not resolved
-		// here; only a plain unresolvable name is reported.
-		if isPlainIdentifierName(interfaceName) && errNode != nil {
-			if _, _, isValue := c.env.Resolve(interfaceName); !isValue {
-				c.addErrorWithCode(errNode, errors.TS2304, fmt.Sprintf("Cannot find name '%s'.", interfaceName))
-			}
-		}
-		return
-	}
-
-	// Verify interfaceType is an interface
-	interfaceObjType, ok := interfaceType.(*types.ObjectType)
-	if !ok {
-		return // a generic or merged interface: not modelled here
-	}
-
-	// Now validate that the class actually implements the interface
-	c.validateInterfaceImplementation(body, instanceType, interfaceObjType, interfaceName, errNode)
-
-	if checkerDebug {
-		debugPrintf("// [Checker Class] Successfully validated interface implementation: %s implements %s\n", instanceType.GetClassName(), interfaceName)
-	}
-}
-
 // getClassInstanceType retrieves the instance type for a given class name
 func (c *Checker) getClassInstanceType(className string) *types.ObjectType {
 	// Try to resolve class type alias first
@@ -2994,80 +2928,6 @@ func (c *Checker) checkSuperExpression(node *parser.SuperExpression) {
 	if checkerDebug {
 		debugPrintf("// [Checker SuperExpr] Super expression type: %s\n", superInstanceType.String())
 	}
-}
-
-// validateInterfaceImplementation checks that a class properly implements an
-// interface. Like tsc's issueMemberSpecificError, a failure is reported on each
-// member of the class that does not fit (TS2416), and on the class (TS2420) only
-// when no member explains it.
-func (c *Checker) validateInterfaceImplementation(body *parser.ClassBody, classType *types.ObjectType, interfaceType *types.ObjectType, interfaceName string, errNode parser.Node) {
-	// `this` is a type parameter on both sides, as in checkInterfaceExtends:
-	// `next(): Impl` does not implement `next(): this`.
-	this := &types.TypeParameterType{Parameter: &types.TypeParameter{Name: "this", Constraint: classType}}
-	if seen, ok := c.withThisArgument(interfaceType, this).(*types.ObjectType); ok {
-		interfaceType = seen
-	}
-	compatible := func(classProperty, interfaceProperty types.Type) bool {
-		return c.isCompatibleWithInterfaceProperty(c.bindReceiver(classProperty, this), c.bindReceiver(interfaceProperty, this))
-	}
-	className := classType.GetClassName()
-	debugPrintf("// [Checker Class] Validating interface implementation: %s implements %s\n", className, interfaceName)
-
-	head := fmt.Sprintf("Class '%s' incorrectly implements interface '%s'.", className, interfaceName)
-	report := func(detail string) {
-		if c.reportMembersNotAssignable(className, interfaceName, body, classType, interfaceType, compatible) {
-			return
-		}
-		msg := head + "\n  " + detail
-		if errNode != nil {
-			c.addErrorWithCode(errNode, errors.TS2420, msg)
-		} else {
-			c.addErrorWithCode(nil, errors.TS2420, msg)
-		}
-	}
-
-	// Check that all interface properties are implemented
-	// The class's own members and its superclasses'.
-	classProps := make(map[string]types.Type, len(classType.Props()))
-	for _, base := range classType.Bases() {
-		if baseObj, ok := c.resolveStructural(base).(*types.ObjectType); ok && baseObj.IsClassInstance() {
-			for name, t := range baseObj.GetEffectiveProperties() {
-				classProps[name] = t
-			}
-		}
-	}
-	for name, t := range classType.Props() {
-		classProps[name] = t
-	}
-	for _, propName := range types.SortedPropertyNames(interfaceType.GetEffectiveProperties()) {
-		propType := interfaceType.GetEffectiveProperties()[propName]
-		classProperty, hasProp := classProps[propName]
-		if !hasProp {
-			if interfaceType.IsPropertyOptional(propName) {
-				continue
-			}
-			report(fmt.Sprintf("Property '%s' is missing in type '%s' but required in type '%s'.", propName, className, interfaceName))
-			return
-		}
-
-		// Check type compatibility - handle generic methods specially
-		if !compatible(classProperty, propType) {
-			report(fmt.Sprintf("Types of property '%s' are incompatible.", propName))
-			return
-		}
-	}
-
-	// Check that all interface call signatures are implemented
-	// For classes, this typically means checking methods
-	for _, interfaceSig := range interfaceType.CallSigs() {
-		// For method implementations, we need to check if the class has compatible methods
-		// This is a simplified check - a full implementation would need more sophisticated matching
-		if checkerDebug {
-			debugPrintf("// [Checker Class] Interface %s requires call signature: %s\n", interfaceName, interfaceSig.String())
-		}
-	}
-
-	debugPrintf("// [Checker Class] Interface implementation validation completed for %s implements %s\n", className, interfaceName)
 }
 
 // isCompatibleWithInterfaceProperty checks if a class property is compatible with an interface property
@@ -3509,9 +3369,10 @@ func (c *Checker) resolveTypeofInMembers(instance *types.ObjectType) {
 // addAmbientMethodSignatures adds the method signatures of an ambient class
 // (`declare class`, or a class in a `declare namespace`) as members: with no
 // implementations, the signatures are the methods, and repeated names are
-// overloads. Abstract and optional signatures are added by the caller.
+// overloads. So are those of another class whose implementation is missing
+// (TS2391). Abstract and optional signatures are added by the caller.
 func (c *Checker) addAmbientMethodSignatures(body *parser.ClassBody, static bool, target *types.ObjectType) {
-	if body == nil || body != c.ambientClassBody {
+	if body == nil {
 		return
 	}
 	var order []string
