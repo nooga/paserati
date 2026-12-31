@@ -34,8 +34,10 @@ func (w *WeakMapInitializer) InitTypes(ctx *TypeContext) error {
 	// Create WeakMap instance type with methods
 	// Note: WeakMap has no size, forEach, keys, values, entries (by ECMAScript design)
 	computeValueType := types.NewSimpleFunction([]types.Type{kType}, vType)
-	weakMapInstanceType := types.NewObjectType().
-		WithProperty("set", types.NewSimpleFunction([]types.Type{kType, vType}, weakMapType)).
+	weakMapInstanceType := types.NewObjectType()
+	// set returns the collection itself, for chaining.
+	weakMapInstanceType.
+		WithProperty("set", types.NewSimpleFunction([]types.Type{kType, vType}, weakMapInstanceType)).
 		WithProperty("get", types.NewSimpleFunction([]types.Type{kType}, types.NewUnionType(vType, types.Undefined))).
 		WithProperty("getOrInsert", types.NewSimpleFunction([]types.Type{kType, vType}, vType)).
 		WithProperty("getOrInsertComputed", types.NewSimpleFunction([]types.Type{kType, computeValueType}, vType)).
