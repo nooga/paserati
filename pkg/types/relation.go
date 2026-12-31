@@ -142,6 +142,10 @@ type query struct {
 	// expandingInstances counts, per generic, the lazily instantiated
 	// references to it (InstantiatedType) isAssignable is expanding.
 	expandingInstances map[*GenericType]int
+
+	// counterparts pairs the type parameters of the two generic signatures
+	// being related as written, both ways round (see pairTypeParameters).
+	counterparts map[*TypeParameter]*TypeParameter
 }
 
 // maxNestedQueries bounds the queries answered while others wait: past it a
