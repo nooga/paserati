@@ -86,6 +86,9 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 			c.sharedGlobals.mu.Lock()
 			ambientMod.shorthand = node.Shorthand && (!ambientMod.declared || ambientMod.shorthand)
 			ambientMod.declared = true
+			if module := reexportedModule(node.Body); module != "" {
+				ambientMod.reexports = module
+			}
 			c.sharedGlobals.mu.Unlock()
 		default:
 			nsType = types.NewNamespaceType(name)
@@ -583,6 +586,9 @@ func (c *Checker) checkNamespaceBodyStatement(stmt parser.Statement, nsType *typ
 	if exp, ok := stmt.(*parser.ExportDefaultDeclaration); ok && c.inAmbientNamespace {
 		c.checkAmbientDefaultExport(exp, nsType)
 		return
+	}
+	if exp, ok := stmt.(*parser.ExportNamedDeclaration); ok && c.inAmbientNamespace && exp.Declaration == nil && exp.Source == nil {
+		c.exportFromAmbientNamespace(exp, nsType)
 	}
 	exported := c.inAmbientNamespace
 	inner := stmt

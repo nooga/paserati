@@ -31,6 +31,9 @@ type GlobalDeclarations struct {
 	// ambient are the modules ambient module declarations declare, by name
 	// (see ambient_modules.go).
 	ambient map[string]*ambientModule
+	// lateAliases are exports that name an ambient module still to be
+	// declared.
+	lateAliases []lateAlias
 
 	// umd are the UMD globals (`export as namespace Name`) by name, with
 	// the value each stands for (see umd_globals.go).

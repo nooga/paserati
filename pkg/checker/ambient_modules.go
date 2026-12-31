@@ -1,6 +1,7 @@
 package checker
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/nooga/paserati/pkg/modules"
@@ -31,6 +32,17 @@ type ambientModule struct {
 	// (`declare module "m";`): its imports are all any.
 	shorthand bool
 	declared  bool
+	// reexports is the module this one is another name of: "events" for
+	// `declare module "node:events" { import e = require("events"); export = e }`.
+	reexports string
+}
+
+// lateAlias is an export of an ambient namespace, `export { x as y }`, where x
+// is a require of an ambient module that was not declared in full yet.
+type lateAlias struct {
+	ns     *types.NamespaceType
+	name   string
+	module string
 }
 
 // isShorthandAmbient reports whether the ambient module specifier resolves
@@ -77,7 +89,56 @@ func (g *GlobalDeclarations) AmbientExports(specifier string) map[string]types.T
 	if m == nil {
 		return nil
 	}
+	g.settleLateAliases()
 	return m.exports()
+}
+
+// settleLateAliases gives the exports that waited for an ambient module what
+// that module's `export =` names, where it is known by now.
+func (g *GlobalDeclarations) settleLateAliases() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lateAliases = slices.DeleteFunc(g.lateAliases, func(a lateAlias) bool {
+		m := g.ambient[a.module]
+		for seen := 0; m != nil && m.exportEquals == nil && m.reexports != "" && seen < len(g.ambient); seen++ {
+			m = g.ambient[m.reexports]
+		}
+		if m == nil || m.exportEquals == nil {
+			return false
+		}
+		entity := m.exportEquals
+		if m.exportEqualsValue != nil {
+			entity = m.exportEqualsValue
+		}
+		setNamespaceExport(a.ns, a.name, entity)
+		if ns, ok := m.exportEquals.(*types.NamespaceType); ok && ns != entity {
+			mergeNamespaceExport(a.ns, a.name, ns)
+		}
+		return true
+	})
+}
+
+// reexportedModule is the module that the body of an ambient module
+// declaration only hands on: `import x = require("m"); export = x`.
+func reexportedModule(body *parser.BlockStatement) string {
+	if body == nil {
+		return ""
+	}
+	required := map[string]string{}
+	exported := ""
+	for _, stmt := range body.Statements {
+		switch s := stmt.(type) {
+		case *parser.ImportEqualsDeclaration:
+			if s.Name != nil && s.Require != nil {
+				required[s.Name.Value] = s.Require.Value
+			}
+		case *parser.ExportAssignment:
+			if id, ok := s.Expression.(*parser.Identifier); ok {
+				exported = id.Value
+			}
+		}
+	}
+	return required[exported]
 }
 
 // onlyPatternDeclares reports whether specifier names an ambient module that a
@@ -112,9 +173,9 @@ func (g *GlobalDeclarations) patternAmbientModule(specifier string) *ambientModu
 }
 
 // exports lists the module's exports the way a checked module's record does:
-// one type per name, the value where there is one (a class's constructor,
-// whose instance type importedTypeAlias recovers), and export= with its
-// members.
+// one type per name, the constructor of a class (whose instance type
+// importedTypeAlias recovers), a pair where a type and a value share the
+// name, and export= with its members.
 func (m *ambientModule) exports() map[string]types.Type {
 	exports := make(map[string]types.Type, len(m.ns.TypeMembers)+len(m.ns.ValueShape.Props()))
 	addNamespace := func(ns *types.NamespaceType) {
@@ -123,8 +184,16 @@ func (m *ambientModule) exports() map[string]types.Type {
 				continue
 			}
 			if v, ok := ns.ValueShape.Props()[name]; ok {
-				if inner, isNs := t.(*types.NamespaceType); !isNs || inner.ValueShape != v {
-					t = v
+				if inner, isNs := t.(*types.NamespaceType); isNs {
+					if inner.ValueShape != v {
+						// `function test()` with `namespace test {...}`.
+						t = &types.ExportPair{Value: v, Type: importedTypeAlias(v), Namespace: inner}
+					}
+				} else if importedTypeAlias(v) == t {
+					t = v // a class
+				} else {
+					// `interface Stream<W> {...}` with `const Stream: {...}`.
+					t = &types.ExportPair{Value: v, Type: t}
 				}
 			}
 			exports[name] = t
@@ -134,6 +203,20 @@ func (m *ambientModule) exports() map[string]types.Type {
 				exports[name] = v
 			}
 		}
+		for name, merged := range ns.Merged {
+			// A function or class exported with the namespace of its name.
+			if t := exports[name]; t != nil {
+				if pair, ok := t.(*types.ExportPair); ok && pair.Namespace != nil {
+					continue
+				}
+				exports[name] = &types.ExportPair{Value: importedValue(t), Type: importedTypeAlias(t), Namespace: merged}
+			}
+		}
+	}
+	if ns, ok := m.exportEquals.(*types.NamespaceType); ok {
+		// Before what the module declares besides, and before the members of
+		// the value, which are the same ones as values only.
+		addNamespace(ns)
 	}
 	addNamespace(m.ns)
 	if m.exportEquals != nil {
@@ -151,9 +234,6 @@ func (m *ambientModule) exports() map[string]types.Type {
 					exports[name] = obj.Props()[name]
 				}
 			}
-		}
-		if ns, ok := m.exportEquals.(*types.NamespaceType); ok {
-			addNamespace(ns)
 		}
 	}
 	return exports
@@ -241,6 +321,49 @@ func bindImported(env *Environment, name string, t types.Type) {
 func setNamespaceExport(ns *types.NamespaceType, name string, t types.Type) {
 	ns.TypeMembers[name] = importedTypeAlias(t)
 	ns.ValueShape.SetProperty(name, importedValue(t))
+}
+
+// mergeNamespaceExport records that the member name of ns is a namespace too.
+func mergeNamespaceExport(ns *types.NamespaceType, name string, merged *types.NamespaceType) {
+	if ns.Merged == nil {
+		ns.Merged = map[string]*types.NamespaceType{}
+	}
+	ns.Merged[name] = merged
+}
+
+// exportFromAmbientNamespace handles `export { a, b as c }` in the body of an
+// ambient namespace.
+func (c *Checker) exportFromAmbientNamespace(n *parser.ExportNamedDeclaration, ns *types.NamespaceType) {
+	for _, spec := range n.Specifiers {
+		s, ok := spec.(*parser.ExportNamedSpecifier)
+		if !ok {
+			continue
+		}
+		local, exported := exportSpecifierName(s.Local), exportSpecifierName(s.Exported)
+		if exported == "" {
+			exported = local
+		}
+		if local == "" {
+			continue
+		}
+		t, isType := c.env.ResolveType(local)
+		v, _, isValue := c.env.Resolve(local)
+		if module := c.env.ResolveRequireAlias(local); module != "" && t == types.Any && c.sharedGlobals != nil {
+			g := c.sharedGlobals
+			g.mu.Lock()
+			g.lateAliases = append(g.lateAliases, lateAlias{ns: ns, name: exported, module: module})
+			g.mu.Unlock()
+		}
+		if isType && t != nil {
+			ns.TypeMembers[exported] = t
+		}
+		if isValue && v != nil {
+			ns.ValueShape.SetProperty(exported, v)
+		}
+		if merged := c.env.ResolveMergedNamespace(local); merged != nil {
+			mergeNamespaceExport(ns, exported, merged)
+		}
+	}
 }
 
 // checkAmbientModuleStatement handles the statements of an ambient module
