@@ -155,6 +155,13 @@ func (c *Checker) fallBackToConstraints(solution map[*types.TypeParameter]types.
 // `{ length: number }`).
 // `this` in the constraint's members is the argument.
 func (c *Checker) satisfiesConstraint(arg, constraint types.Type) bool {
+	// For instances of one generic `this` is the same argument on both
+	// sides: bound, the constraint would no longer relate by its arguments.
+	if ao, ok := arg.(*types.ObjectType); ok && ao.Instantiates != nil {
+		if co, ok := c.resolveStructural(constraint).(*types.ObjectType); ok && co.Instantiates == ao.Instantiates && c.rel.IsAssignable(ao, co) {
+			return true
+		}
+	}
 	constraint = c.withThisArgument(constraint, arg)
 	if c.isAssignableWithExpansion(arg, constraint) {
 		return true
