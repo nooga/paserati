@@ -1038,6 +1038,9 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		if sourceTypeParam.Parameter == targetTypeParam.Parameter {
 			return true
 		}
+		if r.counterparts[sourceTypeParam.Parameter] == targetTypeParam.Parameter {
+			return true
+		}
 
 		// Fallback: compare by name if they're different instances
 		sourceName := sourceTypeParam.Parameter.Name
@@ -1504,6 +1507,58 @@ func (r *Relation) isSignatureAssignableImpl(source, target *Signature, tolerate
 	return r.signatureRelated(source, target, tolerateVoidSourceReturn, notCallback)
 }
 
+// pairTypeParameters makes the type parameters of source and target, two
+// generic signatures with as many each, relate to each other until the
+// function it returns is called: `<U>() => IOption<U>` is a
+// `<B>() => IOption<B>`. A parameter goes with the one that has the type of the
+// same argument, else with the one declared in the same place.
+func (r *Relation) pairTypeParameters(source, target *Signature) func() {
+	if slices.Equal(source.TypeParameters, target.TypeParameters) {
+		return func() {}
+	}
+	saved := r.counterparts
+	r.counterparts = maps.Clone(saved)
+	if r.counterparts == nil {
+		r.counterparts = make(map[*TypeParameter]*TypeParameter)
+	}
+	left := slices.Clone(source.TypeParameters)
+	free := slices.Clone(target.TypeParameters)
+	pair := func(s, t *TypeParameter) {
+		i, j := slices.Index(left, s), slices.Index(free, t)
+		if s == nil || t == nil || i < 0 || j < 0 {
+			return
+		}
+		left[i], free[j] = nil, nil
+		r.counterparts[s], r.counterparts[t] = t, s
+	}
+	for i := range min(len(source.ParameterTypes), len(target.ParameterTypes)) {
+		s, ok1 := source.ParameterTypes[i].(*TypeParameterType)
+		t, ok2 := target.ParameterTypes[i].(*TypeParameterType)
+		if ok1 && ok2 {
+			pair(s.Parameter, t.Parameter)
+		}
+	}
+	for i, s := range source.TypeParameters {
+		pair(s, target.TypeParameters[i])
+	}
+	// What target's parameter may be has to be allowed for source's.
+	for _, sp := range source.TypeParameters {
+		tp := r.counterparts[sp]
+		if sp == nil || tp == nil {
+			continue
+		}
+		allowed := typeParameterConstraint(&TypeParameterType{Parameter: sp})
+		if allowed == nil {
+			continue
+		}
+		if given := typeParameterConstraint(&TypeParameterType{Parameter: tp}); given == nil || !r.isAssignable(given, allowed) {
+			delete(r.counterparts, sp)
+			delete(r.counterparts, tp)
+		}
+	}
+	return func() { r.counterparts = saved }
+}
+
 // callbackMode tells how signatureRelated relates two signatures that are the
 // types of a callback parameter (tsc's SignatureCheckMode).
 type callbackMode int
@@ -1530,7 +1585,8 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 	case len(source.TypeParameters) > 0 && len(source.TypeParameters) == len(target.TypeParameters) && sigMentionsGenericInstance(source):
 		// Both generic over recursive generic instances: substituting
 		// either way can expand without end, so the signatures are related
-		// as written (type parameters of one name relate).
+		// as written, each type parameter standing for its counterpart.
+		defer r.pairTypeParameters(source, target)()
 	case callback == notCallback && (len(target.TypeParameters) == 0 || !sigMentionsGenericInstance(source)):
 		var subs map[*TypeParameter]Type
 		target, subs = canonicalSignature(target)
