@@ -42,6 +42,12 @@ func (c *Checker) settleHoistedQueries(env *Environment, statements []parser.Sta
 			for _, v := range declarators {
 				if v.TypeAnnotation != nil && v.Name != nil {
 					s.binding(env, v.Name.Value)
+					// The name keeps the declared type (declaredVarType).
+					if t := v.Name.GetComputedType(); t != nil {
+						if settled := s.settle(t, 0); settled != t {
+							v.Name.SetComputedType(settled)
+						}
+					}
 				}
 			}
 		}

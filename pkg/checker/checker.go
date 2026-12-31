@@ -574,6 +574,9 @@ type Checker struct {
 	// parameter (FunctionCheckContext.KeepBodyType).
 	returnsOfParameter bool
 
+	// restArity is the number of arguments given for the rest parameters whose
+	// types are being inferred (`...a: T`).
+	restArity map[*types.TypeParameter]int
 	// inferContra: inference is in a parameter of a function type.
 	inferContra bool
 	// funcLitVariables maps a top-level function expression initializer to
@@ -2444,6 +2447,11 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	// that were deferred during Pass 1. This ensures type predicate functions and
 	// other hoisted functions are available for narrowing in class methods.
 	c.deferMethodBodies = false
+	if len(c.lateReturns) > 0 {
+		// Queries of functions whose return types are inferred.
+		c.resolveDeferredTypeofMembers(false)
+		c.settleHoistedQueries(globalEnv, program.Statements)
+	}
 	if len(c.deferredMethodBodies) > 0 {
 		debugPrintf("\n// --- Checker - Pass 2.5: Deferred Class Method Body Checking ---\n")
 		for _, deferred := range c.deferredMethodBodies {
@@ -2658,7 +2666,11 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 
 		// Define function itself within its scope for recursion (using initial signature)
 		if funcLit.Name != nil {
-			funcEnv.Define(funcLit.Name.Value, funcObjectType, false) // Ignore error if already defined (e.g. hoisted)
+			self := types.Type(funcObjectType)
+			if len(globalEnv.GetPendingOverloads(funcLit.Name.Value)) > 0 {
+				self, _, _ = globalEnv.Resolve(funcLit.Name.Value) // its overloads
+			}
+			funcEnv.Define(funcLit.Name.Value, self, false) // Ignore error if already defined (e.g. hoisted)
 		}
 
 		// Visit Body
@@ -2734,6 +2746,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		// Create the FINAL ObjectType with updated signature
 		finalSignature := &types.Signature{
 			TypeParameters:    funcSignature.TypeParameters,
+			ThisType:          funcSignature.ThisType,
 			ParameterNames:    funcSignature.ParameterNames,
 			ParameterTypes:    funcSignature.ParameterTypes,
 			ReturnType:        c.withPredicate(actualReturnType),
@@ -3111,6 +3124,15 @@ func (c *Checker) resolveTypeofInType(t types.Type) types.Type {
 			return types.NewUnionType(resolvedTypes...)
 		}
 
+	case *types.InstantiatedType:
+		args := make([]types.Type, len(typ.TypeArguments))
+		for i, arg := range typ.TypeArguments {
+			args[i] = c.resolveTypeofInType(arg)
+		}
+		if !slices.Equal(args, typ.TypeArguments) {
+			return types.NewInstantiatedType(typ.Generic, args)
+		}
+
 		// Add more cases as needed for other composite types
 	}
 
@@ -3148,6 +3170,9 @@ func (c *Checker) containsUnresolvedTypeofType(t types.Type) bool {
 				return true
 			}
 		}
+
+	case *types.InstantiatedType:
+		return slices.ContainsFunc(typ.TypeArguments, c.containsUnresolvedTypeofType)
 
 		// Add more cases as needed for other composite types
 	}
@@ -5863,14 +5888,14 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		// A tuple constraint makes the literal a tuple (zod's
 		// tuple<T extends readonly [SomeType, ...SomeType[]]>(items: T)
 		// infers [ZodString, ZodNumber]); an array one leaves it an array.
-		if _, isParam := context.ExpectedType.(*types.TypeParameterType); isParam {
+		if param, isParam := context.ExpectedType.(*types.TypeParameterType); isParam {
 			apparent := c.apparentContextualType(context.ExpectedType)
 			if ro, ok := apparent.(*types.ReadonlyType); ok {
 				apparent = ro.InnerType
 			}
 			if _, isTuple := apparent.(*types.TupleType); isTuple {
 				context = context.retyped(apparent)
-			} else if hintsTuple(apparent) {
+			} else if param.Spread || hintsTuple(apparent) {
 				c.markContextuallyTypedFunction(node, context.ExpectedType)
 				c.checkTupleHintedLiteral(node.(*parser.ArrayLiteral))
 				return

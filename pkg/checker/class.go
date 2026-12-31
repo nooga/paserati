@@ -2003,6 +2003,9 @@ func (c *Checker) inferMethodType(method *parser.MethodDefinition) types.Type {
 		IsVariadic:        isVariadic,
 		RestParameterType: restParameterType,
 	}
+	if params := method.Value.Parameters; len(params) > 0 && params[0].IsThis && params[0].TypeAnnotation != nil {
+		signature.ThisType = c.resolveTypeAnnotation(params[0].TypeAnnotation)
+	}
 
 	return types.NewFunctionType(signature)
 }

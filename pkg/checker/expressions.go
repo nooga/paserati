@@ -2036,7 +2036,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 					if resultType == types.Never {
 						if obj.IsCallable() || obj.IsConstructable() {
 							// Check for function prototype methods if this is a callable object
-							if methodType := c.strictCallApplyType(obj, propertyName); methodType != nil {
+							if methodType := c.strictBindCallApplyType(obj, propertyName); methodType != nil {
 								resultType = methodType
 							} else if methodType := c.env.GetPrimitivePrototypeMethodType("function", propertyName); methodType != nil {
 								resultType = methodType

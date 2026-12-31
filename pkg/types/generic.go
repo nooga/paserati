@@ -45,6 +45,9 @@ type TypeParameterType struct {
 	// ThisOf is, for `this` in an interface's declaration, the interface:
 	// what `this` is known to be there (tsc's constraint of a this type).
 	ThisOf *ObjectType
+	// Spread tells that it was written `[...T]`, which is T but has an array
+	// literal it is inferred from be a tuple.
+	Spread bool
 }
 
 func (t *TypeParameterType) String() string {

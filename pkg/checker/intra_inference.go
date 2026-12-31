@@ -95,7 +95,7 @@ func (c *Checker) fixParameters(inf *argInference, fn parser.Expression, t types
 	}
 	sig := obj.CallSigs()[0]
 	c.inferFromAnnotations(inf, fn, sig)
-	params := &types.Signature{ParameterTypes: unannotatedOf(fn, sig.ParameterTypes), RestParameterType: sig.RestParameterType}
+	params := &types.Signature{ParameterTypes: unannotatedOf(fn, &types.Signature{ParameterTypes: sig.ParameterTypes}), RestParameterType: sig.RestParameterType}
 	mentioned := &types.ObjectType{CallSignatures: []*types.Signature{params}}
 	for _, tp := range inf.params {
 		t, known := inf.solution[tp]
@@ -195,7 +195,7 @@ func (c *Checker) annotatedCallbackInferences(sig *types.Signature, args []parse
 		if params, _ := functionParameters(arg); !ok || len(obj.CallSigs()) != 1 || len(params) == 0 {
 			return nil
 		}
-		taken = append(taken, unannotatedOf(arg, obj.CallSigs()[0].ParameterTypes)...)
+		taken = append(taken, unannotatedOf(arg, obj.CallSigs()[0])...)
 		callbacks.ParameterTypes = append(callbacks.ParameterTypes, sig.ParameterTypes[i])
 		got = append(got, argTypes[i])
 	}
@@ -204,12 +204,17 @@ func (c *Checker) annotatedCallbackInferences(sig *types.Signature, args []parse
 	}
 	mentioned := &types.ObjectType{CallSignatures: []*types.Signature{{ParameterTypes: taken}}}
 	var wider map[*types.TypeParameter]types.Type
+	var constraints []TypeParameterConstraint
 	for tp, t := range solved {
 		if types.MentionsAnyTypeParameter(mentioned, map[*types.TypeParameter]types.Type{tp: nil}) {
 			continue
 		}
 		if wider == nil {
-			wider = c.solveTypeParameterConstraints(c.collectTypeParameterConstraints(callbacks, got))
+			constraints = c.collectTypeParameterConstraints(callbacks, got)
+			wider = c.solveTypeParameterConstraints(constraints)
+		}
+		if isRestCandidate(constraints, tp) && !c.rel.IsAssignable(t, wider[tp]) {
+			continue // see preferRestCandidates
 		}
 		if w, ok := wider[tp]; ok && (mentionsParameter(w) || !c.rel.IsAssignable(t, w) || c.rel.IsAssignable(w, t)) {
 			delete(wider, tp)
@@ -223,20 +228,27 @@ func (c *Checker) annotatedCallbackInferences(sig *types.Signature, args []parse
 	return wider
 }
 
-// unannotatedOf are the parameter types of fn's contextual signature that a
-// parameter of fn without a type takes.
-func unannotatedOf(fn parser.Expression, context []types.Type) []types.Type {
-	params, _ := functionParameters(fn)
+// unannotatedOf are the types of context, the contextual signature of fn, that
+// a parameter of fn without a type takes.
+func unannotatedOf(fn parser.Expression, context *types.Signature) []types.Type {
+	params, rest := functionParameters(fn)
 	var taken []types.Type
 	i := 0
 	for _, p := range params {
 		if p == nil || p.IsThis {
 			continue
 		}
-		if p.TypeAnnotation == nil && i < len(context) {
-			taken = append(taken, context[i])
+		if p.TypeAnnotation == nil {
+			if i < len(context.ParameterTypes) {
+				taken = append(taken, context.ParameterTypes[i])
+			} else if context.RestParameterType != nil {
+				taken = append(taken, context.RestParameterType)
+			}
 		}
 		i++
+	}
+	if rest != nil && rest.TypeAnnotation == nil && context.RestParameterType != nil {
+		taken = append(taken, context.RestParameterType)
 	}
 	return taken
 }

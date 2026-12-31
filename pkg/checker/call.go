@@ -1456,6 +1456,8 @@ func (c *Checker) collectTypeParameterConstraintsPhase1(sig *types.Signature, ar
 		constraints = append(constraints, c.collectConstraintsFromType(sig.ThisType, c.callReceiver)...)
 	}
 
+	defer c.noteRestArity(sig, argTypes)()
+
 	// For each parameter, if it contains type parameters, create constraints based on the argument type
 	for i, paramType := range sig.ParameterTypes {
 		if i >= len(argTypes) || argTypes[i] == nil {
@@ -1975,6 +1977,9 @@ type TypeParameterConstraint struct {
 	InferredType  types.Type
 	Confidence    int // Higher = more confident
 	Combine       bool
+	// Rest marks the tuple of a callback's parameters, inferred for the type
+	// of a rest parameter: `(...a: A) => R` against `(x: number) => R`.
+	Rest bool
 }
 
 type constraintTypePair struct {
@@ -1988,6 +1993,8 @@ func (c *Checker) collectTypeParameterConstraints(sig *types.Signature, argTypes
 	if sig.ThisType != nil && c.callReceiver != nil {
 		constraints = append(constraints, c.collectConstraintsFromType(sig.ThisType, c.callReceiver)...)
 	}
+
+	defer c.noteRestArity(sig, argTypes)()
 
 	// For each parameter, if it contains type parameters, create constraints based on the argument type
 	for i, paramType := range sig.ParameterTypes {
@@ -2384,11 +2391,14 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 	case *types.TupleType:
 		// Tuple [A, B, C] matched against tuple [X, Y, Z]
 		if aTuple, isTuple := argType.(*types.TupleType); isTuple {
-			if pairs := variadicPairs(pType, aTuple); pairs != nil {
+			if pairs := c.variadicPairs(pType, aTuple); pairs != nil {
 				for _, p := range pairs {
 					constraints = append(constraints, c.collectConstraintsFromTypeSeen(p[0], p[1], seen)...)
 				}
 				return constraints
+			}
+			if pType.Variadic != nil {
+				return constraints // which spread takes what is not known
 			}
 			// Match element-by-element
 			minLen := len(pType.ElementTypes)
@@ -2465,12 +2475,7 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 				c.inferContra = !c.inferContra
 				// `(...a: A) => R` against `(x: number, y: string) => R`: A is
 				// the tuple of the parameters left for it.
-				if rest, ok := pSig.RestParameterType.(*types.TypeParameterType); ok {
-					expanded := withTupleRestExpanded(c.baseSignature(aSig))
-					if left := restTypeAt(expanded, min(len(pSig.ParameterTypes), len(expanded.ParameterTypes))); !sameTypeParameter(left, rest) {
-						constraints = append(constraints, c.collectConstraintsFromTypeSeen(rest, left, seen)...)
-					}
-				}
+				constraints = append(constraints, c.restConstraints(pSig, aSig, seen)...)
 
 				// Collect constraints from return type (covariant)
 				if pSig.ReturnType != nil && aSig.ReturnType != nil {
@@ -2879,6 +2884,7 @@ func (c *Checker) solveTypeParameterConstraints(constraints []TypeParameterConst
 	for tp, ns := range nullables {
 		bestTypes[tp] = append(bestTypes[tp], ns...)
 	}
+	c.preferRestCandidates(constraints, bestTypes)
 
 	// Convert best constraints to solution
 	for typeParam, inferredTypes := range bestTypes {
@@ -4234,64 +4240,6 @@ func constrainedTypeParams(tps []*types.TypeParameter) map[*types.TypeParameter]
 	return m
 }
 
-// strictCallApplyType types fn.call and fn.apply by fn's signature, as
-// tsc's CallableFunction does under strictBindCallApply: call takes the
-// receiver and then fn's parameters, apply the receiver and a tuple of
-// them. Only a single non-generic call signature is modelled; anything
-// else keeps Function's methods.
-func (c *Checker) strictCallApplyType(fn *types.ObjectType, name string) types.Type {
-	if !c.strictBindCallApply || (name != "call" && name != "apply") {
-		return nil
-	}
-	sigs := fn.CallSigs()
-	if len(sigs) != 1 || len(sigs[0].TypeParameters) > 0 || sigs[0].IsVariadic && sigs[0].RestParameterType == nil {
-		return nil
-	}
-	sig := sigs[0]
-	if sig.RestParameterType != nil {
-		if _, isArray := sig.RestParameterType.(*types.ArrayType); !isArray {
-			return nil // a generic rest (`...args: A`) is not modelled
-		}
-	}
-	thisType := sig.ThisType
-	if thisType == nil {
-		thisType = types.Any
-	}
-	ret := sig.ReturnType
-	if ret == nil {
-		ret = types.Any
-	}
-	params := sig.ParameterTypes
-	optional := make([]bool, len(params))
-	copy(optional, sig.OptionalParams)
-	if name == "call" {
-		return types.NewFunctionType(&types.Signature{
-			ParameterNames:    append([]string{"thisArg"}, sig.ParameterNames...),
-			ParameterTypes:    append([]types.Type{thisType}, params...),
-			OptionalParams:    append([]bool{false}, optional...),
-			RestParameterType: sig.RestParameterType,
-			IsVariadic:        sig.IsVariadic,
-			ReturnType:        ret,
-		})
-	}
-	tuple := &types.TupleType{ElementTypes: append([]types.Type(nil), params...), OptionalElements: optional}
-	if r, ok := sig.RestParameterType.(*types.ArrayType); ok {
-		tuple.RestElementType = r.ElementType
-	}
-	allOptional := true
-	for i := range params {
-		if !optional[i] {
-			allOptional = false
-		}
-	}
-	return types.NewFunctionType(&types.Signature{
-		ParameterNames: []string{"thisArg", "args"},
-		ParameterTypes: []types.Type{thisType, tuple},
-		OptionalParams: []bool{false, allOptional},
-		ReturnType:     ret,
-	})
-}
-
 // isAnyConstrainedAccess reports whether t is an indexed access into a type
 // parameter that its base constraint makes any.
 func (c *Checker) isAnyConstrainedAccess(t types.Type) bool {
@@ -4480,13 +4428,16 @@ func (c *Checker) checkCallThisContext(node *parser.CallExpression, callee types
 		return
 	}
 	sig := fn.CallSigs()[0]
-	if sig.ThisType == nil || len(sig.TypeParameters) > 0 || c.typeContainsTypeParameter(sig.ThisType) {
+	if sig.ThisType == nil || sig.ThisType == types.Void || len(sig.TypeParameters) > 0 || c.typeContainsTypeParameter(sig.ThisType) {
 		return
 	}
 	var errorNode parser.Node = node
 	thisArg := receiver
 	if object := calleeReceiver(node.Function); object != nil {
 		errorNode = object
+		if _, isSuper := object.(*parser.SuperExpression); isSuper && c.currentThisType != nil {
+			thisArg = c.currentThisType
+		}
 	} else {
 		thisArg = types.Void
 	}
@@ -4496,7 +4447,7 @@ func (c *Checker) checkCallThisContext(node *parser.CallExpression, callee types
 	if c.isAssignableWithExpansion(thisArg, sig.ThisType) {
 		return
 	}
-	c.addErrorWithCode(errorNode, errors.TS2684, fmt.Sprintf("The 'this' context of type '%s' is not assignable to method's 'this' of type '%s'.", thisArg.String(), sig.ThisType.String()))
+	c.addErrorAtStart(errorNode, errors.TS2684, fmt.Sprintf("The 'this' context of type '%s' is not assignable to method's 'this' of type '%s'.", thisArg.String(), sig.ThisType.String()))
 }
 
 // substituteThis substitutes into a signature's `this` parameter type, which

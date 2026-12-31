@@ -572,7 +572,10 @@ func (c *Checker) setupFunctionEnvironment(ctx *FunctionCheckContext, paramTypes
 
 	// Define function itself for recursion if allowed and named
 	if ctx.AllowSelfReference && ctx.FunctionName != "<anonymous>" {
-		tempFuncTypeForRecursion := types.NewFunctionType(preliminarySignature)
+		tempFuncTypeForRecursion := types.Type(types.NewFunctionType(preliminarySignature))
+		if len(originalEnv.GetPendingOverloads(ctx.FunctionName)) > 0 {
+			tempFuncTypeForRecursion, _, _ = originalEnv.Resolve(ctx.FunctionName) // its overloads
+		}
 		if !funcEnv.Define(ctx.FunctionName, tempFuncTypeForRecursion, false) {
 			// This might happen if a param has the same name - parser should likely prevent this
 			debugPrintf("// [Checker Function Common] WARNING: function name '%s' conflicts with a parameter\n", ctx.FunctionName)
