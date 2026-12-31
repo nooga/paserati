@@ -193,7 +193,7 @@ func (c *Checker) checkGenericTypeAliasStatement(node *parser.TypeAliasStatement
 					constraint, node := typeParam.Constraint, param.DefaultType
 					check := func() {
 						if !c.satisfiesTypeArgConstraint(defaultType, constraint)() {
-							c.addError(node, fmt.Sprintf("default type '%s' does not satisfy constraint '%s'", defaultType.String(), constraint.String()))
+							c.reportTypeParamDefault(node, defaultType, constraint)
 						}
 					}
 					if c.awaitsUndeclaredAlias(defaultType) {
@@ -787,9 +787,7 @@ func (c *Checker) checkGenericInterfaceDeclaration(node *parser.InterfaceDeclara
 				}
 				typeParam.Default = defaultType
 
-				if typeParam.Constraint != nil && !c.satisfiesTypeArgConstraint(defaultType, typeParam.Constraint)() {
-					c.addError(param.DefaultType, fmt.Sprintf("default type '%s' does not satisfy constraint '%s'", defaultType.String(), typeParam.Constraint.String()))
-				}
+				c.deferTypeParamDefaultCheck(param.DefaultType, defaultType, typeParam.Constraint)
 			}
 		}
 	}

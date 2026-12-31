@@ -156,6 +156,11 @@ func (c *Checker) resolveStructural(t types.Type) types.Type {
 // primitives, type parameters, ...), in which case no per-property
 // diagnostics are produced.
 func (c *Checker) targetObjects(target types.Type) []*types.ObjectType {
+	if ref, ok := target.(*types.GenericTypeAliasForwardReference); ok {
+		if inst := c.instantiateAliasReference(ref); inst != nil {
+			target = inst
+		}
+	}
 	target = c.resolveStructural(target)
 	switch t := target.(type) {
 	case *types.ObjectType:
@@ -416,8 +421,9 @@ func (c *Checker) missingProperties(source, target types.Type) ([]string, bool) 
 	}
 	// shouldReportUnmatchedPropertyError: a callable source without
 	// properties only focuses on the property when the target is callable too.
+	// A class always has one, its prototype.
 	srcProps := srcObj.GetEffectiveProperties()
-	if (len(srcObj.CallSigs()) > 0 || len(srcObj.ConstructSigs()) > 0) && len(srcProps) == 0 {
+	if !srcObj.IsClassConstructor() && (len(srcObj.CallSigs()) > 0 || len(srcObj.ConstructSigs()) > 0) && len(srcProps) == 0 {
 		if !((len(tgtObj.CallSigs()) > 0 && len(srcObj.CallSigs()) > 0) ||
 			(len(tgtObj.ConstructSigs()) > 0 && len(srcObj.ConstructSigs()) > 0)) {
 			return nil, false

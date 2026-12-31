@@ -833,9 +833,7 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 			if defaultType := c.resolveTypeAnnotation(param.DefaultType); defaultType != nil {
 				typeParam.Default = defaultType
 
-				if typeParam.Constraint != nil && !c.satisfiesTypeArgConstraint(defaultType, typeParam.Constraint)() {
-					c.addError(param.DefaultType, fmt.Sprintf("default type '%s' does not satisfy constraint '%s'", defaultType.String(), typeParam.Constraint.String()))
-				}
+				c.deferTypeParamDefaultCheck(param.DefaultType, defaultType, typeParam.Constraint)
 			}
 		}
 	}
@@ -972,6 +970,8 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 		Body:           constructorType,
 		InstanceType:   genericClassType,
 	}
+
+	c.noteCycleClassGenerics(instanceType, genericClassType, genericConstructorType)
 
 	// 10. UPDATE AGAIN: Replace the placeholder with the real constructor type
 	if !genericEnv.Update(node.Name.Value, genericConstructorType) {
@@ -2501,7 +2501,10 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 	var superType types.Type
 	var exists bool
 	dropAnyBase(instanceType)
-	c.deferCycleClassBase(instanceType, superClassExpr)
+	if c.deferCycleClassBase(instanceType, superClassExpr) {
+		c.extendAny(instanceType, superClassExpr)
+		return
+	}
 	// A base that is in error is not an any base: nothing is inherited.
 	errorsBefore := len(c.errors)
 
@@ -2703,6 +2706,14 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 		}
 	}
 
+	if ctor := c.defaultGenericConstructor(constructorType); ctor != nil {
+		if c.basesWithoutArguments == nil {
+			c.basesWithoutArguments = map[*types.ObjectType]parser.Expression{}
+		}
+		c.basesWithoutArguments[instanceType] = superClassExpr
+		constructorType, superType = ctor, ctor
+	}
+
 	// Verify constructorType is a constructor (class or function)
 	var superObjType *types.ObjectType
 	var ok bool
@@ -2768,7 +2779,9 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 	// For generic applications, the superType should already be the instance type
 	var superInstanceType *types.ObjectType
 	if ident, ok := superClassExpr.(*parser.Identifier); ok {
-		superInstanceType = c.getClassInstanceType(ident.Value)
+		if superInstanceType = c.getClassInstanceType(ident.Value); superInstanceType == nil {
+			superInstanceType = c.defaultGenericInstance(ident)
+		}
 		if superInstanceType == nil {
 			// Try to extract instance type from constructor's return type
 			if objType, isObjType := constructorType.(*types.ObjectType); isObjType {
@@ -3744,8 +3757,7 @@ func (c *Checker) declaredInterface(name string) bool {
 // defaultGenericInstance is the instance type a bare generic class name
 // stands for (`extends Base` with no type arguments): Base instantiated with
 // its type parameters' defaults. nil when name is no generic type.
-// FIXME: tsc reports TS2314 for a parameter without a default; it is any
-// here, quietly, as runtime code relies on (`class MyAgent extends Agent`).
+// A parameter without a default is any.
 func (c *Checker) defaultGenericInstance(name *parser.Identifier) *types.ObjectType {
 	typeSide, found := c.env.ResolveType(name.Value)
 	if !found {
@@ -3755,6 +3767,59 @@ func (c *Checker) defaultGenericInstance(name *parser.Identifier) *types.ObjectT
 	if !ok {
 		return nil
 	}
+	inst, _ := c.instantiateGenericType(g, c.defaultTypeArguments(g), nil).(*types.ObjectType)
+	return inst
+}
+
+// defaultGenericConstructor is the constructor `extends Base` with no type
+// arguments names when Base is a generic class, constructor being Base's
+// value: that of defaultGenericInstance. nil when Base is no generic class.
+func (c *Checker) defaultGenericConstructor(constructor types.Type) *types.ObjectType {
+	g, ok := constructor.(*types.GenericType)
+	if !ok || g.InstanceType == nil {
+		return nil
+	}
+	ctor, _ := c.instantiateGenericType(g, c.defaultTypeArguments(g), nil).(*types.ObjectType)
+	if ctor == nil || len(ctor.ConstructSigs()) == 0 {
+		return nil
+	}
+	return ctor
+}
+
+// checkBaseTypeArguments reports the base of instance's class, whose
+// constructor calls that of g, when it names g without the type arguments g
+// requires. In JavaScript they are any.
+// FIXME: tsc reports this for every class. One that calls no super
+// constructor is let through, with any for the arguments, as runtime code
+// relies on (`class MyAgent extends Agent`).
+func (c *Checker) checkBaseTypeArguments(instance *types.ObjectType, g *types.GenericType) {
+	base := c.basesWithoutArguments[instance]
+	if base == nil {
+		return
+	}
+	delete(c.basesWithoutArguments, instance)
+	required := 0
+	names := make([]string, len(g.TypeParameters))
+	for i, tp := range g.TypeParameters {
+		names[i] = tp.Name
+		if tp.Default == nil {
+			required = i + 1
+		}
+	}
+	if required == 0 || c.inJavaScriptFile() {
+		return
+	}
+	shown := fmt.Sprintf("%s<%s>", strings.TrimSuffix(g.Name, "Constructor"), strings.Join(names, ", "))
+	if required < len(names) {
+		c.addErrorWithCode(base, errors.TS2707, fmt.Sprintf("Generic type '%s' requires between %d and %d type arguments.", shown, required, len(names)))
+		return
+	}
+	c.addErrorWithCode(base, errors.TS2314, fmt.Sprintf("Generic type '%s' requires %d type argument(s).", shown, required))
+}
+
+// defaultTypeArguments are the defaults of g's type parameters, any for one
+// without.
+func (c *Checker) defaultTypeArguments(g *types.GenericType) []types.Type {
 	args := make([]types.Type, len(g.TypeParameters))
 	filled := make(map[string]types.Type, len(g.TypeParameters))
 	for i, tp := range g.TypeParameters {
@@ -3765,8 +3830,7 @@ func (c *Checker) defaultGenericInstance(name *parser.Identifier) *types.ObjectT
 		}
 		filled[tp.Name] = args[i]
 	}
-	inst, _ := c.instantiateGenericType(g, args, nil).(*types.ObjectType)
-	return inst
+	return args
 }
 
 // classDisplayName is how a class's name prints: a class expression without

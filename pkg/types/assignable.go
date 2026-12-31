@@ -357,10 +357,16 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 			}
 			return r.relateAliasRefs(sourceGenRef, targetGenRef)
 		}
+		if t := r.importedDeclaration(sourceGenRef); t != nil {
+			return r.isAssignable(t, target)
+		}
 		// For now, be permissive with generic forward references
 		return true
 	}
-	if _, ok := target.(*GenericTypeAliasForwardReference); ok {
+	if targetGenRef, ok := target.(*GenericTypeAliasForwardReference); ok {
+		if t := r.importedDeclaration(targetGenRef); t != nil {
+			return r.isAssignable(source, t)
+		}
 		// Target is a generic forward reference - be permissive for now
 		return true
 	}
@@ -2846,6 +2852,24 @@ func (r *Relation) relateAliasRefs(source, target *GenericTypeAliasForwardRefere
 		return false
 	}
 	return r.isAssignable(rs, rt)
+}
+
+// importedDeclaration is the type ref, a reference to a type of a module in an
+// import cycle with the one that made it, stands for once that is declared,
+// else nil. Only a reference without type arguments is followed: it names one
+// type, where the instances of a recursive generic never end.
+func (r *Relation) importedDeclaration(ref *GenericTypeAliasForwardReference) Type {
+	if ref.Scope == nil || len(ref.TypeArguments) > 0 || r.ResolveAliasRef == nil {
+		return nil
+	}
+	t := r.ResolveAliasRef(ref)
+	if t == nil {
+		return nil
+	}
+	if _, still := t.(*GenericTypeAliasForwardReference); still {
+		return nil
+	}
+	return t
 }
 
 // intersectionConstraint is the intersection of an intersection's members

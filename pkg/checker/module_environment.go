@@ -269,26 +269,42 @@ func (me *ModuleEnvironment) createNamespaceType(exports map[string]types.Type) 
 // GetExportedType gets the type of an exported name
 func (me *ModuleEnvironment) GetExportedType(exportName string) (types.Type, bool) {
 	if exportName == "default" && me.DefaultExport != nil {
-		// Handle default export re-exports
-		if me.DefaultExport.IsReExport && me.DefaultExport.ExportedType == types.Any {
-			if resolvedType := me.resolveReExportType(me.DefaultExport); resolvedType != nil {
-				me.DefaultExport.ExportedType = resolvedType
-			}
-		}
-		return me.DefaultExport.ExportedType, true
+		return me.exportedType(me.DefaultExport), true
 	}
 
 	if binding, exists := me.ExportedNames[exportName]; exists {
-		// Handle named export re-exports
-		if binding.IsReExport && binding.ExportedType == types.Any {
-			if resolvedType := me.resolveReExportType(binding); resolvedType != nil {
-				binding.ExportedType = resolvedType
-			}
-		}
-		return binding.ExportedType, true
+		return me.exportedType(binding), true
 	}
 
 	return nil, false
+}
+
+// exportedType is the type binding exports, a re-export's taken from its
+// module once that has it.
+func (me *ModuleEnvironment) exportedType(binding *ExportBinding) types.Type {
+	if !binding.IsReExport || binding.ExportedType != types.Any {
+		return binding.ExportedType
+	}
+	source := me.sourceModuleOf(binding)
+	if source != nil && source.Exports == nil && source.EarlyExport != nil && binding.LocalName != "*" {
+		// It is still being checked, in an import cycle with this one: what
+		// it answers now may be more later.
+		if t, ok := source.EarlyExport(binding.LocalName); ok {
+			return t
+		}
+		return types.Any
+	}
+	if t := me.resolveReExportType(binding); t != nil {
+		binding.ExportedType = t
+	}
+	return binding.ExportedType
+}
+
+func (me *ModuleEnvironment) sourceModuleOf(binding *ExportBinding) *modules.ModuleRecord {
+	if me.ModuleLoader == nil {
+		return nil
+	}
+	return me.ModuleLoader.GetModule(binding.SourceModule, me.ModulePath)
 }
 
 // GetAllExports returns all exported names and their types
@@ -297,23 +313,11 @@ func (me *ModuleEnvironment) GetAllExports() map[string]types.Type {
 
 	// Add named exports
 	for exportName, binding := range me.ExportedNames {
-		// Resolve re-exports if necessary
-		if binding.IsReExport && binding.ExportedType == types.Any {
-			if resolvedType := me.resolveReExportType(binding); resolvedType != nil {
-				binding.ExportedType = resolvedType
-			}
-		}
 		exports[exportName] = me.withMergedNamespace(binding)
 	}
 
 	// Add default export if it exists
 	if me.DefaultExport != nil {
-		// Resolve default re-export if necessary
-		if me.DefaultExport.IsReExport && me.DefaultExport.ExportedType == types.Any {
-			if resolvedType := me.resolveReExportType(me.DefaultExport); resolvedType != nil {
-				me.DefaultExport.ExportedType = resolvedType
-			}
-		}
 		exports["default"] = me.withMergedNamespace(me.DefaultExport)
 	}
 
@@ -379,7 +383,7 @@ func (me *ModuleEnvironment) resolveReExportType(binding *ExportBinding) types.T
 // it: one under the name of a class, function, interface or alias is not in
 // that declaration's type.
 func (me *ModuleEnvironment) withMergedNamespace(binding *ExportBinding) types.Type {
-	t := binding.ExportedType
+	t := me.exportedType(binding)
 	if star := me.starNamespaces[binding.ExportName]; star != nil && star != binding && t != nil && t != types.Any {
 		// `export type Drink = 0 | 1; export * as Drink from "./constants"`.
 		if ns, ok := me.resolveReExportType(star).(*types.NamespaceType); ok {

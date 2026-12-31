@@ -276,8 +276,9 @@ func (c *Checker) checkSuperCallExpression(node *parser.CallExpression, superExp
 
 	if objType, ok := superConstructor.(*types.ObjectType); ok && len(objType.ConstructSigs()) > 0 {
 		finalConstructor = objType
-	} else if _, ok := superConstructor.(*types.GenericType); ok {
+	} else if g, ok := superConstructor.(*types.GenericType); ok {
 		debugPrintf("// [Checker CallExpr] Superclass constructor is generic, need to instantiate it\n")
+		c.checkBaseTypeArguments(classInstanceType, g)
 		// For parameterized superclasses, we need to use the already instantiated constructor
 		// that was resolved during inheritance setup. It should be stored in SuperConstructorType.
 		if classInstanceType.ClassMeta.SuperConstructorType != nil {

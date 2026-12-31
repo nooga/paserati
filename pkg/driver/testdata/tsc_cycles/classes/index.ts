@@ -1,0 +1,1 @@
+import Doc from "./doc"; import Root from "./root"; import Rule from "./rule"; import Container from "./container"; import Node from "./node"; export { Doc, Root, Rule, Container, Node }; declare const d: Doc, r: Root, u: Rule, c: Container, n: Node; d.nope; r.nope; u.nope; c.nope; n.nope;

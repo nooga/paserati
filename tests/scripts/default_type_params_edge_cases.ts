@@ -4,4 +4,4 @@
 type BadDefault<T extends string = number> = T;
 // This should fail at type checking because number doesn't extend string
 
-// expect_compile_error: default type 'number' does not satisfy constraint 'string'
+// expect_compile_error: Type 'number' does not satisfy the constraint 'string'.
