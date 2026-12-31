@@ -71,10 +71,73 @@ func (c *Checker) processFunctionSignature(node *parser.FunctionSignature) {
 
 	// Add the signature to pending overloads in the environment
 	c.env.AddOverloadSignature(functionName, node)
+	c.showOverloads(functionName)
 	debugPrintf("// [Checker processFunctionSignature] Added to env %p\n", c.env)
 	if checkerDebug {
 		debugPrintf("// [Checker] Added overload signature for '%s': %s\n", functionName, funcType.String())
 	}
+}
+
+// showOverloads gives a hoisted function the overloads found for it so far:
+// callers see those, above the implementation too.
+func (c *Checker) showOverloads(name string) {
+	info, ok := c.env.symbols[name]
+	if !ok {
+		return
+	}
+	hoisted, ok := info.Type.(*types.ObjectType)
+	if !ok || !hoisted.IsCallable() || len(hoisted.Props()) > 0 {
+		return
+	}
+	var sigs []*types.Signature
+	for _, node := range c.env.GetPendingOverloads(name) {
+		if t, ok := node.GetComputedType().(*types.ObjectType); ok {
+			sigs = append(sigs, t.CallSigs()...)
+		}
+	}
+	c.env.Update(name, &types.ObjectType{CallSignatures: sigs})
+}
+
+// hoistOverloads processes the overload signatures among the statements of a
+// block or namespace body, whose functions are hoisted into env.
+func (c *Checker) hoistOverloads(stmts []parser.Statement, env *Environment) {
+	saved := c.env
+	c.env = env
+	defer func() { c.env = saved }()
+	for _, stmt := range stmts {
+		if export, ok := stmt.(*parser.ExportNamedDeclaration); ok && export.Declaration != nil {
+			stmt = export.Declaration
+		}
+		sig, ok := stmt.(*parser.FunctionSignature)
+		if export, isDefault := stmt.(*parser.ExportDefaultDeclaration); isDefault {
+			sig, ok = export.Declaration.(*parser.FunctionSignature)
+		}
+		if es, isExpr := stmt.(*parser.ExpressionStatement); isExpr {
+			sig, ok = es.Expression.(*parser.FunctionSignature)
+		}
+		if !ok || sig.Name == nil || sig.Declare || c.hoistedSignatures[sig] {
+			continue
+		}
+		if _, hoisted := env.symbols[sig.Name.Value]; !hoisted {
+			continue // it has no implementation
+		}
+		c.processFunctionSignature(sig)
+		if c.hoistedSignatures == nil {
+			c.hoistedSignatures = map[*parser.FunctionSignature]bool{}
+		}
+		c.hoistedSignatures[sig] = true
+	}
+}
+
+// exportedFunctionType is the type importers see of an exported function
+// declaration: that of its name, which has the overloads.
+func (c *Checker) exportedFunctionType(fn *parser.FunctionLiteral) types.Type {
+	if bound, _, ok := c.env.Resolve(fn.Name.Value); ok {
+		if t, ok := bound.(*types.ObjectType); ok && t.IsCallable() {
+			return bound
+		}
+	}
+	return fn.GetComputedType()
 }
 
 func (c *Checker) hasPendingOverloads(functionName string) bool {

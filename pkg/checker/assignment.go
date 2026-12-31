@@ -240,6 +240,8 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 				// Report error comparing RHS to the potentially stricter targetType
 				c.reportNotAssignable(node.Left, node.Value, assignedType, targetType, headAssign)
 			}
+		} else if !excessReported && node.Operator == "=" {
+			c.checkAssignedToThis(node)
 		}
 	}
 

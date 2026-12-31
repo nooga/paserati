@@ -157,7 +157,7 @@ func (c *Checker) widenedDeclarationType(initializer parser.Expression, computed
 	}
 	widened := c.rel.DeeplyWidenType(computed)
 	if !isConstVarLikeName(name, env) {
-		widened = types.WidenEnumMember(widened)
+		widened = c.widenCallLiterals(initializer, types.WidenEnumMember(widened))
 	}
 	return widened
 }

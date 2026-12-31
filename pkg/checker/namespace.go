@@ -310,7 +310,20 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 			c.env = prevEnv
 		}
 		if slot >= 0 {
-			c.deferredMethodBodies[slot] = deferredMethodBodyCheck{env: bodyEnv, run: runBody}
+			// The enclosing body runs it where it reaches the declaration:
+			// what follows may use the variables it exports.
+			waiting := true
+			run := func() {
+				if waiting {
+					waiting = false
+					runBody()
+				}
+			}
+			if c.waitingNamespaceBodies == nil {
+				c.waitingNamespaceBodies = map[*parser.NamespaceDeclaration]func(){}
+			}
+			c.waitingNamespaceBodies[node] = run
+			c.deferredMethodBodies[slot] = deferredMethodBodyCheck{env: bodyEnv, run: run}
 		} else {
 			runBody()
 		}
@@ -526,6 +539,7 @@ func (c *Checker) hoistNamespaceFunctions(body *parser.BlockStatement, env *Envi
 		funcObjectType := types.NewFunctionType(funcSig)
 		env.Define(fname, funcObjectType, false)
 		funcLit.SetComputedType(funcObjectType)
+		c.inferLater(funcLit, funcObjectType, env)
 		// Exported functions are visible through the namespace right away, even
 		// while the body's value statements are still waiting to be checked.
 		if exported && nsType != nil {
@@ -555,6 +569,9 @@ func (c *Checker) hoistNamespaceFunctions(body *parser.BlockStatement, env *Envi
 		if funcLit, ok := exprStmt.Expression.(*parser.FunctionLiteral); ok {
 			hoistFunc(funcLit, true)
 		}
+	}
+	if !c.inAmbientNamespace {
+		c.hoistOverloads(body.Statements, env)
 	}
 }
 
@@ -598,7 +615,14 @@ func (c *Checker) checkNamespaceBodyStatement(stmt parser.Statement, nsType *typ
 	}
 
 	switch n := inner.(type) {
-	case *parser.NamespaceDeclaration, *parser.InterfaceDeclaration, *parser.TypeAliasStatement, *parser.ClassDeclaration,
+	case *parser.NamespaceDeclaration:
+		// Its types were processed in preprocessNamespaceTypes.
+		if run := c.waitingNamespaceBodies[n]; run != nil {
+			run()
+		}
+		return
+
+	case *parser.InterfaceDeclaration, *parser.TypeAliasStatement, *parser.ClassDeclaration,
 		*parser.ImportEqualsDeclaration:
 		// Already processed in preprocessNamespaceTypes.
 		_ = n

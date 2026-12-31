@@ -2817,6 +2817,9 @@ func (c *Checker) refPropertyType(t types.Type, name string, depth int) types.Ty
 		if !exists {
 			return nil
 		}
+		if tt.IsClassInstance() {
+			propType = c.bindReceiver(propType, tt)
+		}
 		if tt.IsPropertyOptional(name) {
 			propType = types.NewUnionType(propType, types.Undefined)
 		}

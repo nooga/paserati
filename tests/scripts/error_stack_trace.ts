@@ -18,7 +18,7 @@ let err = outer();
 // Note: With TCO enabled, intermediate tail calls (inner, outer) won't appear in stack
 // because their frames are reused - this is correct optimization behavior
 let hasStackProperty = typeof err.stack === "string";
-let hasDeepInStack = err.stack.includes("deep");
+let hasDeepInStack = err.stack!.includes("deep");
 // TCO optimizes away inner and outer frames since they're tail calls
 
 // Test with thrown errors
