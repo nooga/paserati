@@ -1,6 +1,9 @@
 package checker
 
-import "github.com/nooga/paserati/pkg/types"
+import (
+	"github.com/nooga/paserati/pkg/parser"
+	"github.com/nooga/paserati/pkg/types"
+)
 
 // intersectedFunctionContext is the expected type t of a function with each
 // intersection of functions in it as the one function whose signature types
@@ -96,4 +99,30 @@ func (c *Checker) intersectedFunction(inter *types.IntersectionType) types.Type 
 		one = both
 	}
 	return types.NewFunctionType(one)
+}
+
+// indexedMemberContext is the contextual type an index signature of expected
+// gives the object literal member with the given key, nil when it has none.
+func indexedMemberContext(expected *types.ObjectType, key parser.Expression) types.Type {
+	numeric := false
+	switch k := key.(type) {
+	case *parser.Identifier, *parser.ComputedPropertyName:
+	case *parser.StringLiteral:
+		numeric = isNumericPropertyName(k.Value)
+	case *parser.NumberLiteral:
+		numeric = true
+	default:
+		return nil
+	}
+	var t types.Type
+	for _, sig := range expected.IndexSigs() {
+		switch {
+		case sig == nil || sig.IsMapped || sig.Synthetic:
+		case sig.KeyType == types.Number && numeric:
+			return sig.ValueType
+		case sig.KeyType == types.String:
+			t = sig.ValueType
+		}
+	}
+	return t
 }

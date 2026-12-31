@@ -3672,6 +3672,9 @@ type ClassDeclaration struct {
 	IsAbstract    bool          // true if this is an abstract class
 	Declare       bool          // true for `declare class` (ambient, type-only)
 	Decorators    []*Decorator  // Decorators applied to the class
+	// Expression is the class expression the checker made this declaration
+	// of, nil for a class that was declared.
+	Expression *ClassExpression
 }
 
 func (cd *ClassDeclaration) statementNode()       {}

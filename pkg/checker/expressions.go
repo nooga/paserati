@@ -608,6 +608,9 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 
 		// Visit the property value with context if we have an expected type for this property
 		expectedPropType := expectedObjType.Props()[keyName]
+		if expectedPropType == nil {
+			expectedPropType = indexedMemberContext(expectedObjType, prop.Key)
+		}
 		uninferredPropType := expectedPropType
 		expectedPropType = c.argumentContext(literalCtx.inference, prop.Value, expectedPropType)
 		c.passLiteralContext(literalCtx, prop.Value)
