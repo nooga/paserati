@@ -68,7 +68,7 @@ func (c *Checker) assignmentWriteType(target parser.Expression) types.Type {
 		c.visit(object) // a narrowed access was typed without its object
 	}
 	if write, differs := c.propertyWriteType(object.GetComputedType(), name, 0); differs {
-		return write
+		return c.bindReceiver(write, object.GetComputedType())
 	}
 	return nil
 }

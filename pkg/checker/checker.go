@@ -880,6 +880,8 @@ type Checker struct {
 	// This ensures type predicate functions and other hoisted functions are available
 	deferMethodBodies    bool
 	deferredMethodBodies []deferredMethodBodyCheck
+	// waitingNamespaceBodies run the bodies of the namespaces among them.
+	waitingNamespaceBodies map[*parser.NamespaceDeclaration]func()
 	// lateAliases binds the import aliases (`import x = N.y`) of variables
 	// whose types the bodies checked in Pass 2.5 give.
 	lateAliases []func()
@@ -901,6 +903,14 @@ type Checker struct {
 	callReceiver types.Type
 	// Generic methods whose first check only produced a signature.
 	speculatedGenericMethods map[*parser.FunctionLiteral]bool
+	// lateReturns are functions whose return type is not inferred yet, and
+	// runningReturns those whose is being inferred (see late_returns.go).
+	lateReturns    map[*types.Signature]*lateReturn
+	runningReturns []*lateReturn
+	// inferredEarly are the signatures whose return type was, and lateCallee
+	// the callee of the call being checked.
+	inferredEarly map[*types.Signature]bool
+	lateCallee    parser.Expression
 	// voidOnlyFunctions are the function declarations and class methods:
 	// unlike function expressions, a body of theirs that cannot complete
 	// still returns void (tsc's mayReturnNever).
@@ -1800,7 +1810,7 @@ func (c *Checker) checkVarLikeInitializerAndRefine(varName *parser.Identifier, t
 			finalInferredType = c.rel.DeeplyWidenType(computedInitializerType) // Use the deep widen helper
 			finalInferredType = evolvingArrayType(initializer, finalInferredType)
 			if !isConstVarLikeName(varName, globalEnv) {
-				finalInferredType = c.widenConditionalLiterals(initializer, finalInferredType)
+				finalInferredType = c.widenCallLiterals(initializer, c.widenConditionalLiterals(initializer, finalInferredType))
 			}
 			if !isConstVarLikeName(varName, globalEnv) {
 				finalInferredType = types.WidenEnumMember(finalInferredType)
@@ -2316,6 +2326,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				}
 			}
 			funcLit.SetComputedType(initialObjectType) // Set initial type on node
+			c.inferLater(funcLit, initialObjectType, globalEnv)
 			functionsToVisitBody = append(functionsToVisitBody, funcLit)
 			nodesProcessedPass2[funcLit] = true // Mark the FuncLit node itself
 
@@ -2363,6 +2374,9 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				c.hoistVarLikeDeclarationsPass2(declarations, stmtType, isConst, isAmbientVarLike(node), globalEnv, nodesProcessedPass2)...)
 			nodesProcessedPass2[stmt] = true // Mark the Let/Const/Var statement itself
 
+		case *parser.ExportDefaultDeclaration:
+			c.hoistOverloads([]parser.Statement{node}, globalEnv)
+
 		case *parser.ExportNamedDeclaration:
 			// Exported var/let/const declarations need the same forward-reference
 			// hoisting as bare ones (case above): a top-level function that
@@ -2381,6 +2395,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				}
 				c.hoistedSignatures[sig] = true
 			}
+			c.hoistOverloads([]parser.Statement{node}, globalEnv)
 			if node.Declaration != nil {
 				declarations, stmtType, isConst := varLikeDeclarationParts(node.Declaration)
 				if stmtType != "" {
@@ -2469,6 +2484,11 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		}
 
 		funcSignature := funcObjectType.CallSigs()[0]
+		if funcLit.ReturnTypeAnnotation == nil && c.inferredEarly[funcSignature] {
+			own := *funcSignature
+			own.ReturnType = nil
+			funcSignature = &own
+		}
 
 		// Save outer context & Set context for body check
 		outerExpectedReturnType := c.currentExpectedReturnType
@@ -3186,7 +3206,7 @@ func (c *Checker) visit(node parser.Node) {
 		c.visit(node.Expression)
 
 		// Special handling for FunctionSignature expressions
-		if sigExpr, ok := node.Expression.(*parser.FunctionSignature); ok {
+		if sigExpr, ok := node.Expression.(*parser.FunctionSignature); ok && !c.hoistedSignatures[sigExpr] {
 			c.processFunctionSignature(sigExpr)
 		}
 
@@ -3334,7 +3354,7 @@ func (c *Checker) visit(node parser.Node) {
 						if isWideningInitializer(declarator.Value) {
 							finalVariableType = c.widenConditionalLiterals(declarator.Value, c.rel.DeeplyWidenType(computedInitializerType))
 						}
-						finalVariableType = evolvingArrayType(declarator.Value, finalVariableType)
+						finalVariableType = c.widenCallLiterals(declarator.Value, evolvingArrayType(declarator.Value, finalVariableType))
 						finalVariableType = types.WidenEnumMember(finalVariableType)
 						if checkerDebug {
 							debugPrintf("// [Checker LetStmt] '%s': Assigned finalVariableType (direct non-literal): %s (Go Type: %T)\n", nameValueStr, finalVariableType.String(), finalVariableType)
@@ -3661,7 +3681,7 @@ func (c *Checker) visit(node parser.Node) {
 						if isWideningInitializer(declarator.Value) {
 							finalVariableType = c.widenConditionalLiterals(declarator.Value, c.rel.DeeplyWidenType(computedInitializerType))
 						}
-						finalVariableType = evolvingArrayType(declarator.Value, finalVariableType)
+						finalVariableType = c.widenCallLiterals(declarator.Value, evolvingArrayType(declarator.Value, finalVariableType))
 						finalVariableType = types.WidenEnumMember(finalVariableType)
 						if checkerDebug {
 							debugPrintf("// [Checker VarStmt] '%s': Assigned finalVariableType (direct non-literal): %s (Go Type: %T)\n", nameValueStr, finalVariableType.String(), finalVariableType)
@@ -3733,6 +3753,7 @@ func (c *Checker) visit(node parser.Node) {
 		}
 		var actualReturnType types.Type = types.Undefined // Default if no return value
 		if node.ReturnValue != nil {
+			endReturn := c.beginReturn()
 			// Use contextual typing if we have an expected return type
 			// This allows array literals to be typed as tuples when expected
 			if c.currentExpectedReturnType != nil {
@@ -3752,6 +3773,7 @@ func (c *Checker) visit(node parser.Node) {
 			if actualReturnType == nil {
 				actualReturnType = types.Any
 			} // Handle nil from potential error
+			endReturn()
 			c.notePredicate(node.ReturnValue)
 		}
 
@@ -3882,10 +3904,14 @@ func (c *Checker) visit(node parser.Node) {
 
 				// Set the computed type on the FunctionLiteral node itself NOW.
 				funcLit.SetComputedType(funcObjectType)
+				c.inferLater(funcLit, funcObjectType, c.env)
 				if checkerDebug {
 					debugPrintf("// [Checker Block Hoisting] Hoisted and defined func '%s' with type: %s\n", name, funcObjectType.String())
 				}
 			}
+		}
+		if len(node.HoistedDeclarations) > 0 {
+			c.hoistOverloads(node.Statements, c.env)
 		}
 		// --- END Block Hoisted Declarations Processing ---
 
@@ -4251,6 +4277,8 @@ func (c *Checker) visit(node parser.Node) {
 				typ = declared
 			}
 			typ = c.resolveDeferredTypeofIndex(typ, true)
+
+			typ = c.settleReturn(typ, c.lateCallee == parser.Expression(node))
 
 			// node is guaranteed non-nil here
 			node.SetComputedType(typ)
@@ -4787,6 +4815,11 @@ func (c *Checker) visit(node parser.Node) {
 	// --- NEW: Member Expression Type Checking ---
 	case *parser.MemberExpression:
 		c.checkMemberExpression(node)
+		if t := node.GetComputedType(); len(c.lateReturns) > 0 {
+			if settled := c.settleReturn(t, c.lateCallee == parser.Expression(node)); settled != t {
+				node.SetComputedType(settled)
+			}
+		}
 		c.checkPropertyAccessFromIndexSignature(node.Object, node.Property)
 		// `this` in the member's declared type is the receiver's type.
 		if t := node.GetComputedType(); t != nil && node.Object != nil {
@@ -7027,6 +7060,9 @@ func (c *Checker) checkExportDefaultDeclaration(node *parser.ExportDefaultDeclar
 	// Register the default export
 	if c.IsModuleMode() {
 		exportType := node.Declaration.GetComputedType()
+		if fn, ok := node.Declaration.(*parser.FunctionLiteral); ok && node.IsDeclaration && fn.Name != nil {
+			exportType = c.exportedFunctionType(fn)
+		}
 		if exportType == nil {
 			exportType = types.Any
 		}
@@ -7175,7 +7211,7 @@ func (c *Checker) processExportDeclaration(decl parser.Statement) {
 		case *parser.FunctionLiteral:
 			if expr.Name != nil {
 				localName := expr.Name.Value
-				exportType := expr.GetComputedType()
+				exportType := c.exportedFunctionType(expr)
 				if exportType == nil {
 					exportType = types.Any
 				}

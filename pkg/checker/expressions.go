@@ -3064,7 +3064,7 @@ func (c *Checker) checkOptionalCallExpression(node *parser.OptionalCallExpressio
 	defer func() { delete(c.returnContexts, call) }()
 	result, short := c.checkOptionalLink(node.Function.GetComputedType(), func(base *parser.ChainBase) parser.Expression {
 		base.Receiver = receiver
-		call = &parser.CallExpression{Token: node.Token, Function: base, Arguments: node.Arguments}
+		call = &parser.CallExpression{Token: node.Token, Function: base, TypeArguments: node.TypeArguments, Arguments: node.Arguments}
 		if expected := c.optionalCallContexts[node]; expected != nil {
 			if c.returnContexts == nil {
 				c.returnContexts = map[*parser.CallExpression]types.Type{}
@@ -3555,8 +3555,7 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 			if objType, objOk := actualType.(*types.ObjectType); objOk && len(objType.ConstructSigs()) > 0 {
 				resultType = objType.ConstructSigs()[0].ReturnType
 			} else {
-				// If can't resolve to constructor type, return the forward reference as result type
-				resultType = forwardRef
+				resultType = c.instanceBeingDeclared(forwardRef)
 			}
 		} else {
 			// If can't resolve, return the forward reference as result type
@@ -3576,6 +3575,17 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 	}
 
 	node.SetComputedType(resultType)
+}
+
+// instanceBeingDeclared is the type of `new C()` in a field initializer of C:
+// the instance type that is being filled, or ref where C is generic.
+func (c *Checker) instanceBeingDeclared(ref *types.ForwardReferenceType) types.Type {
+	if t, ok := c.env.ResolveType(ref.ClassName); ok && len(ref.TypeParameters) == 0 {
+		if inst, ok := t.(*types.ObjectType); ok && inst.IsClassInstance() {
+			return inst
+		}
+	}
+	return ref
 }
 
 // checkTypeofExpression checks the type of a typeof expression.
@@ -4586,6 +4596,14 @@ func (c *Checker) checkOptionalContinuation(cont parser.Expression, head types.T
 				restore = func() { n.Function = nil }
 			} else {
 				cur = n.Function
+				continue
+			}
+		case *parser.NonNullExpression:
+			if n.Expression == nil {
+				n.Expression = base
+				restore = func() { n.Expression = nil }
+			} else {
+				cur = n.Expression
 				continue
 			}
 		default:

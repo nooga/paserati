@@ -29,15 +29,44 @@ func (c *Checker) literalWidens(expr parser.Node, t *types.LiteralType) bool {
 		declared := c.declaredTypeOfRef(key)
 		return declared != nil && !namesLiteral(declared)
 	case *parser.CallExpression:
-		// A generic call returns what it inferred, often from a literal.
+		// A generic call returns what it inferred, often from a literal. A
+		// written type argument is a declared type, and what a parameter
+		// takes for its constraint or `const` stays too.
 		sig := onlyCallSignature(e.Function.GetComputedType())
-		if sig == nil || len(sig.TypeParameters) > 0 {
-			return true
+		if sig == nil {
+			return len(e.TypeArguments) == 0
 		}
-		_, declared := sig.ReturnType.(*types.LiteralType)
-		return !declared
+		if _, declared := sig.ReturnType.(*types.LiteralType); declared || len(e.TypeArguments) > 0 {
+			return false
+		}
+		if tp, ok := sig.ReturnType.(*types.TypeParameterType); ok && tp.Parameter != nil {
+			return !tp.Parameter.Const && !hasPrimitiveConstraint(tp.Parameter.Constraint)
+		}
+		return true
 	}
 	return false
+}
+
+// widenCallLiterals is t, the type of an initializer of a mutable variable or
+// property, with the literals a generic call inferred from literals widened:
+// `let x = pick("a", "b")` declares a string.
+func (c *Checker) widenCallLiterals(initializer parser.Node, t types.Type) types.Type {
+	union, ok := t.(*types.UnionType)
+	if _, isCall := initializer.(*parser.CallExpression); !ok || !isCall {
+		return t
+	}
+	parts := make([]types.Type, len(union.Types))
+	changed := false
+	for i, m := range union.Types {
+		parts[i] = m
+		if c.isWideningLiteral(m) {
+			parts[i], changed = c.rel.GetWidenedType(m), true
+		}
+	}
+	if !changed {
+		return t
+	}
+	return types.NewUnionType(parts...)
 }
 
 // namesLiteral reports whether t can be written only with a literal type: it

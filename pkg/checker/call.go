@@ -259,6 +259,7 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 		funcNodeType = c.presetCalleeType
 		c.presetCallee = nil
 	} else {
+		c.lateCallee = node.Function
 		c.visit(node.Function)
 		funcNodeType = node.Function.GetComputedType()
 	}
@@ -2298,7 +2299,7 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 			inferredType, keepsLiteral = argType, true
 		}
 		lit, isLit := argType.(*types.LiteralType)
-		if isLit && (lit.Regular || c.inferringReturn || hasPrimitiveConstraint(pType.Parameter.Constraint)) {
+		if isLit && (lit.Regular || pType.Parameter.Const || c.inferringReturn || hasPrimitiveConstraint(pType.Parameter.Constraint)) {
 			// `T extends string` / `K extends keyof O` keep the literal
 			// ("a"), as tsc does for a primitive-constrained parameter.
 			inferredType = argType

@@ -1309,6 +1309,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 	c.noteAbstractMembers(body, instanceType)
 	c.orderInstanceMembersBySource(instanceType, body)
 	c.addClassIndexSignatures(body, instanceType, false)
+	c.inferMethodsLater(instanceType, className, body, false)
 
 	// FINAL PASS: Check method bodies now that all properties and methods are in the instance type
 	// Note: This may report errors for forward references to variables declared after the class.
@@ -1366,7 +1367,8 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 	debugPrintf("// [Checker Class] Final pass: checking method bodies for class '%s'\n", className)
 
 	// Check all method bodies (including constructors, but excluding static and generic methods)
-	generic, stale := c.instCache.genericOf(instanceType), false
+	generic := c.instCache.genericOf(instanceType)
+	stale := c.checkThisInitializers(className, body, instanceType, generic)
 	for _, method := range body.Methods {
 		if !method.IsStatic && method.Value != nil {
 			// Generic methods were already checked when their signature was
@@ -1399,6 +1401,11 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 		c.refillInstances(generic)
 	}
 
+}
+
+// checkThisInitializers checks the instance property initializers of a class
+// that read `this` against its instance type.
+func (c *Checker) checkThisInitializers(className string, body *parser.ClassBody, instanceType *types.ObjectType, generic *types.GenericType) (stale bool) {
 	// Instance property initializers were checked with `this` as any while
 	// the instance type was being assembled. Those that read `this` are
 	// checked again against the instance; diagnostics already reported are
@@ -1406,7 +1413,7 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 	// may extend a class whose instance type is still incomplete, so it is
 	// left alone.
 	if c.deferredContextDepth > 0 || c.classBodiesInInstanceInit[body] {
-		return
+		return false
 	}
 	c.setClassContext(className, types.AccessContextInstanceMethod)
 	for _, prop := range body.Properties {
@@ -1417,18 +1424,25 @@ func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.Cla
 		c.deferredContextDepth++
 		if prop.TypeAnnotation != nil {
 			if name, ok := getMethodKeyString(prop.Key); ok {
-				if declared := instanceType.Props()[name]; declared != nil {
+				if declared := c.bindReceiver(instanceType.Props()[name], instanceType); declared != nil {
 					c.visitWithContext(prop.Value, &ContextualType{ExpectedType: declared, IsContextual: true})
 				}
 			}
 		} else {
 			c.visit(prop.Value)
-			if name, ok := getMethodKeyString(prop.Key); ok && late {
+			name, ok := getMethodKeyString(prop.Key)
+			if ok && late {
 				instanceType.SetProperty(name, c.initializedPropertyType(prop))
+			} else if ok {
+				if t := c.thisInitializedType(instanceType, prop); t != nil {
+					instanceType.SetProperty(name, t)
+					stale = stale || generic != nil
+				}
 			}
 		}
 		c.deferredContextDepth--
 	}
+	return stale
 }
 
 // readsThis reports whether a node reads `this` outside
@@ -1487,7 +1501,7 @@ func (c *Checker) refineMethodReturnType(owner *types.ObjectType, generic *types
 		return false
 	}
 	if owner == nil || method == nil || method.Value == nil || method.Kind != "method" ||
-		method.Value.ReturnTypeAnnotation != nil || len(method.Value.TypeParameters) > 0 {
+		method.Value.ReturnTypeAnnotation != nil {
 		return false
 	}
 	name, known := getMethodKeyString(method.Key)
@@ -1512,32 +1526,23 @@ func (c *Checker) refineMethodReturnType(owner *types.ObjectType, generic *types
 	if inferred == nil || inferred == types.Any {
 		return false
 	}
-	// `return this` has the polymorphic this type in tsc: a method whose
-	// every return is a bare `this` gets it, as `m(): this` would. Other
-	// returns of an instance type of this class or a base would be wrong in
-	// subclasses, so such methods keep the any return.
 	propType, ok := owner.Props()[name].(*types.ObjectType)
 	if !ok || len(propType.CallSigs()) != 1 || propType == fnType {
 		return false
 	}
-	if method.Value.Body != nil && !method.Value.IsGenerator && !method.Value.IsAsync && returnsOnlyThis(method.Value.Body) {
-		if sig := propType.CallSigs()[0]; sig.ReturnType == types.Any {
-			sig.ReturnType = &types.TypeParameterType{Parameter: types.PolymorphicThis}
-		}
-		return false
-	}
-	members := []types.Type{inferred}
-	if u, ok := inferred.(*types.UnionType); ok {
-		members = u.Types
-	}
-	for _, m := range members {
-		if mo, ok := m.(*types.ObjectType); ok && mo.IsClassInstance() && (mo == owner || c.rel.IsAssignable(owner, mo)) {
-			return false
-		}
-	}
 	sig := propType.CallSigs()[0]
 	if sig.ReturnType != types.Any {
 		return false
+	}
+	inferred = c.renameTypeParameters(inferred, method.Value.TypeParameters, sig)
+	if c.mentionsClass(inferred, owner, 0) {
+		// What comes from `this` has its polymorphic type, as in `m(): this`.
+		if method.Value.Body == nil || method.Value.IsGenerator {
+			return false
+		}
+		if inferred = c.returnedThis(owner, method.Value.Body, method.Value.IsAsync, inferred); inferred == nil {
+			return false
+		}
 	}
 	if generic == nil || !mentionsOneOf(inferred, generic.TypeParameters) {
 		sig.ReturnType = inferred
@@ -1547,31 +1552,6 @@ func (c *Checker) refineMethodReturnType(owner *types.ObjectType, generic *types
 	refined.ReturnType = inferred
 	owner.Props()[name] = types.NewFunctionType(&refined)
 	return true
-}
-
-// returnsOnlyThis reports whether a function body returns, and only ever
-// returns, a bare `this` (nested functions and classes are not entered).
-func returnsOnlyThis(body *parser.BlockStatement) bool {
-	sawReturn, onlyThis := false, true
-	var walk func(n parser.Node)
-	walk = func(n parser.Node) {
-		if !onlyThis {
-			return
-		}
-		switch x := n.(type) {
-		case *parser.FunctionLiteral, *parser.ArrowFunctionLiteral, *parser.ClassExpression, *parser.ClassDeclaration:
-			return
-		case *parser.ReturnStatement:
-			if _, isThis := x.ReturnValue.(*parser.ThisExpression); !isThis {
-				onlyThis = false
-			}
-			sawReturn = true
-			return
-		}
-		forEachChildInScope(n, walk)
-	}
-	walk(body)
-	return sawReturn && onlyThis
 }
 
 // checkMethodBodyWithContext checks a method body while preserving class context
@@ -1979,10 +1959,11 @@ func (c *Checker) inferMethodType(method *parser.MethodDefinition) types.Type {
 	if len(method.Value.TypeParameters) > 0 {
 		c.markVoidOnly(method.Value)
 		// Check the method's function literal which will handle type parameters
-		if c.deferMethodBodies {
-			// Outer declarations are not hoisted yet, so this pass only
-			// supplies the signature; the body is checked for real with the
-			// other method bodies (checkMethodBodiesInInstance).
+		if c.deferMethodBodies || !method.IsStatic && method.Kind == "method" {
+			// Outer declarations are not hoisted yet, or the class's members
+			// not all known, so this pass only supplies the signature; the
+			// body is checked for real with the other method bodies
+			// (checkMethodBodiesInInstance).
 			c.speculate(func() { c.checkFunctionLiteral(method.Value) })
 			if c.speculatedGenericMethods == nil {
 				c.speculatedGenericMethods = make(map[*parser.FunctionLiteral]bool)
@@ -2060,7 +2041,16 @@ func (c *Checker) inferPropertyType(prop *parser.PropertyDefinition) types.Type 
 		// The initializer of an annotated property is checked against the
 		// annotation (reported on the property name, like a variable declaration).
 		if prop.Value != nil && annotationType != nil {
+			if !prop.IsStatic && c.currentClassInstanceType != nil {
+				annotationType = c.bindReceiver(annotationType, c.currentClassInstanceType)
+			}
+			prevThis, prevImplicit := c.currentThisType, c.implicitAnyThis
+			if !prop.IsStatic {
+				// The instance, still being assembled (see below).
+				c.currentThisType, c.implicitAnyThis = types.Any, false
+			}
 			c.visitWithContext(prop.Value, &ContextualType{ExpectedType: annotationType, IsContextual: true})
+			c.currentThisType, c.implicitAnyThis = prevThis, prevImplicit
 			if initType := prop.Value.GetComputedType(); initType != nil && !c.assignableToFresh(prop.Value, initType, annotationType) {
 				var errNode parser.Node = prop.Value
 				if prop.Key != nil {
@@ -2112,6 +2102,12 @@ func (c *Checker) initializedPropertyType(prop *parser.PropertyDefinition) types
 	}
 	if !prop.Readonly && isWideningInitializer(prop.Value) {
 		return c.rel.DeeplyWidenType(initType)
+	}
+	if lit, ok := initType.(*types.LiteralType); ok && !prop.Readonly && c.literalWidens(prop.Value, lit) {
+		return c.rel.GetWidenedType(lit)
+	}
+	if !prop.Readonly {
+		initType = c.widenCallLiterals(prop.Value, initType)
 	}
 	return c.constLiteralType(prop.Value, initType)
 }
@@ -2269,6 +2265,7 @@ func (c *Checker) deferStaticMethodBodies(className string, body *parser.ClassBo
 	if len(methods) == 0 && len(body.StaticInitializers) == 0 {
 		return
 	}
+	c.inferMethodsLater(constructorType, className, body, true)
 	strict := c.blockDepth == 0 && c.functionNestingDepth == 0
 	run := func() {
 		prevThis, prevInstance, prevContext, prevStrict := c.currentThisType, c.currentClassInstanceType, c.currentClassContext, c.strictDeferredMethodBodies
