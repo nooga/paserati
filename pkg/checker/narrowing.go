@@ -1050,7 +1050,7 @@ func (c *Checker) applyPositiveTypeNarrowing(guard *TypeGuard) *Environment {
 				// Array type predicate narrowing (e.g., Array.isArray) - keep only array members
 				var arrayMembers []types.Type
 				for _, memberType := range unionType.Types {
-					if _, isArr := memberType.(*types.ArrayType); isArr {
+					if c.isArrayOfPredicate(memberType, guard.NarrowedType) {
 						arrayMembers = append(arrayMembers, memberType)
 					}
 				}
@@ -1436,7 +1436,7 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 			if _, isArray := guard.NarrowedType.(*types.ArrayType); isArray {
 				var nonArrayMembers []types.Type
 				for _, memberType := range unionType.Types {
-					if _, isArr := memberType.(*types.ArrayType); !isArr {
+					if !c.isArrayOfPredicate(memberType, guard.NarrowedType) {
 						nonArrayMembers = append(nonArrayMembers, memberType)
 					}
 				}
@@ -3447,4 +3447,17 @@ func (c *Checker) inKeyRecordNarrowing(t types.Type, key string) types.Type {
 		return nil
 	}
 	return types.NewIntersectionType(t, c.instantiateGenericType(record, []types.Type{&types.LiteralType{Value: vm.String(key)}, types.Unknown}, nil))
+}
+
+// isArrayOfPredicate reports whether member is an array, a tuple or a type
+// that extends Array, which a predicate for the array type predicate keeps.
+func (c *Checker) isArrayOfPredicate(member, predicate types.Type) bool {
+	switch member.(type) {
+	case *types.ArrayType, *types.TupleType:
+	default:
+		if types.ArrayHeritage(member) == nil {
+			return false
+		}
+	}
+	return c.rel.IsAssignable(member, predicate)
 }

@@ -2647,8 +2647,9 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 		}
 	}
 
-	if constructsArray(constructorType) {
-		constructorType, superType = types.Any, types.Any // see builtinBaseConstructor
+	if constructsArray(constructorType) && types.ArrayHeritage(constructorType.(*types.ObjectType).ConstructSigs()[0].ReturnType) == nil {
+		constructorType = c.arrayBaseConstructor(constructorType.(*types.ObjectType), types.Any) // `extends Array`
+		superType = constructorType
 	}
 
 	if ctor := c.defaultGenericConstructor(constructorType); ctor != nil {

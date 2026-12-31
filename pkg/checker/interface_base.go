@@ -70,10 +70,18 @@ var mutatingArrayMethods = map[string]bool{
 	"sort": true, "reverse": true, "fill": true, "copyWithin": true,
 }
 
-// arrayMembersObject is the object an interface extending an array type
-// inherits: `length` and the Array methods for the element type.
+// arrayMembersObject is the object an interface or class extending an array
+// type inherits: `length`, the Array methods and the elements. The array type
+// is its base (types.ArrayHeritage).
 func (c *Checker) arrayMembersObject(elem types.Type, readonly bool) *types.ObjectType {
 	obj := types.NewObjectType()
+	obj.Materialize()
+	var array types.Type = &types.ArrayType{ElementType: elem}
+	if readonly {
+		array = types.NewReadonlyType(array)
+	}
+	obj.BaseTypes = []types.Type{array}
+	obj.IndexSignatures = []*types.IndexSignature{{KeyType: types.Number, ValueType: elem, Readonly: readonly}}
 	obj.SetProperty("length", types.Number)
 	if proto := c.env.PrimitivePrototypeType("array"); proto != nil {
 		for _, name := range proto.PropertyNames() {

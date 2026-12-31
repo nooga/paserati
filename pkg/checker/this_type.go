@@ -296,6 +296,10 @@ func (c *Checker) inheritMembers(derived, base *types.ObjectType, template bool,
 	c.recordDerived(base, derived)
 	c.keepClassBaseForAccess(derived, base)
 	view := c.inheritedView(base, derived)
+	if array := types.ArrayHeritage(view); array != nil && types.ArrayHeritage(derived) == nil {
+		derived.Materialize()
+		derived.BaseTypes = append(derived.Bases(), array)
+	}
 	forEachEffectiveMember(view, func(owner *types.ObjectType, name string) {
 		if skip(name) {
 			return
