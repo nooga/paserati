@@ -742,7 +742,7 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 		}
 	}
 
-	resultType = c.narrowFilterResult(node, resultType)
+	resultType = c.narrowSearchResult(node, resultType)
 
 	if checkerDebug {
 		debugPrintf("// [Checker CallExpr] Setting result type from func '%s'. ReturnType from Sig: %T (%v)\n", node.Function.String(), resultType, resultType)
@@ -3841,27 +3841,77 @@ func (c *Checker) markParametersContextual(params []*parser.Parameter, rest *par
 	}
 }
 
-// narrowFilterResult gives `xs.filter(isT)` the type T[] when the callback is a
-// type predicate (`(x): x is T => ...`), as the S-returning overload of
-// Array.prototype.filter does.
-func (c *Checker) narrowFilterResult(node *parser.CallExpression, result types.Type) types.Type {
+// narrowSearchResult gives `xs.filter(isT)` the type T[], and `xs.find(isT)`
+// T | undefined, when the callback is a type predicate (`(x): x is T => ...`),
+// as the S-returning overloads of the array methods do.
+func (c *Checker) narrowSearchResult(node *parser.CallExpression, result types.Type) types.Type {
 	member, ok := node.Function.(*parser.MemberExpression)
-	if !ok || len(node.Arguments) == 0 || c.extractPropertyName(member.Property) != "filter" {
+	if !ok || len(node.Arguments) == 0 {
 		return result
 	}
-	arr, ok := result.(*types.ArrayType)
-	if !ok {
+	name := c.extractPropertyName(member.Property)
+	if name != "filter" && name != "find" && name != "findLast" {
 		return result
 	}
-	callback, ok := node.Arguments[0].GetComputedType().(*types.ObjectType)
+	pred := callbackPredicate(node.Arguments[0])
+	if pred == nil {
+		return result
+	}
+	if name == "filter" {
+		if arr, ok := result.(*types.ArrayType); ok && c.rel.IsAssignable(pred.Type, arr.ElementType) {
+			return &types.ArrayType{ElementType: pred.Type}
+		}
+		return result
+	}
+	if result != types.Any && c.rel.IsAssignable(types.Undefined, result) && c.rel.IsAssignable(pred.Type, result) {
+		return types.NewUnionType(pred.Type, types.Undefined)
+	}
+	return result
+}
+
+// everyGuard is the guard `xs.every(isT)` is on the array xs: `xs is T[]`.
+func (c *Checker) everyGuard(call *parser.CallExpression, member *parser.MemberExpression, key string) *TypeGuard {
+	if len(call.Arguments) == 0 || c.extractPropertyName(member.Property) != "every" {
+		return nil
+	}
+	receiver := member.Object.GetComputedType()
+	pred := callbackPredicate(call.Arguments[0])
+	if pred == nil {
+		return nil
+	}
+	var narrowed types.Type = &types.ArrayType{ElementType: pred.Type}
+	if types.IsReadonlyArrayLike(receiver) {
+		narrowed = &types.ReadonlyType{InnerType: narrowed}
+	}
+	switch list := stripReadonlyArrays(receiver).(type) {
+	case *types.ArrayType:
+		if !c.rel.IsAssignable(pred.Type, list.ElementType) {
+			return nil
+		}
+	case *types.TupleType:
+		narrowed = types.NewIntersectionType(receiver, narrowed)
+	default:
+		return nil
+	}
+	return &TypeGuard{VariableName: key, NarrowedType: narrowed, Predicate: true}
+}
+
+// callbackPredicate is the type predicate the function arg returns, on its
+// first parameter; nil when there is none.
+func callbackPredicate(arg parser.Expression) *types.TypePredicateType {
+	callback, ok := arg.GetComputedType().(*types.ObjectType)
 	if !ok || len(callback.CallSigs()) == 0 {
-		return result
+		return nil
 	}
-	pred, ok := callback.CallSigs()[0].ReturnType.(*types.TypePredicateType)
-	if !ok || pred.Asserts || pred.Type == nil || !c.rel.IsAssignable(pred.Type, arr.ElementType) {
-		return result
+	sig := callback.CallSigs()[0]
+	pred, ok := sig.ReturnType.(*types.TypePredicateType)
+	if !ok || pred.Asserts || pred.Type == nil {
+		return nil
 	}
-	return &types.ArrayType{ElementType: pred.Type}
+	if len(sig.ParameterNames) > 0 && sig.ParameterNames[0] != pred.ParameterName {
+		return nil
+	}
+	return pred
 }
 
 // intersectionCallSignatures collects the call signatures of an

@@ -797,6 +797,9 @@ type Checker struct {
 	// that its body never assigns.
 	constAliases map[string]parser.Expression
 	stableParams map[string]bool
+	// predicateSite is where the function being checked may infer a type
+	// predicate (see enterPredicateSite).
+	predicateSite *predicateSite
 
 	// returnContexts holds the contextual type a generic call's result is
 	// expected to have, for inferring type parameters that no argument
@@ -2478,6 +2481,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 			c.currentExpectedReturnType = generatorBodyReturnType(funcSignature.ReturnType)
 		}
 		defer c.enterConditionScope(funcLit.Parameters, funcLit.Body)()
+		defer c.enterPredicateSite(funcLit.Parameters, funcLit.Body, funcLit.ReturnTypeAnnotation == nil && !funcLit.IsAsync && !funcLit.IsGenerator)()
 		c.currentInferredReturnTypes = nil
 		c.currentInferredYieldTypes = []types.Type{} // Always collect yield types for generators
 		c.inAsyncFunction = funcLit.IsAsync
@@ -2694,7 +2698,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 			TypeParameters:    funcSignature.TypeParameters,
 			ParameterNames:    funcSignature.ParameterNames,
 			ParameterTypes:    funcSignature.ParameterTypes,
-			ReturnType:        actualReturnType,
+			ReturnType:        c.withPredicate(actualReturnType),
 			OptionalParams:    funcSignature.OptionalParams,
 			IsVariadic:        funcSignature.IsVariadic,        // Add variadic info
 			RestParameterType: funcSignature.RestParameterType, // Add rest parameter type
@@ -3738,6 +3742,7 @@ func (c *Checker) visit(node parser.Node) {
 			if actualReturnType == nil {
 				actualReturnType = types.Any
 			} // Handle nil from potential error
+			c.notePredicate(node.ReturnValue)
 		}
 
 		// Check against expected type if available
@@ -4714,6 +4719,11 @@ func (c *Checker) visit(node parser.Node) {
 
 	case *parser.CallExpression:
 		c.checkCallExpression(node)
+		// A type guard's call is a boolean; the condition it stands in reads
+		// the predicate from the callee.
+		if pred, ok := node.GetComputedType().(*types.TypePredicateType); ok && !pred.Asserts {
+			node.SetComputedType(types.Boolean)
+		}
 		// A declared return type may name a generic declared later in its
 		// file (`optional(): ZodOptional<this>` in ZodType): with the call's
 		// arguments substituted it can be evaluated now.
@@ -4951,6 +4961,7 @@ func (c *Checker) visit(node parser.Node) {
 
 		// 3. Set context for body check
 		defer c.enterConditionScope(node.Parameters, node.Body)()
+		defer c.enterPredicateSite(node.Parameters, node.Body, node.ReturnTypeAnnotation == nil)()
 		c.currentExpectedReturnType = resolvedReturnType
 		c.currentInferredReturnTypes = nil
 		outerCrossTargetsSM := c.crossFunctionTargets
@@ -5046,7 +5057,7 @@ func (c *Checker) visit(node parser.Node) {
 		methodSignature := &types.Signature{
 			ParameterNames:    parameterNameStrings(node.Parameters, node.RestParameter),
 			ParameterTypes:    paramTypes,
-			ReturnType:        actualReturnType,
+			ReturnType:        c.withPredicate(actualReturnType),
 			OptionalParams:    optionalParams,
 			IsVariadic:        node.RestParameter != nil, // Add variadic info
 			RestParameterType: restParameterType,         // Add rest parameter type

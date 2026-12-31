@@ -223,6 +223,9 @@ func (c *Checker) detectReferenceGuard(condition parser.Expression) *TypeGuard {
 						Predicate:    !predSig.predicate.Asserts,
 					}
 				}
+				if guard := c.everyGuard(callExpr, memberFunc, key); guard != nil {
+					return guard
+				}
 			}
 		}
 		if len(callExpr.Arguments) > 0 {
