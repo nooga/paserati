@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,6 +24,7 @@ type TypeGuard struct {
 	Optional          bool              // the discriminant is read with `?.`: a nullish object gives undefined
 	Chain             parser.Expression // an optional chain the condition proves to have run to its end
 	ChainWhenHolds    bool              // whether it proves that by holding, or by failing
+	Equality          bool              // a comparison with a value, which does not narrow an any
 	Falsy             string            // the variable the condition says is falsy, for what else that implies
 	Also              *TypeGuard        // a second narrowing the same condition implies (`x.p === undefined` also discriminates x)
 }
@@ -163,10 +165,35 @@ func continuedKey(head string, cont parser.Expression) string {
 	return ""
 }
 
+// assignedRef is condition with an assignment, itself or negated, replaced by
+// what it assigns to: `while ((m = next()))` tests m.
+func assignedRef(condition parser.Expression) parser.Expression {
+	switch e := condition.(type) {
+	case *parser.AssignmentExpression:
+		switch e.Left.(type) {
+		case *parser.Identifier, *parser.MemberExpression, *parser.IndexExpression:
+			if e.Operator == "=" {
+				return e.Left
+			}
+		}
+	case *parser.PrefixExpression:
+		if e.Operator == "!" {
+			if operand := assignedRef(e.Right); operand != e.Right {
+				return &parser.PrefixExpression{Token: e.Token, Operator: e.Operator, Right: operand}
+			}
+		}
+	}
+	return condition
+}
+
 // detectTypeGuard finds the narrowing a condition implies, on the reference
 // it tests and on the operands of an optional chain it proves non-nullish.
 func (c *Checker) detectTypeGuard(condition parser.Expression) *TypeGuard {
+	condition = assignedRef(condition)
 	guard := c.detectReferenceGuard(condition)
+	if guard != nil && comparesValue(condition) {
+		guard.Equality = true
+	}
 	chain, whenHolds := c.chainContainment(condition)
 	if chain == nil {
 		return guard
@@ -176,6 +203,22 @@ func (c *Checker) detectTypeGuard(condition parser.Expression) *TypeGuard {
 	}
 	guard.Chain, guard.ChainWhenHolds = chain, whenHolds
 	return guard
+}
+
+// comparesValue reports whether condition compares a reference, not its
+// typeof, with a value.
+func comparesValue(condition parser.Expression) bool {
+	infix, ok := condition.(*parser.InfixExpression)
+	if !ok {
+		return false
+	}
+	switch infix.Operator {
+	case "==", "===", "!=", "!==":
+		_, left := infix.Left.(*parser.TypeofExpression)
+		_, right := infix.Right.(*parser.TypeofExpression)
+		return !left && !right
+	}
+	return false
 }
 
 // detectReferenceGuard analyzes a condition expression to detect type guard patterns like:
@@ -734,6 +777,9 @@ func (c *Checker) applyTypeNarrowingWithFallback(condition parser.Expression) *E
 
 // applyPositiveTypeNarrowing performs the actual positive type narrowing logic
 func (c *Checker) applyPositiveTypeNarrowing(guard *TypeGuard) *Environment {
+	if guard.Equality && guard.DiscriminantProp == "" && c.memberRefType(guard.VariableName) == types.Any {
+		return nil // an any equal to null is still an any
+	}
 	// Check if this is a member expression narrowing (contains a dot)
 	isMemberExpression := false
 	for _, ch := range guard.VariableName {
@@ -1857,6 +1903,7 @@ func (c *Checker) resolveTypeAlias(t types.Type) types.Type {
 // applyTypeNarrowingFromCondition recursively walks logical expressions and composes narrowed environments
 // This handles compound conditions like "a && b && c" by applying each constraint in sequence
 func (c *Checker) applyTypeNarrowingFromCondition(condition parser.Expression) *Environment {
+	condition = assignedRef(condition)
 	// `!!x` is true exactly when x is truthy: it narrows as x does
 	// (`!!this.ws && this.ws.readyState`).
 	if outer, ok := condition.(*parser.PrefixExpression); ok && outer.Operator == "!" {
@@ -1925,6 +1972,9 @@ func (c *Checker) applyTypeNarrowingFromCondition(condition parser.Expression) *
 					narrowedType = types.NewUnionType(literalTypes...)
 				}
 				originalType, isConst, found := c.env.Resolve(varName)
+				if found && originalType == types.Any && !slices.ContainsFunc(guards, func(g *TypeGuard) bool { return !g.Equality }) {
+					return nil
+				}
 				if found && originalType != nil {
 					narrowedEnv := NewEnclosedEnvironment(c.env)
 					narrowedEnv.Define(varName, narrowedType, isConst)
@@ -2081,6 +2131,7 @@ func (c *Checker) applyInvertedOrNarrowing(condition parser.Expression) {
 //
 // Returns a narrowed environment or nil if no narrowing was applied.
 func (c *Checker) applyInvertedTruthinessNarrowing(condition parser.Expression) *Environment {
+	condition = assignedRef(condition)
 	// Handle !x pattern: if (!x) { return } => x is truthy after
 	if prefixExpr, ok := condition.(*parser.PrefixExpression); ok && prefixExpr.Operator == "!" {
 		if ident, ok := prefixExpr.Right.(*parser.Identifier); ok {
@@ -2110,6 +2161,7 @@ func (c *Checker) applyInvertedTruthinessNarrowing(condition parser.Expression) 
 // memberDiscriminantElse narrows the else branch of `if (x.done)` and
 // `if (!x.done)` by the discriminant's falsiness or truthiness.
 func (c *Checker) memberDiscriminantElse(condition parser.Expression) *Environment {
+	condition = assignedRef(condition)
 	if isMemberOrOptionalChaining(condition) {
 		return c.discriminantTruthEnv(false, condition)
 	}
@@ -2804,6 +2856,13 @@ func (c *Checker) mergePostIfFalsy(originalEnv, narrowedEnv *Environment, condit
 // resolveMemberExpressionOriginalType resolves the declared type of a member expression
 // from its narrowing key (e.g., "this._tools" → string[] | null from the class property).
 func (c *Checker) resolveMemberExpressionOriginalType(key string) types.Type {
+	return c.memberChainType(key, false)
+}
+
+// memberChainType is resolveMemberExpressionOriginalType, with present set
+// for a chain whose receivers are not nullish: `a.b` of an `a` that may be
+// undefined has the type of the property then, not undefined as well.
+func (c *Checker) memberChainType(key string, present bool) types.Type {
 	if c.openRef != "" && key == c.openRef {
 		return c.openRefBase
 	}
@@ -2834,6 +2893,9 @@ func (c *Checker) resolveMemberExpressionOriginalType(key string) types.Type {
 			// A property of any is any, whatever a guard narrowed it to
 			// (#706: `if (o.x === undefined) o.x = 5` with o: any).
 			return types.Any
+		}
+		if present {
+			currentType = types.RemoveNullishTypes(currentType)
 		}
 		currentType = c.narrowingPartType(currentType, parts[i])
 		if currentType == nil {

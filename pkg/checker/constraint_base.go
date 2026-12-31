@@ -8,6 +8,7 @@ import (
 	"github.com/nooga/paserati/pkg/errors"
 	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
+	"github.com/nooga/paserati/pkg/vm"
 )
 
 // withTrueBranchConstraint runs fn (resolving the true branch of a
@@ -462,4 +463,26 @@ func (c *Checker) suspendIndexedConstraint() func() {
 	saved := c.inIndexedConstraint
 	c.inIndexedConstraint = true
 	return func() { c.inIndexedConstraint = saved }
+}
+
+// onlyStrings reports whether every value of t, by its constraint, is a
+// string.
+func (c *Checker) onlyStrings(t types.Type, depth int) bool {
+	if depth > 6 || t == nil {
+		return false
+	}
+	base := c.baseConstraint(t, 0)
+	switch tt := base.(type) {
+	case nil:
+		return false
+	case *types.LiteralType:
+		return tt.Value.Type() == vm.TypeString
+	case *types.TemplateLiteralType, *types.StringMappingType:
+		return true
+	case *types.UnionType:
+		return len(tt.Types) > 0 && !slices.ContainsFunc(tt.Types, func(m types.Type) bool { return !c.onlyStrings(m, depth+1) })
+	case *types.IntersectionType:
+		return slices.ContainsFunc(tt.Types, func(m types.Type) bool { return m == types.String })
+	}
+	return base == types.String
 }

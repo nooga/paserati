@@ -4094,6 +4094,35 @@ func (c *Checker) hasAllMembers(t types.Type) bool {
 	return false
 }
 
+// keysInUnion is constraint, the keys a mapped type iterates over, with the
+// members of a union that are the keys of a known object written out: `P |
+// keyof Params<Rest>`.
+func (c *Checker) keysInUnion(constraint types.Type) types.Type {
+	union, ok := constraint.(*types.UnionType)
+	if !ok || !slices.ContainsFunc(union.Types, func(m types.Type) bool { _, isKeyof := m.(*types.KeyofType); return isKeyof }) {
+		return constraint
+	}
+	members := slices.Clone(union.Types)
+	for i, m := range members {
+		keyof, ok := m.(*types.KeyofType)
+		if !ok {
+			continue
+		}
+		operand := c.resolveStructural(keyof.OperandType)
+		if ref, ok := operand.(*types.GenericTypeAliasForwardReference); ok {
+			if operand = c.resolveStructural(c.instantiateAliasReference(ref)); operand == nil {
+				continue
+			}
+		}
+		if obj, ok := c.structuralObject(operand); ok && !obj.Incomplete() {
+			if keys := c.computeKeyofType(obj); keys != nil {
+				members[i] = keys
+			}
+		}
+	}
+	return types.NewUnionType(members...)
+}
+
 // expandMappedType expands a mapped type to a concrete ObjectType
 // Example: { [P in keyof Person]?: Person[P] } → { name?: string; age?: number }
 func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
@@ -4116,7 +4145,7 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 	if _, ok := constraintType.(*types.GenericTypeAliasForwardReference); ok {
 		constraintType = c.resolveTypeAlias(constraintType)
 	}
-	constraintType = c.resolveTypeofTypeIfNeeded(constraintType)
+	constraintType = c.keysInUnion(c.resolveTypeofTypeIfNeeded(constraintType))
 
 	// Handle keyof constraint: [P in keyof SomeType]
 	var iterationKeys []types.Type
@@ -4145,6 +4174,9 @@ func (c *Checker) expandMappedType(mappedType *types.MappedType) types.Type {
 			return types.Any
 		}
 	} else if unionType, ok := constraintType.(*types.UnionType); ok {
+		if types.MentionsInfer(unionType) {
+			return nil // what an enclosing conditional type infers is awaited
+		}
 		// Handle direct union constraint: [P in "name" | "age"]; string,
 		// number and symbol members (`keyof any`) give index signatures.
 		iterationKeys = unionType.Types

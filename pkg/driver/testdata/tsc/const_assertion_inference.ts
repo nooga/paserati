@@ -1,0 +1,32 @@
+// A literal asserted const keeps its type through inference.
+declare function th<R>(f: () => R): R;
+const a: "t" = th(() => "t" as const);
+const b: "t" = th(() => "t");
+const c: "t" = th(() => { return "t" as const; });
+const d: "t" | "u" = th(() => "t" as const);
+const e: string = th(() => "t" as const);
+declare const q: "t";
+const f: "t" = th(() => q);
+declare const g: () => "t";
+const h: "t" = th(g);
+const i = th(g);
+const i1: "t" = i;
+function k(): "t" { return "t"; }
+const l = th(k);
+const l1: "t" = l;
+const m = th((): "t" => "t");
+const m1: "t" = m;
+declare function id<T>(x: T): T;
+const n = id("a" as const);
+let n1 = n;
+const n2: "a" = n1;
+const o = id("a");
+let o1 = o;
+const o2: "a" = o1;
+const box = <T>(v: T) => ({ v });
+const p = box("a" as const).v;
+const p1: "a" = p;
+const r = box("a").v;
+const r1: "a" = r;
+const s = [id("z" as const)];
+const s1: "z"[] = s;

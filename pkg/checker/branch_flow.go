@@ -75,7 +75,7 @@ func (c *Checker) seedBranchEnv(base *Environment, keys []string) *Environment {
 // narrowing: nil for a name or member the checker cannot resolve.
 func (c *Checker) declaredTypeOfRef(key string) types.Type {
 	if strings.Contains(key, ".") {
-		return c.resolveMemberExpressionOriginalType(key)
+		return c.memberChainType(key, true)
 	}
 	if t := c.env.ResolveDeclaredType(key); t != nil {
 		return t
@@ -104,7 +104,7 @@ func (c *Checker) seedBranchEnvWith(base *Environment, keys []string, declared b
 				continue
 			}
 			if declared || t == nil {
-				if d := c.resolveMemberExpressionOriginalType(key); d != nil {
+				if d := c.memberChainType(key, true); d != nil {
 					t = d
 				}
 			}

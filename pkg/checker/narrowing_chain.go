@@ -402,3 +402,77 @@ func (c *Checker) memberTypeWithout(node *parser.MemberExpression, excluded type
 		return slices.ContainsFunc(gone, m.Equals)
 	})...)
 }
+
+// withinChain narrows what the operands of an optional chain see, until leave
+// runs: they are evaluated only if object is not nullish (`x?.f(x.y)`).
+func (c *Checker) withinChain(object parser.Expression, operands ...parser.Expression) (leave func()) {
+	saved := c.env
+	leave = func() { c.env = saved }
+	root := referenceRoot(object)
+	if root == "" {
+		return leave
+	}
+	mentions := func(within parser.Node) bool {
+		found := false
+		forEachDescendant(within, func(n parser.Node) {
+			if expr, ok := n.(parser.Expression); ok && !found {
+				found = referenceRoot(expr) == root
+			}
+		})
+		return found
+	}
+	mentioned := false
+	stable := root == "this" || c.neverReassigned(root)
+	for _, operand := range operands {
+		if operand == nil || !mentions(operand) {
+			continue
+		}
+		mentioned = true
+		if !stable && closureMentions(operand, mentions) {
+			return leave // it may run after an assignment
+		}
+	}
+	if !mentioned {
+		return leave
+	}
+	present := &parser.InfixExpression{Token: parser.GetTokenFromNode(object), Left: object, Operator: "!=", Right: &parser.NullLiteral{}}
+	c.speculate(func() {
+		if env := c.applyTypeNarrowingWithFallback(present); env != nil {
+			c.env = env
+		}
+	})
+	return leave
+}
+
+// closureMentions reports whether a function nested in node mentions what
+// mentions looks for.
+func closureMentions(node parser.Node, mentions func(parser.Node) bool) bool {
+	found := false
+	forEachDescendant(node, func(n parser.Node) {
+		switch n.(type) {
+		case *parser.FunctionLiteral, *parser.ArrowFunctionLiteral, *parser.ShorthandMethod:
+			found = found || mentions(n)
+		}
+	})
+	return found
+}
+
+// referenceRoot is the variable, or this, a chain of accesses starts from.
+func referenceRoot(expr parser.Expression) string {
+	for {
+		switch e := expr.(type) {
+		case *parser.Identifier:
+			return e.Value
+		case *parser.ThisExpression:
+			return "this"
+		case *parser.NonNullExpression:
+			expr = e.Expression
+		default:
+			object, _, _, ok := discriminantAccess(expr)
+			if !ok || object == nil {
+				return ""
+			}
+			expr = object
+		}
+	}
+}

@@ -660,7 +660,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	outerOfParameter := c.returnsOfParameter
 	c.uncheckedReturns = ctx.InferUnderContext && expectedReturnType != nil
 	defer func() { c.uncheckedReturns, c.returnsOfParameter = outerUnchecked, outerOfParameter }()
-	c.returnsOfParameter = c.uncheckedReturns && ctx.KeepBodyType
+	c.returnsOfParameter = c.uncheckedReturns
 	if c.uncheckedReturns {
 		c.currentInferredReturnTypes = []types.Type{}
 	}
@@ -695,6 +695,8 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	}
 	if !ctx.IsArrow {
 		c.nonArrowFunctionDepth++
+		defer func(outer string) { c.functionName = outer }(c.functionName)
+		c.functionName = ctx.FunctionName
 	}
 	outerInArrow := c.innermostFunctionIsArrow
 	c.innermostFunctionIsArrow = ctx.IsArrow
@@ -763,7 +765,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	if c.uncheckedReturns {
 		var inferred types.Type
 		if exprBody, ok := ctx.Body.(parser.Expression); ok {
-			inferred = exprBody.GetComputedType()
+			inferred = c.memberLiteral(exprBody, exprBody.GetComputedType())
 		} else {
 			inferred = c.inferBodyReturnType(ctx, nil)
 		}
@@ -788,7 +790,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 				inferred = c.rel.GetWidenedType(lit)
 			}
 		} else if !ctx.KeepBodyType && inferred != types.Any && !c.typeContainsTypeParameter(expectedReturnType) && c.rel.IsAssignable(inferred, expectedReturnType) {
-			inferred = expectedReturnType
+			inferred = regularLiteral(expectedReturnType)
 		}
 		finalReturnType = inferred
 	}
@@ -799,7 +801,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	} else if ctx.IsArrow {
 		// Special handling for arrow function expression bodies
 		if exprBody, ok := ctx.Body.(parser.Expression); ok {
-			bodyType := exprBody.GetComputedType()
+			bodyType := c.memberLiteral(exprBody, exprBody.GetComputedType())
 			if bodyType == nil {
 				bodyType = types.Any
 			}
@@ -846,7 +848,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 						// does not ask for.
 						bodyType = c.keepContextLiterals(bodyType, expectedReturnType, 0)
 						finalReturnType = bodyType
-						if lit, ok := bodyType.(*types.LiteralType); ok && !literalKeptByContext(lit, expectedReturnType) {
+						if lit, ok := bodyType.(*types.LiteralType); ok && !lit.Regular && !literalKeptByContext(lit, expectedReturnType) {
 							finalReturnType = c.rel.GetWidenedType(lit)
 						}
 					}
@@ -893,6 +895,11 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	}
 	c.innermostFunctionIsArrow = outerInArrow
 
+	if ctx.ReturnTypeAnnotation != nil {
+		finalReturnType = regularLiteral(finalReturnType)
+	} else {
+		finalReturnType = c.wideningLiteral(finalReturnType)
+	}
 	return c.withPredicate(finalReturnType)
 }
 

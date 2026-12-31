@@ -140,12 +140,9 @@ func (c *Checker) conditionReferencesStable(expr parser.Expression) bool {
 		if !ok || !stable {
 			return
 		}
-		t, isConst, found := c.env.Resolve(id.Value)
-		if !found || isConst || c.stableParams[id.Value] || c.stableLocals[id.Value] {
+		t, _, found := c.env.Resolve(id.Value)
+		if !found || c.neverReassigned(id.Value) {
 			return
-		}
-		if _, ok := c.destructured(id.Value); ok {
-			return // a parameter nothing assigns to
 		}
 		if obj, ok := t.(*types.ObjectType); ok && (obj.IsCallable() || len(obj.ConstructSigs()) > 0) {
 			return // a function or class declaration
@@ -153,6 +150,16 @@ func (c *Checker) conditionReferencesStable(expr parser.Expression) bool {
 		stable = false
 	})
 	return stable
+}
+
+// neverReassigned reports whether name is a const, or a parameter or variable
+// in scope that nothing assigns after its declaration.
+func (c *Checker) neverReassigned(name string) bool {
+	if _, isConst, found := c.env.Resolve(name); found && isConst || c.stableParams[name] || c.stableLocals[name] {
+		return true
+	}
+	_, ok := c.destructured(name)
+	return ok
 }
 
 // testsConstantRef reports whether what cond narrows cannot be written

@@ -252,6 +252,13 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 	// to find and update the nearest definition of the variable.
 	if node.Operator == "=" {
 		if identLHS, ok := node.Left.(*parser.Identifier); ok {
+			// Assigning an any, or to an any, ends a narrowing.
+			if declared := c.env.ResolveDeclaredType(identLHS.Value); declared != nil && (rhsType == types.Any || declared == types.Any || declared == types.Unknown) {
+				if current, isConst, found := c.env.Resolve(identLHS.Value); found && !isConst && current != declared {
+					c.env.UpdateInChain(identLHS.Value, declared)
+					c.dropMemberNarrowings(identLHS.Value)
+				}
+			}
 			if rhsType != nil && rhsType != types.Any {
 				_, isConst, found := c.env.Resolve(identLHS.Value)
 				// A rejected assignment leaves the declared type in place.
@@ -926,6 +933,9 @@ func (c *Checker) expandoMember(e parser.Expression) (obj, prop string, ok bool)
 	case *parser.MemberExpression:
 		o, ok1 := m.Object.(*parser.Identifier)
 		p, ok2 := m.Property.(*parser.Identifier)
+		if nt, isNewTarget := m.Object.(*parser.NewTargetExpression); isNewTarget && ok2 && c.newTargets[nt] == nil && c.functionName != "" {
+			return c.functionName, p.Value, true // new.target is the function
+		}
 		if ok1 && ok2 {
 			return o.Value, p.Value, true
 		}
