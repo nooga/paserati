@@ -136,8 +136,10 @@ func (c *Checker) reportSpreadArity(args []parser.Expression, sigs ...*types.Sig
 }
 
 // spreadOperandType is the type a spread of t is iterated as: a type
-// parameter's is its array constraint.
+// parameter's is its array constraint, and what a readonly array holds is
+// passed one by one (tsc's getMutableArrayOrTupleType).
 func spreadOperandType(t types.Type) types.Type {
+	t = stripReadonlyArrays(t)
 	if tp, ok := t.(*types.TypeParameterType); ok && tp.Parameter != nil {
 		if arr, ok := stripReadonlyArrays(tp.Parameter.Constraint).(*types.ArrayType); ok {
 			return arr

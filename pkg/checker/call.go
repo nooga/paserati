@@ -855,9 +855,11 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 				inSig[j] = c.overloadArgType(arg, argTypes[j], parameterTypeAt(sig, j))
 			}
 			sigArgTypes[i] = inSig
-			constraints := c.collectTypeParameterConstraints(sig, inSig)
+			carried := c.carriedTypeParams
+			c.carriedTypeParams = nil
+			_, solution := c.inferFromGenericArguments(sig, inSig, slices.Clone(inSig), nil)
+			c.carriedTypeParams = carried
 			c.inferSpreadArgs = savedSpreads
-			solution := c.solveTypeParameterConstraints(constraints)
 			// An argument that violates a constraint does not fit the overload.
 			// One without inferences takes its default.
 			if solution == nil {
@@ -1154,6 +1156,8 @@ func (c *Checker) isGenericSignature(sig *types.Signature) bool {
 				}
 			}
 			return true
+		case *types.ReadonlyType:
+			return containsTypeParameters(typ.InnerType)
 		case *types.ArrayType:
 			return containsTypeParameters(typ.ElementType)
 		case *types.UnionType:
@@ -1468,8 +1472,11 @@ func (c *Checker) collectRestArgConstraints(sig *types.Signature, i int, argType
 
 // inferGenericFunctionCall attempts to infer type arguments for a generic function call
 func (c *Checker) inferGenericFunctionCall(callNode *parser.CallExpression, genericSig *types.Signature) (inferred *types.Signature) {
+	carried := c.carriedTypeParams
+	c.carriedTypeParams = nil
+	defer func() { c.carriedTypeParams = carried }()
 	c.withCallOuterSubstitution(genericSig, func() { inferred = c.inferGenericFunctionCallIn(callNode, genericSig) })
-	return inferred
+	return withCarriedTypeParams(inferred, c.carriedTypeParams)
 }
 
 func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, genericSig *types.Signature) *types.Signature {
@@ -1625,13 +1632,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			phase1Types[i] = c.writtenParametersType(argNode)
 		}
 	}
-	constraints := c.collectTypeParameterConstraintsPhase1(genericSig, phase1Types)
-	if checkerDebug {
-		debugPrintf("// [Checker Inference] Phase 1: Collected %d type parameter constraints\n", len(constraints))
-	}
-
-	// Solve constraints from phase 1
-	partialSolution := c.solveTypeParameterConstraints(constraints)
+	constraints, partialSolution := c.inferFromGenericArguments(genericSig, argTypes, phase1Types, fromReturn)
 	if checkerDebug {
 		debugPrintf("// [Checker Inference] Phase 1: Solved %d type parameter bindings\n", len(partialSolution))
 	}
@@ -1683,8 +1684,10 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			}
 		}
 
+		c.inferFromLateGenericArguments(genericSig, argTypes, fromReturn)
+
 		// Collect additional constraints from function arguments if needed
-		additionalConstraints := c.collectTypeParameterConstraints(partialSig, argTypes)
+		additionalConstraints := withoutInferred(genericSig, partialSolution, c.collectTypeParameterConstraints(partialSig, argTypes))
 		allConstraints := append(constraints, additionalConstraints...)
 
 		// Solve all constraints together. Inferences from the function
@@ -1750,6 +1753,8 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			argTypes[i] = argType
 		}
 	}
+
+	c.inferFromLateGenericArguments(genericSig, argTypes, fromReturn)
 
 	// Final attempt with all arguments
 	allConstraints := c.collectTypeParameterConstraints(genericSig, argTypes)
@@ -2223,9 +2228,12 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 			}
 		}
 		if argTP, argIsTP := argType.(*types.TypeParameterType); argIsTP && argTP.Parameter != nil &&
-			argTP.Parameter.Constraint != nil && argTP.Parameter.Constraint != types.Any {
-			// A constrained type parameter infers as itself, not as its
-			// constraint (`T extends {..}`, `list.slice()` is `T[]`).
+			(c.inferringReturn || argTP.Parameter.Constraint != nil && argTP.Parameter.Constraint != types.Any) {
+			// A type parameter infers as itself, not as its constraint
+			// (`T extends {..}`, `list.slice()` is `T[]`).
+			// FIXME: an unconstrained one too, but an arrow whose contextual
+			// type waits for the T of the call returns that T (see
+			// applyTypeParameterDefaults).
 			inferredType = argType
 		}
 		if checkerDebug {
@@ -2751,6 +2759,10 @@ func (c *Checker) solveTypeParameterConstraints(constraints []TypeParameterConst
 			// Among equally good object candidates keep the first unless a
 			// later one is a strict supertype of it (getCommonSupertype).
 			c.rel.IsAssignable(cur[0], constraint.InferredType) && !c.rel.IsAssignable(constraint.InferredType, cur[0]):
+			bestTypes[tp] = []types.Type{constraint.InferredType}
+		case len(cur) == 1 && c.isCarried(cur[0]) && c.isCarried(constraint.InferredType) && c.rel.IsAssignable(constraint.InferredType, cur[0]):
+			// `<T, U extends T>(a: T, b: U)` as a `(a: B, b: B) => C`: what
+			// both parameters take is U.
 			bestTypes[tp] = []types.Type{constraint.InferredType}
 		case len(cur) == 1 && isNeverArray(cur[0]) && isArrayCandidate(constraint.InferredType):
 			bestTypes[tp] = []types.Type{constraint.InferredType} // `two([], ["a"])`

@@ -363,10 +363,15 @@ func (c *Checker) mapHomomorphicOverArray(mt *types.MappedType, substitution map
 		keySub[k] = v
 	}
 	// K is "0", "1", ... for the elements of a tuple, number for the rest.
+	// T[K] stands for the element until the substitution puts it there: the
+	// element may mention a type parameter of the same name as T.
+	const elementName = "T[K]"
+	template := c.replaceMappedIndexedAccess(mt.ValueType, mt, tp,
+		&types.TypeParameterType{Parameter: &types.TypeParameter{Name: elementName}}, map[types.Type]types.Type{})
 	element := func(e, key types.Type) types.Type {
 		keySub[mt.TypeParameter] = key
-		v := c.replaceMappedIndexedAccess(mt.ValueType, mt, tp, e, map[types.Type]types.Type{})
-		return c.substituteTypesWithVisited(v, keySub, make(map[types.Type]types.Type))
+		keySub[elementName] = e
+		return c.substituteTypesWithVisited(template, keySub, make(map[types.Type]types.Type))
 	}
 	var result types.Type
 	switch src := repl.(type) {
