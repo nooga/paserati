@@ -23,7 +23,8 @@ var specialSchemePorts = map[string]string{
 	"http": "80", "https": "443", "ws": "80", "wss": "443", "ftp": "21", "file": "",
 }
 
-func (u *URLInitializer) InitTypes(ctx *TypeContext) error {
+// urlTypes are the instance types of URLSearchParams and URL.
+func urlTypes() (params, inst *types.ObjectType) {
 	optStr := func(params ...types.Type) *types.ObjectType {
 		opt := make([]bool, len(params))
 		for i := range opt {
@@ -31,7 +32,7 @@ func (u *URLInitializer) InitTypes(ctx *TypeContext) error {
 		}
 		return types.NewFunctionType(&types.Signature{ParameterTypes: params, ReturnType: types.Void, OptionalParams: opt})
 	}
-	params := types.NewObjectType().
+	params = types.NewObjectType().
 		WithProperty("size", types.Number).
 		WithProperty("append", types.NewSimpleFunction([]types.Type{types.String, types.String}, types.Void)).
 		WithProperty("delete", optStr(types.String, types.String)).
@@ -42,6 +43,18 @@ func (u *URLInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("sort", types.NewSimpleFunction(nil, types.Void)).
 		WithProperty("toString", types.NewSimpleFunction(nil, types.String))
 	withPairMembers(params, types.String)
+	inst = types.NewObjectType()
+	for _, p := range []string{"href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"} {
+		inst = inst.WithProperty(p, types.String)
+	}
+	inst = inst.WithProperty("searchParams", params).
+		WithProperty("toString", types.NewSimpleFunction(nil, types.String)).
+		WithProperty("toJSON", types.NewSimpleFunction(nil, types.String))
+	return params, inst
+}
+
+func (u *URLInitializer) InitTypes(ctx *TypeContext) error {
+	params, inst := urlTypes()
 	paramsCtor := types.NewObjectType().
 		WithSimpleConstructSignature([]types.Type{}, params).
 		WithSimpleConstructSignature([]types.Type{types.Any}, params).
@@ -50,13 +63,6 @@ func (u *URLInitializer) InitTypes(ctx *TypeContext) error {
 		return err
 	}
 
-	inst := types.NewObjectType()
-	for _, p := range []string{"href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"} {
-		inst = inst.WithProperty(p, types.String)
-	}
-	inst = inst.WithProperty("searchParams", params).
-		WithProperty("toString", types.NewSimpleFunction(nil, types.String)).
-		WithProperty("toJSON", types.NewSimpleFunction(nil, types.String))
 	strOrURL := types.NewUnionType(types.String, inst)
 	ctor := types.NewObjectType().
 		WithSimpleConstructSignature([]types.Type{strOrURL}, inst).
