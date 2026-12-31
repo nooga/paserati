@@ -382,8 +382,8 @@ var precedences = map[lexer.TokenType]int{
 	// lexer.DEC prefix/postfix handled by registration
 
 	// Type Assertion
-	lexer.AS:        ASSERTION,
-	lexer.SATISFIES: ASSERTION,
+	lexer.AS:        LESSGREATER, // binds as `<` does: `-x as T` is `(-x) as T`
+	lexer.SATISFIES: LESSGREATER,
 
 	// Call, Index, Member Access
 	lexer.LPAREN:            CALL,
