@@ -2491,11 +2491,19 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 				// A let/const above the class, or a `declare class` anywhere,
 				// defined by a later pass:
 				// its base is wired once it is (wireDeferredClassBases).
-				c.deferredHeritageChecks = append(c.deferredHeritageChecks, deferredHeritageCheck{expr: ident, env: c.env, instance: instanceType, wireOnly: true})
+				c.deferClassBase(deferredHeritageCheck{expr: ident, env: c.env, instance: instanceType, wireOnly: true})
 			}
 			c.reportMissingSuperclass(ident)
 			// Carry on with an any-typed base so later uses of the class resolve.
 			constructorType, exists = types.Any, true
+		}
+		if value, isValue := extendsConstructorValue(constructorType); isValue {
+			ctor := c.constructorForArguments(value, nil, nil)
+			if ctor == nil {
+				c.addErrorWithCode(superClassExpr, "TS2508", "No base constructor has the specified number of type arguments.")
+				return
+			}
+			constructorType = ctor
 		}
 		// For identifiers, the constructor type is also the super type
 		superType = constructorType
@@ -2524,6 +2532,18 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 			resolveExists = baseConstructor != nil
 		} else {
 			baseConstructor, _, resolveExists = c.env.Resolve(genRef.Name.Value)
+			info := c.blockScopedInfoFor(genRef.Name.Value)
+			if !resolveExists && info != nil && info.kind == bsClass && !info.ambient {
+				c.reportBlockScopedUse(genRef.Name, info)
+				errorsBefore = len(c.errors)
+			}
+			if !resolveExists && c.deferMethodBodies && (c.programHoistedNames[genRef.Name.Value] || info != nil) {
+				// A variable Pass 2 declares (`declare var Box: { new <T>...
+				// }`): wired once it is (wireDeferredClassBases).
+				c.deferClassBase(deferredHeritageCheck{env: c.env, instance: instanceType, wireOnly: true, base: superClassExpr})
+				c.extendAny(instanceType, superClassExpr)
+				return
+			}
 		}
 		if !resolveExists {
 			debugPrintf("// [Checker Class] Generic base constructor '%s' not found in environment\n", genRef.Name.Value)
@@ -2567,6 +2587,13 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 				constructorType = ctor
 			} else if genericType, isGeneric := baseConstructor.(*types.GenericType); isGeneric {
 				constructorType = c.instantiateGenericType(genericType, resolvedTypeArgs, nil)
+			} else if value, isValue := extendsConstructorValue(baseConstructor); isValue {
+				ctor := c.constructorForArguments(value, resolvedTypeArgs, genRef.TypeArguments)
+				if ctor == nil {
+					c.addErrorWithCode(superClassExpr, "TS2508", "No base constructor has the specified number of type arguments.")
+					return
+				}
+				constructorType, superType = ctor, ctor
 			} else {
 				c.addErrorWithCode(superClassExpr, errors.TS2315, fmt.Sprintf("Type '%s' is not generic.", genRef.Name.Value))
 				return
@@ -2578,7 +2605,9 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 		exists = true
 		debugPrintf("// [Checker Class] Set constructorType and exists=true for GenericTypeRef\n")
 		// Also resolve superType via type annotation for generic refs
-		superType = c.resolveTypeAnnotation(superClassExpr)
+		if superType == nil {
+			superType = c.resolveTypeAnnotation(superClassExpr)
+		}
 	} else {
 		// For other expressions (member expressions, call expressions, etc.), visit as expression.
 		//
@@ -2613,7 +2642,7 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 			// A mixin application of a function, or a member of a variable,
 			// that Pass 2 declares: wired once it is
 			// (wireDeferredClassBases).
-			c.deferredHeritageChecks = append(c.deferredHeritageChecks, deferredHeritageCheck{env: c.env, instance: instanceType, wireOnly: true, base: superClassExpr})
+			c.deferClassBase(deferredHeritageCheck{env: c.env, instance: instanceType, wireOnly: true, base: superClassExpr})
 		}
 		superType = constructorType
 		exists = true
@@ -3227,8 +3256,13 @@ type deferredHeritageCheck struct {
 	// wired, its existence was settled.
 	wireOnly bool
 	// base is a call base (`extends Mixin(Base)`) that read functions
-	// Pass 2 had not declared yet; wired with it instead of expr.
+	// Pass 2 had not declared yet, or a variable with type arguments
+	// (`extends Box<string>`); wired with it instead of expr.
 	base parser.Expression
+	// constructor, implicit and generics are cycleClassBase's.
+	constructor *types.ObjectType
+	implicit    bool
+	generics    []*types.GenericType
 }
 
 // reportNonConstructorBase reports TS2507 when the value of an extends clause

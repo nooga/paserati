@@ -55,6 +55,9 @@ func (c *Checker) checkCallTypeArguments(node *parser.CallExpression, funcType t
 	if len(typeArgs) == 0 {
 		return false
 	}
+	if funcType == types.Any && c.allowForwardReferences && c.readsUndeclaredName(node.Function) {
+		return false // the callee has no type yet, not the type any
+	}
 	if funcType == types.Any || c.isUntypedCallTarget(funcType) {
 		c.addErrorWithCode(leftmostExpression(node), errors.TS2347, "Untyped function calls may not accept type arguments.")
 		return false

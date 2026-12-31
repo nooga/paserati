@@ -899,7 +899,10 @@ type Checker struct {
 	basesWithoutArguments map[*types.ObjectType]parser.Expression
 	// awaitingBase marks classes whose base names a let/const that only a
 	// later pass gives a type; postponedMethodBodies holds their bodies.
-	awaitingBase          map[*types.ObjectType]bool
+	awaitingBase map[*types.ObjectType]bool
+	// lateClasses has the classes whose base waits for a variable that Pass 2
+	// declares, and those that extend them.
+	lateClasses           map[*types.ObjectType]bool
 	postponedMethodBodies []deferredMethodBodyCheck
 	eagerPendingInits     bool
 	untypedInits          map[*pendingInit]bool // see inferPending

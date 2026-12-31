@@ -1,6 +1,11 @@
 package checker
 
-import "github.com/nooga/paserati/pkg/types"
+import (
+	"slices"
+
+	"github.com/nooga/paserati/pkg/parser"
+	"github.com/nooga/paserati/pkg/types"
+)
 
 // constructSigsOf returns the construct signatures of t's apparent type: a
 // type parameter's are its constraint's.
@@ -39,8 +44,8 @@ func isMixinConstructorSigs(sigs []*types.Signature) bool {
 // types stands for, as tsc's resolveIntersectionTypeMembers builds it: the
 // construct signatures of its members, where a mixin constructor's
 // (`new (...args: any[]) => A`) are dropped and A is mixed into the return
-// type of every other one. It returns nil when no member has a construct
-// signature.
+// type of every other one, and the static members of all. It returns nil when
+// no member has a construct signature.
 func (c *Checker) intersectionConstructor(it *types.IntersectionType) *types.ObjectType {
 	sigsOf := make([][]*types.Signature, len(it.Types))
 	mixin := make([]bool, len(it.Types))
@@ -93,7 +98,45 @@ func (c *Checker) intersectionConstructor(it *types.IntersectionType) *types.Obj
 			}
 		}
 	}
+	if result == nil {
+		return nil
+	}
+	// The static members of every constructor are the result's.
+	result.Materialize()
+	for _, m := range it.Types {
+		if tp, ok := m.(*types.TypeParameterType); ok {
+			m = c.baseConstraint(tp, 0)
+		}
+		if obj, ok := c.resolveStructural(types.GetEffectiveType(m)).(*types.ObjectType); ok {
+			result.BaseTypes = append(result.BaseTypes, obj)
+		}
+	}
+	// One that several declare is public if any declares it so.
+	declared := make(map[string]bool)
+	for _, base := range result.BaseTypes {
+		obj := base.(*types.ObjectType)
+		for _, name := range obj.PropertyNames() {
+			if !declared[name] {
+				declared[name] = true
+				continue
+			}
+			if t := c.getPropertyTypeFromIntersection(it, name); t != nil && t != types.Never && c.publicInAny(result.BaseTypes, name) {
+				result.SetProperty(name, t)
+			}
+		}
+	}
 	return result
+}
+
+func (c *Checker) publicInAny(objs []types.Type, name string) bool {
+	return slices.ContainsFunc(objs, func(t types.Type) bool {
+		obj := t.(*types.ObjectType)
+		if _, has := obj.EffectiveProperty(name); !has {
+			return false
+		}
+		info := obj.GetMemberAccessInfo(name)
+		return info == nil || info.AccessLevel == types.AccessPublic
+	})
 }
 
 // wireBasesInProgress gives the classes whose base was itself being checked
@@ -135,6 +178,11 @@ func (c *Checker) wireDeferredClassBases() {
 			// Bindings the expression reads are inferred on demand too.
 			c.eagerPendingInits = true
 			c.speculate(func() {
+				if ref, ok := check.base.(*parser.GenericTypeRef); ok {
+					c.visit(ref.Name)
+					t = ref.Name.GetComputedType()
+					return
+				}
 				c.visit(check.base)
 				t = check.base.GetComputedType()
 			})
@@ -146,9 +194,7 @@ func (c *Checker) wireDeferredClassBases() {
 				c.awaitingBase[check.instance] = true
 				continue
 			}
-			c.handleClassInheritance(check.instance, check.base)
-			delete(c.awaitingBase, check.instance)
-			check.instance = nil
+			c.wireClassBase(check, check.base)
 			continue
 		}
 		name := check.expr.Value
@@ -172,11 +218,50 @@ func (c *Checker) wireDeferredClassBases() {
 			continue
 		}
 		c.env = check.env
-		c.handleClassInheritance(check.instance, check.expr)
-		delete(c.awaitingBase, check.instance)
-		check.instance = nil
+		c.wireClassBase(check, check.expr)
 	}
 	c.env = saved
+	// A base still unknown stays any for the classes that extend this one.
+	for i := range c.deferredHeritageChecks {
+		if check := &c.deferredHeritageChecks[i]; check.instance != nil && check.instance.AwaitsBases {
+			c.classBaseSettled(check.instance, check.generics)
+		}
+	}
+	for c.settleCycleClassBases(false) {
+	}
+	c.dropCircularBases()
+}
+
+// deferClassBase queues the class of check until its base has a type. Until
+// then its base is any, and a class that extends it waits too.
+func (c *Checker) deferClassBase(check deferredHeritageCheck) {
+	c.deferredHeritageChecks = append(c.deferredHeritageChecks, check)
+	check.instance.AwaitsBases = true
+	if c.lateClasses == nil {
+		c.lateClasses = make(map[*types.ObjectType]bool)
+	}
+	c.lateClasses[check.instance] = true
+	c.instCache.awaiting[check.instance]++
+}
+
+// wireClassBase gives the class of check its base, whose type is known now, and
+// its constructor what that takes from it.
+func (c *Checker) wireClassBase(check *deferredHeritageCheck, base parser.Expression) {
+	instance := check.instance
+	c.handleClassInheritance(instance, base)
+	for _, b := range c.cycleClassBases {
+		if b.instance == instance && b.constructor == nil {
+			// The base waits for its own.
+			b.constructor, b.implicit, b.generics = check.constructor, check.implicit, check.generics
+		}
+	}
+	if check.constructor != nil {
+		c.rebaseConstructor(instance, check.constructor, check.implicit)
+	}
+	c.classBaseSettled(instance, check.generics)
+	check.generics = nil
+	delete(c.awaitingBase, instance)
+	check.instance = nil
 }
 
 // runDeferredMethodBody checks the method bodies of a class deferred from
