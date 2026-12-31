@@ -440,6 +440,15 @@ func NewInstantiatedType(generic *GenericType, typeArgs []Type) *InstantiatedTyp
 	}
 }
 
+// InstantiateAlias is the generic type alias g with typeArgs. An alias is
+// transparent: unlike an interface's or a class's, its instance is the body
+// itself, not a reference to it, so that a value of it narrows and has its
+// members wherever it came from. The typings of the built-ins must not hold an
+// InstantiatedType of an alias.
+func InstantiateAlias(g *GenericType, typeArgs ...Type) Type {
+	return NewInstantiatedType(g, typeArgs).Substitute()
+}
+
 // Built-in generic types (these replace our hardcoded approach)
 
 var (

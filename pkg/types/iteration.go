@@ -39,12 +39,9 @@ func makeIteratorResultGenerics() (*GenericType, *GenericType, *GenericType) {
 	return yieldGeneric, returnGeneric, result
 }
 
-// IteratorResultOf is IteratorResult<t, ret>, spelled as the union it is so
-// that a value of it narrows by `done` wherever it came from.
+// IteratorResultOf is IteratorResult<t, ret>.
 func IteratorResultOf(t, ret Type) Type {
-	return NewUnionType(
-		NewInstantiatedType(IteratorYieldResultGeneric, []Type{t}),
-		NewInstantiatedType(IteratorReturnResultGeneric, []Type{ret}))
+	return InstantiateAlias(IteratorResultGeneric, t, ret)
 }
 
 // Iterator<T, TReturn = any, TNext = any>, Iterable<T, TReturn = any,
