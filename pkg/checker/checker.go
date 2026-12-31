@@ -6098,7 +6098,8 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 			// A block body is not elaborated either: its returns are not
 			// checked against the contextual return type.
 			_, blockBody := node.Body.(*parser.BlockStatement)
-			inferring := c.inferenceArrows[node] && expectedReturnTypeForBodyCheck != nil && c.typeContainsTypeParameter(expectedReturnTypeForBodyCheck)
+			inferring := c.inferenceArrows[node] && expectedReturnTypeForBodyCheck != nil &&
+				(c.typeContainsTypeParameter(expectedReturnTypeForBodyCheck) || waitsForTypeParameter(expectedReturnTypeForBodyCheck, 0))
 			// Nor is one with an annotated parameter (elaborateArrowFunction).
 			annotated := slices.ContainsFunc(node.Parameters, func(p *parser.Parameter) bool { return p != nil && p.TypeAnnotation != nil })
 			if (c.uncheckedArrows[node] || blockBody && !node.IsAsync || inferring || annotated) && node.ReturnTypeAnnotation == nil {

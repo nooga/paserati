@@ -2,6 +2,7 @@ package types
 
 import (
 	"github.com/nooga/paserati/pkg/vm"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -402,6 +403,15 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	// Basic rules:
 	if target == Any || source == Any {
 		return true
+	}
+	// A conditional type or indexed access that waited for something known by
+	// now (fastify's reply type, written over an interface that had no members
+	// yet) is what it evaluates to.
+	if t := r.settledDeferred(source); t != nil {
+		return r.isAssignable(t, target)
+	}
+	if t := r.settledDeferred(target); t != nil {
+		return r.isAssignable(source, t)
 	}
 	// Two deferred conditional types with identical extends types and
 	// related check types relate branch by branch (tsc's
@@ -1054,6 +1064,9 @@ func (r *Relation) signaturesRelated(sourceSigs, targetSigs []*Signature) bool {
 		r.relatingMethods[decl]++
 		defer func() { r.relatingMethods[decl]-- }()
 		for i, sig := range sourceSigs {
+			if differentConditions(sig, targetSigs[i]) {
+				return false
+			}
 			if !r.isSignatureAssignable(r.eraseSignature(sig), r.eraseSignature(targetSigs[i])) {
 				return false
 			}
@@ -1236,6 +1249,23 @@ func (r *Relation) instantiateSignatureInContextOf(source, target *Signature) *S
 			if ta, ok := tp.(*ArrayType); ok {
 				infer(s.ElementType, ta.ElementType, depth+1)
 			}
+		case *ConditionalType:
+			// Types that wait for a parameter infer part from part.
+			if tc, ok := tp.(*ConditionalType); ok {
+				infer(s.CheckType, tc.CheckType, depth+1)
+				infer(s.ExtendsType, tc.ExtendsType, depth+1)
+				infer(s.TrueType, tc.TrueType, depth+1)
+				infer(s.FalseType, tc.FalseType, depth+1)
+			}
+		case *KeyofType:
+			if tk, ok := tp.(*KeyofType); ok {
+				infer(s.OperandType, tk.OperandType, depth+1)
+			}
+		case *IndexedAccessType:
+			if ti, ok := tp.(*IndexedAccessType); ok {
+				infer(s.ObjectType, ti.ObjectType, depth+1)
+				infer(s.IndexType, ti.IndexType, depth+1)
+			}
 		case *InstantiatedType:
 			if ti, ok := tp.(*InstantiatedType); ok && ti.Generic == s.Generic && len(ti.TypeArguments) == len(s.TypeArguments) {
 				for i := range s.TypeArguments {
@@ -1301,6 +1331,12 @@ func (r *Relation) instantiateSignatureInContextOf(source, target *Signature) *S
 	if source.RestParameterType != nil && target.RestParameterType != nil {
 		infer(source.RestParameterType, target.RestParameterType, 0)
 	}
+	if len(inferred) < len(source.TypeParameters) {
+		// What no parameter determines is inferred from the return types.
+		fromParameters := maps.Clone(inferred)
+		infer(source.ReturnType, target.ReturnType, 0)
+		maps.Copy(inferred, fromParameters)
+	}
 	subs := make(map[*TypeParameter]Type, len(source.TypeParameters))
 	for _, tp := range source.TypeParameters {
 		if tp == nil {
@@ -1351,6 +1387,56 @@ func sameDeclaration(a, b []*Signature) bool {
 		}
 	}
 	return true
+}
+
+// differentConditions reports whether a and b, instantiations of one generic
+// signature, return conditional types that check the signature's own type
+// parameter against different types: `<T>() => T extends L ? 1 : 2` with
+// different L. Erased they would be the same; in tsc the alias or interface
+// they come from is invariant in L.
+func differentConditions(a, b *Signature) bool {
+	ca, ok := a.ReturnType.(*ConditionalType)
+	cb, isCond := b.ReturnType.(*ConditionalType)
+	if !ok || !isCond || ca.ExtendsType == nil || cb.ExtendsType == nil {
+		return false
+	}
+	own := make(map[*TypeParameter]Type, len(a.TypeParameters))
+	for _, tp := range a.TypeParameters {
+		own[tp] = nil
+	}
+	check, ok := ca.CheckType.(*TypeParameterType)
+	if !ok {
+		return false
+	}
+	if _, isOwn := own[check.Parameter]; !isOwn || !ca.CheckType.Equals(cb.CheckType) {
+		return false
+	}
+	return !MentionsAnyTypeParameter(ca.ExtendsType, own) && !MentionsAnyTypeParameter(cb.ExtendsType, own) &&
+		!ca.ExtendsType.Equals(cb.ExtendsType)
+}
+
+// settledDeferred is what t evaluates to if t is a conditional type or an
+// indexed access that can be decided, and nil otherwise. One that comes to
+// any stays as it is: that is also what a type that cannot be computed gives,
+// and it would relate to everything.
+func (r *Relation) settledDeferred(t Type) Type {
+	switch t.(type) {
+	case *ConditionalType, *IndexedAccessType:
+	default:
+		return nil
+	}
+	if r.Settle == nil {
+		return nil
+	}
+	settled := r.Settle(t)
+	switch settled.(type) {
+	case *ConditionalType, *IndexedAccessType:
+		return nil
+	}
+	if settled == Any {
+		return nil
+	}
+	return settled
 }
 
 // eraseSignature is sig with any for its type parameters (tsc's

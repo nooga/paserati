@@ -1643,6 +1643,11 @@ func (c *Checker) instantiateAliasReference(ref *types.GenericTypeAliasForwardRe
 			return cached
 		}
 	}
+	if c.aliasInstantiationDepth > 0 && c.aliasConditionWaits(ref, 0) {
+		// Part of an alias being expanded, and not decidable yet: it stays a
+		// reference, to be expanded when what it waits for is known.
+		return nil
+	}
 	c.aliasInstantiationDepth++
 	defer func() { c.aliasInstantiationDepth-- }()
 	result := c.instantiateAliasReferenceUncached(ref, resolved, found)

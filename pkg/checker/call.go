@@ -1201,18 +1201,24 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 			}
 			return argTypes
 		}, objType.CallSigs())
-		for i := range sensitive {
-			c.visit(node.Arguments[i])
-		}
-
-		// With one overload taking this many arguments, the call has its
-		// return type (tsc's candidateForArgumentError).
+		// With one overload taking this many arguments, that one types the
+		// callbacks and the call has its return type (tsc's
+		// candidateForArgumentError).
 		var result types.Type = types.Any
 		var withArity []*types.Signature
 		for _, sig := range objType.CallSigs() {
 			if acceptsArgumentCount(sig, node.Arguments) {
 				withArity = append(withArity, sig)
 			}
+		}
+		for i := range sensitive {
+			if len(withArity) == 1 {
+				if paramType := parameterTypeAt(withArity[0], i); paramType != nil {
+					c.visitFailedCallback(node.Arguments[i], paramType)
+					continue
+				}
+			}
+			c.visit(node.Arguments[i])
 		}
 		if len(withArity) == 1 && withArity[0].ReturnType != nil && !c.typeContainsTypeParameter(withArity[0].ReturnType) {
 			result = withArity[0].ReturnType
@@ -1262,6 +1268,42 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 	if checkerDebug {
 		debugPrintf("// [Checker OverloadCall] Set result type to: %s\n", resultType.String())
 	}
+}
+
+// dropUncarried makes unknown what sig's type parameters were inferred to be
+// from the parameters of a generic function argument when that waits for the
+// argument's own type parameters, `P` as Props<T> from `<T>(p: Props<T>) => 1`:
+// only a call that returns a function can carry T on (tsc's
+// instantiateTypeWithSingleGenericCallSignature).
+func dropUncarried(sig *types.Signature, argTypes []types.Type, solution map[*types.TypeParameter]types.Type) {
+	if ret, ok := sig.ReturnType.(*types.ObjectType); ok && ret.IsCallable() {
+		return
+	}
+	for _, arg := range argTypes {
+		fn, ok := arg.(*types.ObjectType)
+		if !ok || len(fn.CallSigs()) != 1 || len(fn.CallSigs()[0].TypeParameters) == 0 {
+			continue
+		}
+		for tp, t := range solution {
+			if slices.Contains(fn.CallSigs()[0].ParameterTypes, t) && isTypeOperator(t) && partWaits(t, 0) {
+				solution[tp] = types.Unknown
+			}
+		}
+	}
+}
+
+// visitFailedCallback checks a callback of a call that fits no overload: its
+// parameters take their types from paramType, but what it returns is not
+// related to paramType again, which the call's error is about.
+func (c *Checker) visitFailedCallback(arg parser.Expression, paramType types.Type) {
+	if arrow, ok := arg.(*parser.ArrowFunctionLiteral); ok && !c.uncheckedArrows[arrow] {
+		if c.uncheckedArrows == nil {
+			c.uncheckedArrows = map[*parser.ArrowFunctionLiteral]bool{}
+		}
+		c.uncheckedArrows[arrow] = true
+		defer delete(c.uncheckedArrows, arrow)
+	}
+	c.visitWithContext(arg, &ContextualType{ExpectedType: paramType})
 }
 
 // isGenericSignature checks if a function signature contains unresolved type parameters
@@ -1839,6 +1881,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			debugPrintf("// [Checker Inference] Phase 2: Final solution with %d type parameter bindings\n", len(finalSolution))
 		}
 
+		dropUncarried(genericSig, argTypes, finalSolution)
 		c.applyTypeParameterDefaults(genericSig, finalSolution)
 		if len(finalSolution) > 0 {
 			c.applyTypeParameterConstraints(genericSig, finalSolution)
@@ -1922,6 +1965,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 		}
 	}
 
+	dropUncarried(genericSig, argTypes, solution)
 	c.applyTypeParameterDefaults(genericSig, solution)
 	c.applyTypeParameterConstraints(genericSig, solution)
 	if len(solution) == 0 {
