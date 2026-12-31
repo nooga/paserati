@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/nooga/paserati/pkg/builtins"
 	"github.com/nooga/paserati/pkg/parser"
@@ -777,11 +778,12 @@ func (e *Environment) ResolveTypeParameter(name string) (*types.TypeParameter, b
 	return nil, false
 }
 
-// ofEnclosingClass reports whether param is declared by a class around the code
-// being checked.
-func (c *Checker) ofEnclosingClass(param *types.TypeParameter) bool {
-	if !c.classTypeParameters[param] {
-		return false
+// keepsTypeParameter reports whether widening leaves param as it is: it is
+// declared around the code being checked, or stays open in the result of the
+// call whose type arguments are being inferred.
+func (c *Checker) keepsTypeParameter(param *types.TypeParameter) bool {
+	if slices.Contains(c.carriedTypeParams, param) {
+		return true
 	}
 	for e := c.env; e != nil; e = e.outer {
 		if e.typeParameters[param.Name] == param {

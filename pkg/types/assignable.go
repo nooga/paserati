@@ -1255,7 +1255,7 @@ func EraseSignatureTypeParams(sig *Signature) *Signature {
 	return (&Relation{}).eraseSignature(sig)
 }
 
-// instantiateSignatureInContextOf instantiates a generic source signature
+// InstantiateSignatureInContextOf instantiates a generic source signature
 // for relating it to target, like tsc (a generic target's own parameters
 // stay opaque, as in its canonical signature): each type parameter is
 // inferred from the target parameter at a position where the source
@@ -1263,7 +1263,7 @@ func EraseSignatureTypeParams(sig *Signature) *Signature {
 // object member. An inference that
 // violates the constraint, or none at all, falls back to the constraint, or
 // to unknown when there is none.
-func (r *Relation) instantiateSignatureInContextOf(source, target *Signature) *Signature {
+func (r *Relation) InstantiateSignatureInContextOf(source, target *Signature) *Signature {
 	if source == nil || len(source.TypeParameters) == 0 {
 		return source
 	}
@@ -1281,6 +1281,15 @@ func (r *Relation) instantiateSignatureInContextOf(source, target *Signature) *S
 		case *ArrayType:
 			if ta, ok := tp.(*ArrayType); ok {
 				infer(s.ElementType, ta.ElementType, depth+1)
+			}
+		case *ReadonlyType:
+			infer(s.InnerType, readonlyInner(tp), depth+1)
+		case *TupleType:
+			if tt, ok := tp.(*TupleType); ok && len(tt.ElementTypes) == len(s.ElementTypes) {
+				for i := range s.ElementTypes {
+					infer(s.ElementTypes[i], tt.ElementTypes[i], depth+1)
+				}
+				infer(s.RestElementType, tt.RestElementType, depth+1)
 			}
 		case *ConditionalType:
 			// Types that wait for a parameter infer part from part.
@@ -1377,6 +1386,10 @@ func (r *Relation) instantiateSignatureInContextOf(source, target *Signature) *S
 		}
 		t, ok := inferred[tp]
 		constraint := r.constraintIn(source, tp)
+		if constraint != nil && len(inferred) > 0 {
+			// `T extends { value: T }` constrains what T is inferred as.
+			constraint = substituteType(constraint, inferred)
+		}
 		if ok && t != nil && (constraint == nil || r.isAssignable(t, constraint)) {
 			subs[tp] = t
 		} else if constraint != nil {
@@ -1388,6 +1401,14 @@ func (r *Relation) instantiateSignatureInContextOf(source, target *Signature) *S
 	out := substituteSignature(source, subs)
 	out.ParameterNames = source.ParameterNames
 	return out
+}
+
+// readonlyInner is t without a readonly around it.
+func readonlyInner(t Type) Type {
+	if ro, ok := t.(*ReadonlyType); ok {
+		return ro.InnerType
+	}
+	return t
 }
 
 // constraintIn is the constraint of tp, a type parameter sig declares, as sig
@@ -1412,6 +1433,11 @@ func (r *Relation) canonicalSignature(sig *Signature) (*Signature, map[*TypePara
 	for i, tp := range sig.TypeParameters {
 		fresh[i] = &TypeParameter{Name: tp.Name, Constraint: r.constraintIn(sig, tp), Default: tp.Default, Index: tp.Index, Canonical: true}
 		subs[tp] = &TypeParameterType{Parameter: fresh[i]}
+	}
+	for _, tp := range fresh {
+		if tp.Constraint != nil {
+			tp.Constraint = substituteType(tp.Constraint, subs)
+		}
 	}
 	out := substituteSignature(sig, subs)
 	out.ParameterNames = sig.ParameterNames
@@ -1608,7 +1634,7 @@ func (r *Relation) signatureRelated(source, target *Signature, tolerateVoidSourc
 			source = substituteSignature(source, subs)
 			source.ParameterNames = names
 		}
-		source = r.instantiateSignatureInContextOf(source, target)
+		source = r.InstantiateSignatureInContextOf(source, target)
 	default:
 		source = r.eraseSignature(source)
 	}

@@ -40,6 +40,14 @@ func (c *Checker) inferFromReturnType(sig *types.Signature, expected types.Type)
 	c.inferringReturn = true
 	defer func() { c.inferringReturn = saved }()
 	retSig := &types.Signature{ParameterTypes: []types.Type{sig.ReturnType}}
+	if generic := soleGenericSignature(expected); generic != nil {
+		// `const f: <A>(a: A[]) => A[][] = arrayMap(x => [x])`: what is
+		// inferred may be that A (tsc instantiates the signature with its own
+		// type parameters).
+		own := *generic
+		own.TypeParameters = nil
+		expected = types.NewFunctionType(&own)
+	}
 	return c.solveTypeParameterConstraints(c.collectTypeParameterConstraints(retSig, []types.Type{stripReadonlyArrays(expected)}))
 }
 

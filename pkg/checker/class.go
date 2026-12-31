@@ -733,7 +733,6 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 				Index:      i,
 			}
 		}
-		c.classTypeParameters[typeParams[i]] = true
 		param.SetComputedType(&types.TypeParameterType{Parameter: typeParams[i]})
 	}
 

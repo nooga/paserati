@@ -90,8 +90,8 @@ type Relation struct {
 	ResolveAliasRef func(*GenericTypeAliasForwardReference) Type
 
 	// KeepWidening reports whether widening leaves a type parameter as it is,
-	// as it does in tsc, rather than taking its constraint: those of the
-	// classes around the code being checked. The checker supplies it.
+	// as it does in tsc, rather than taking its constraint: those declared
+	// around the code being checked. The checker supplies it.
 	KeepWidening func(*TypeParameter) bool
 
 	// SubstituteNames is t with the type parameters by names replaced. The

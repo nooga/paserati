@@ -77,14 +77,9 @@ func (r *Relation) WidenType(t Type) Type {
 // deeplyWidenObjectType creates a new ObjectType where literal property types are widened.
 // Returns the original type if it's not an ObjectType.
 func (r *Relation) DeeplyWidenType(t Type) Type {
-	// FIXME: `let y = x` with x: T declares T in tsc, but the type parameter
-	// of a function widens to its constraint here (GetWidenedType's arithmetic
-	// rule). Keeping T exposes type parameters that inference leaves in its
-	// result: those of an inner generic call (tRPC's
-	// source.pipe(distinctUntilChanged()), which tsc infers from pipe's
-	// parameter), and of a generic function passed on (xs.map(singleton)). So
-	// that has to be fixed first. A class's are kept: its instances replace
-	// them.
+	// `let y = x` with x: T declares T. FIXME: a type parameter that is not in
+	// scope widens to its constraint here (GetWidenedType's arithmetic rule);
+	// it is one that inference left in its result, which tsc never does.
 	if r.KeepsTypeParameter(t) {
 		return t
 	}

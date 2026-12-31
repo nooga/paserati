@@ -380,7 +380,6 @@ type Checker struct {
 	// type with its infer placeholders inferred from the check type's
 	// constraint (see baseConstraint).
 	conditionalTrueConstraints map[*types.ConditionalType]types.Type
-	classTypeParameters        map[*types.TypeParameter]bool                  // the type parameters classes declare
 	callOuterSubstitution      map[*types.TypeParameter]map[string]types.Type // the call being inferred: its type parameters' outer substitution
 	outerConstraints           map[outerConstraintKey]types.Type              // constraintOf's substituted constraints
 	apparentDepth              int                                            // > 0 while apparentContextualType takes base constraints
@@ -813,6 +812,9 @@ type Checker struct {
 	// inferringReturn: type arguments are being inferred from the type a call's
 	// result is to have (inferFromReturnType).
 	inferringReturn bool
+	// carriedTypeParams are the type parameters of generic function arguments
+	// that the call being inferred leaves open (see carryTypeParameters).
+	carriedTypeParams []*types.TypeParameter
 	// inIndexedConstraint guards indexedAccessConstraint against itself.
 	inIndexedConstraint bool
 	// optionalCallContexts is returnContexts for `f?.()` calls.
@@ -1029,7 +1031,6 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 		abstractClasses:            make(map[string]bool),
 		generatorFunctions:         make(map[string]bool),
 		resolvingTypeAliases:       make(map[string]bool),
-		classTypeParameters:        make(map[*types.TypeParameter]bool),
 	}
 	c.instCache.addLib(globalEnv.libGenerics)
 	c.rel.ExpandMapped = c.expandIfMappedType
@@ -1046,7 +1047,7 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 	c.rel.ResolveAliasRef = c.instantiateAliasReference
 	c.rel.WithThis = c.withThisFor
 	c.rel.SubstituteNames = c.substituteTypes
-	c.rel.KeepWidening = c.ofEnclosingClass
+	c.rel.KeepWidening = c.keepsTypeParameter
 	c.rel.ResolveTypeof = func(q *types.TypeofType) types.Type { return c.resolveTypeofTypeIfNeeded(q) }
 	return c
 }
