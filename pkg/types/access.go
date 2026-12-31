@@ -42,6 +42,8 @@ type MemberAccessInfo struct {
 	// accessor, parameter property or merged interface member), which lives
 	// on the instance and so is not reachable through super (TS2855).
 	IsField bool
+	// IsAbstract: declared abstract by this class.
+	IsAbstract bool
 }
 
 // ClassMetadata contains class-specific type information for access control

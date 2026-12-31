@@ -2,7 +2,6 @@ package checker
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/nooga/paserati/pkg/errors"
@@ -696,72 +695,9 @@ func (c *Checker) checkClassDeclaration(node *parser.ClassDeclaration) {
 			node.Name.Value, constructorType.String())
 	}
 
-	// TS2515: Non-abstract class must implement all abstract members from superclass.
-	if !node.IsAbstract && node.SuperClass != nil {
-		c.checkAbstractMembersImplemented(node, instanceType)
-	}
-
 	// TS2564: Strict property initialization.
 	c.checkStrictPropertyInit(node)
-}
-
-// checkAbstractMembersImplemented emits TS2515 if a concrete class fails to implement
-// abstract members declared in its superclass chain.
-func (c *Checker) checkAbstractMembersImplemented(node *parser.ClassDeclaration, instanceType *types.ObjectType) {
-	superIdent, ok := node.SuperClass.(*parser.Identifier)
-	if !ok {
-		return // non-trivial superclass expression, skip
-	}
-	superName := superIdent.Value
-	if !c.abstractClasses[superName] {
-		return // superclass is not abstract, nothing to check
-	}
-
-	abstractMembers := c.abstractMethods[superName]
-	if len(abstractMembers) == 0 {
-		return // no abstract methods to check
-	}
-
-	// Collect method/property names implemented in this class (non-abstract)
-	implemented := make(map[string]bool)
-	for _, method := range node.Body.Methods {
-		if method.Key != nil && !method.IsAbstract {
-			implemented[c.extractPropertyName(method.Key)] = true
-		}
-	}
-	for _, prop := range node.Body.Properties {
-		if prop.Key != nil {
-			implemented[c.extractPropertyName(prop.Key)] = true
-		}
-	}
-
-	var missing []string
-	for memberName := range abstractMembers {
-		if !implemented[memberName] {
-			missing = append(missing, memberName)
-		}
-	}
-	sort.Strings(missing)
-	switch {
-	case len(missing) == 0:
-	case len(missing) == 1:
-		c.addErrorWithCode(node.Name, errors.TS2515, fmt.Sprintf("Non-abstract class '%s' does not implement inherited abstract member %s from class '%s'.",
-			node.Name.Value, missing[0], superName))
-	case len(missing) > 5:
-		quoted := make([]string, 4)
-		for i := 0; i < 4; i++ {
-			quoted[i] = "'" + missing[i] + "'"
-		}
-		c.addErrorWithCode(node.Name, errors.TS2655, fmt.Sprintf("Non-abstract class '%s' is missing implementations for the following members of '%s': %s and %d more.",
-			node.Name.Value, superName, strings.Join(quoted, ", "), len(missing)-4))
-	default:
-		quoted := make([]string, len(missing))
-		for i, name := range missing {
-			quoted[i] = "'" + name + "'"
-		}
-		c.addErrorWithCode(node.Name, errors.TS2654, fmt.Sprintf("Non-abstract class '%s' is missing implementations for the following members of '%s': %s.",
-			node.Name.Value, superName, strings.Join(quoted, ", ")))
-	}
+	c.deferRelationCheck(func() { c.checkAbstractMembersImplemented(node, instanceType) })
 }
 
 // checkGenericClassDeclaration handles generic class declarations
@@ -983,6 +919,7 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 	// TS2564: Strict property initialization. Must run inside genericEnv so that
 	// property types referencing type parameters (e.g. `value: T`) can resolve.
 	c.checkStrictPropertyInit(node)
+	c.deferRelationCheck(func() { c.checkAbstractMembersImplemented(node, instanceType) })
 
 	// Restore environment and current state
 	c.env = savedEnv
@@ -1299,12 +1236,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 			// Abstract and optional method signatures contribute members without
 			// requiring an implementation in the declaring class.
 			if isAccessorSignature(methodSig) {
-				if methodSig.IsAbstract {
-					if c.abstractMethods[className] == nil {
-						c.abstractMethods[className] = make(map[string]bool)
-					}
-					c.abstractMethods[className][methodName] = true
-				}
+				// addAccessorSignatures adds it
 			} else if methodSig.IsAbstract || methodSig.Optional {
 				methodType := c.inferMethodTypeFromSignature(methodSig)
 				if methodSig.Optional {
@@ -1315,14 +1247,6 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 				instanceType.WithClassMethod(methodName, methodType, accessLevel, false, false)
 				if checkerDebug {
 					debugPrintf("// [Checker Class] Added method signature '%s' to instance type: %s\n", methodName, methodType.String())
-				}
-
-				// Track abstract method for subclass implementation checking
-				if methodSig.IsAbstract && c.abstractMethods[className] == nil {
-					c.abstractMethods[className] = make(map[string]bool)
-				}
-				if methodSig.IsAbstract {
-					c.abstractMethods[className][methodName] = true
 				}
 			}
 
@@ -1382,6 +1306,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 		}
 	}
 
+	c.noteAbstractMembers(body, instanceType)
 	c.orderInstanceMembersBySource(instanceType, body)
 	c.addClassIndexSignatures(body, instanceType, false)
 
@@ -1837,7 +1762,7 @@ func (c *Checker) inheritedAbstractClassMember(instanceType *types.ObjectType, m
 		visited[obj] = true
 
 		if obj.ClassMeta != nil {
-			if methods := c.abstractMethods[obj.ClassMeta.ClassName]; methods != nil && methods[memberName] {
+			if info := obj.ClassMeta.MemberAccess[memberName]; info != nil && info.IsAbstract {
 				return true
 			}
 		}
@@ -2623,13 +2548,14 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 				}
 			}
 
-			genericType, isGeneric := baseConstructor.(*types.GenericType)
-			if !isGeneric {
+			if ctor := c.builtinBaseConstructor(baseConstructor, resolvedTypeArgs); ctor != nil {
+				constructorType = ctor
+			} else if genericType, isGeneric := baseConstructor.(*types.GenericType); isGeneric {
+				constructorType = c.instantiateGenericType(genericType, resolvedTypeArgs, nil)
+			} else {
 				c.addErrorWithCode(superClassExpr, errors.TS2315, fmt.Sprintf("Type '%s' is not generic.", genRef.Name.Value))
 				return
 			}
-			instantiatedConstructor := c.instantiateGenericType(genericType, resolvedTypeArgs, nil)
-			constructorType = instantiatedConstructor
 		} else {
 			// No type arguments provided, use base constructor as-is
 			constructorType = baseConstructor
@@ -2704,6 +2630,10 @@ func (c *Checker) handleClassInheritance(instanceType *types.ObjectType, superCl
 			}
 			c.mixinBases[instanceType] = tp
 		}
+	}
+
+	if constructsArray(constructorType) {
+		constructorType, superType = types.Any, types.Any // see builtinBaseConstructor
 	}
 
 	if ctor := c.defaultGenericConstructor(constructorType); ctor != nil {

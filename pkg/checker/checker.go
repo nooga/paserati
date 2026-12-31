@@ -459,8 +459,6 @@ type Checker struct {
 	// --- NEW: Abstract classes tracking ---
 	// Track abstract class names to prevent instantiation
 	abstractClasses map[string]bool
-	// Track abstract method names per class: className → set of abstract method names
-	abstractMethods map[string]map[string]bool
 	// classMemberKinds records how each class declares its instance
 	// members; see recordClassMemberKinds.
 	classMemberKinds map[classKey]map[string]classMemberKind
@@ -1020,7 +1018,6 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 		allowTopLevelReturn:        true,
 		strictNullChecks:           true,
 		abstractClasses:            make(map[string]bool),
-		abstractMethods:            make(map[string]map[string]bool),
 		generatorFunctions:         make(map[string]bool),
 		resolvingTypeAliases:       make(map[string]bool),
 	}
@@ -5114,6 +5111,9 @@ func (c *Checker) visit(node parser.Node) {
 			SuperClass:     node.SuperClass,
 			Body:           node.Body,
 			IsAbstract:     node.IsAbstract,
+			SuperTypeArgs:  node.SuperTypeArgs,
+			Implements:     node.Implements,
+			Expression:     node,
 		}
 		// A class expression's name is in scope only inside it.
 		outerEnv := c.env
@@ -5982,7 +5982,7 @@ func (c *Checker) contextualTypeFromUnion(node parser.Node, union *types.UnionTy
 		if len(candidates) > 1 {
 			candidates = c.discriminateObjectCandidates(n, candidates)
 		}
-	case *parser.ArrowFunctionLiteral:
+	case *parser.ArrowFunctionLiteral, *parser.FunctionLiteral, *parser.MethodDefinition:
 		for _, t := range union.Types {
 			if ot, isObj := t.(*types.ObjectType); isObj && ot.IsCallable() {
 				candidates = append(candidates, t)
