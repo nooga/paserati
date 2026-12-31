@@ -144,6 +144,12 @@ func (c *Checker) settleTypeDepth(t types.Type, depth int) types.Type {
 		if inst := c.instantiateAliasReference(tt); inst != nil {
 			return c.settleTypeDepth(inst, depth+1)
 		}
+	case *types.ArrayType:
+		if holdsReference(tt.ElementType) {
+			if elem := c.settleTypeDepth(tt.ElementType, depth+1); elem != tt.ElementType {
+				return &types.ArrayType{ElementType: elem}
+			}
+		}
 	case *types.UnionType:
 		changed := false
 		members := make([]types.Type, len(tt.Types))
@@ -216,9 +222,12 @@ func (c *Checker) settleTypeDepth(t types.Type, depth int) types.Type {
 		}
 		c.settlingObjects[tt] = true
 		defer delete(c.settlingObjects, tt)
-		// An interface is settled in place: a copy would not be the interface
-		// its members' `this` is, nor one another interface can extend.
-		inPlace := tt.IsInterface && !tt.IsClassInstance() && !tt.Pending
+		if tt.FilledInPlace() {
+			return t
+		}
+		// An interface or class is settled in place: a copy would not be the
+		// one its members' `this` is, nor one another can extend.
+		inPlace := tt.IsInterface || tt.IsClassInstance()
 		var settled map[string]types.Type
 		for _, name := range tt.PropertyNames() {
 			prop := tt.Props()[name]
@@ -389,6 +398,12 @@ func (c *Checker) mentionsUndeclared(t types.Type, depth int) bool {
 	case *types.ObjectType:
 		return tt.Incomplete()
 	case *types.GenericTypeAliasForwardReference:
+		if tt.Scope != nil {
+			// Of the module that declares it, which an import cycle may not
+			// have checked yet.
+			resolved, found := tt.Scope(tt.AliasName)
+			return !found || resolved == types.Any || notReached(resolved)
+		}
 		if !c.declaredTypeNames[tt.AliasName] {
 			return false
 		}
@@ -442,11 +457,31 @@ func isDeferredComputation(t types.Type) bool {
 	return false
 }
 
+// holdsReference reports whether t is a reference to a type declared later, its
+// type arguments known, or a union with one in it.
+func holdsReference(t types.Type) bool {
+	switch tt := t.(type) {
+	case *types.GenericTypeAliasForwardReference:
+		return !slices.ContainsFunc(tt.TypeArguments, func(arg types.Type) bool {
+			switch arg.(type) {
+			case *types.TypeParameterType, *types.ConditionalType, *types.IndexedAccessType, *types.KeyofType:
+				return true
+			}
+			return false
+		})
+	case *types.UnionType:
+		return slices.ContainsFunc(tt.Types, holdsReference)
+	}
+	return false
+}
+
 // isDeferredType reports whether t is a type settleType can evaluate later.
 func isDeferredType(t types.Type) bool {
 	switch tt := t.(type) {
 	case *types.IndexedAccessType, *types.ConditionalType, *types.GenericTypeAliasForwardReference:
 		return true
+	case *types.ArrayType:
+		return holdsReference(tt.ElementType)
 	case *types.UnionType:
 		for _, m := range tt.Types {
 			if isDeferredType(m) {
@@ -3672,6 +3707,12 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 			if _, still := r.(*types.GenericTypeAliasForwardReference); !still {
 				objectType = r
 			}
+		}
+	}
+	// An instance of a built-in generic: `Promise<T>["then"]`.
+	if inst, ok := objectType.(*types.InstantiatedType); ok {
+		if o, ok := inst.Substitute().(*types.ObjectType); ok {
+			objectType = o
 		}
 	}
 	// any[K] is any once K is known (TRoot['ctx'] with TRoot inferred as

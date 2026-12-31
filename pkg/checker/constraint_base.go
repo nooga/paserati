@@ -1,9 +1,12 @@
 package checker
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 
+	"github.com/nooga/paserati/pkg/errors"
+	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
 )
 
@@ -244,6 +247,26 @@ func (c *Checker) satisfiesTypeArgConstraint(arg, constraint types.Type) func() 
 		base = c.ownInstance(base, constraint)
 		return base != arg && (c.isAssignableWithExpansion(base, constraint) || c.isAssignableWithExpansion(c.withThisArgument(base, arg), constraint))
 	}
+}
+
+// deferTypeParamDefaultCheck checks the default of a class's or interface's
+// type parameter against its constraint once every declaration is in place:
+// it may name a class declared later (`class List<T extends Item = Entry>`,
+// `class Entry extends List`).
+func (c *Checker) deferTypeParamDefaultCheck(node parser.Expression, def, constraint types.Type) {
+	if constraint == nil {
+		return
+	}
+	c.deferRelationCheck(func() {
+		if !c.satisfiesTypeArgConstraint(def, constraint)() {
+			c.reportTypeParamDefault(node, def, constraint)
+		}
+	})
+}
+
+func (c *Checker) reportTypeParamDefault(node parser.Expression, def, constraint types.Type) {
+	c.addErrorWithCode(node, errors.TS2344, fmt.Sprintf(
+		"Type '%s' does not satisfy the constraint '%s'.", def.String(), constraint.String()))
 }
 
 // ownInstance is t, the constraint of a `this` written inside a generic

@@ -854,8 +854,12 @@ type Checker struct {
 	lateAliases []func()
 	// basesInProgress are the classes to give their base once Pass 1 is done
 	// (wireBasesInProgress).
-	basesInProgress []deferredHeritageCheck
-	cycleClassBases []*cycleClassBase // see deferCycleClassBase
+	basesInProgress    []deferredHeritageCheck
+	cycleClassBases    []*cycleClassBase // see deferCycleClassBase
+	settlingClassBases bool              // see settleCycleClassBases
+	// basesWithoutArguments are the generic bases written without type
+	// arguments, by the instance type of the class (checkBaseTypeArguments).
+	basesWithoutArguments map[*types.ObjectType]parser.Expression
 	// awaitingBase marks classes whose base names a let/const that only a
 	// later pass gives a type; postponedMethodBodies holds their bodies.
 	awaitingBase          map[*types.ObjectType]bool

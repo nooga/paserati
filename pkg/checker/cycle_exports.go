@@ -21,6 +21,10 @@ type earlyExport struct {
 	local    string
 	typeSide bool
 	source   string
+	// namespace is the namespace local is a member of, for a module with an
+	// export assignment (exportAssignmentIndex).
+	namespace string
+	class     bool // whether that member is a class
 }
 
 // SetDeclaredHook makes Check call hook once the module's declarations are
@@ -45,9 +49,16 @@ func (c *Checker) EarlyExport(name string) (types.Type, bool) {
 	if entry.source != "" {
 		return c.earlyExportFrom(entry.source, entry.local)
 	}
+	if entry.namespace != "" {
+		return c.earlyNamespaceMember(entry)
+	}
 	scope := c.fileScope
 	if scope == nil {
 		return nil, false
+	}
+	if b := c.earlyBinding(entry.local); b != nil && c.awaitsCycleImport(entry.local, c.localType(entry.local)) {
+		// `export { X }` of an X that is itself awaited from the cycle.
+		return c.earlyClass(entry.local), true
 	}
 	if !entry.typeSide {
 		if v, _, found := scope.Resolve(entry.local); found && v != nil && v != types.Any {
@@ -74,6 +85,10 @@ func (c *Checker) EarlyExport(name string) (types.Type, bool) {
 			return t, true
 		}
 	}
+	if source, imported := c.importedAs(entry.local); source != "" {
+		// `export { X }` of an import further down than the one being loaded.
+		return c.earlyExportFrom(source, imported)
+	}
 	if !entry.typeSide {
 		if c.declaresClass(entry.local) {
 			return c.earlyClass(entry.local), true
@@ -81,6 +96,51 @@ func (c *Checker) EarlyExport(name string) (types.Type, bool) {
 		return nil, false
 	}
 	return &types.GenericTypeAliasForwardReference{AliasName: entry.local, Scope: c.declaredTypeScope}, true
+}
+
+// importedAs is the module the program imports name from and what it is called
+// there, or "" if name is no import.
+func (c *Checker) importedAs(name string) (source, imported string) {
+	for _, stmt := range c.program.Statements {
+		imp, ok := stmt.(*parser.ImportDeclaration)
+		if !ok || imp.Source == nil {
+			continue
+		}
+		for _, spec := range imp.Specifiers {
+			switch s := spec.(type) {
+			case *parser.ImportDefaultSpecifier:
+				if s.Local != nil && s.Local.Value == name {
+					return imp.Source.Value, "default"
+				}
+			case *parser.ImportNamedSpecifier:
+				if s.Local != nil && s.Local.Value == name && s.Imported != nil {
+					return imp.Source.Value, s.Imported.Value
+				}
+			case *parser.ImportNamespaceSpecifier:
+				if s.Local != nil && s.Local.Value == name {
+					return imp.Source.Value, "*"
+				}
+			}
+		}
+	}
+	return "", ""
+}
+
+// earlyBinding is the import called name if it was resolved from a module that
+// was still being checked, else nil.
+func (c *Checker) earlyBinding(name string) *ImportBinding {
+	if c.moduleEnv == nil {
+		return nil
+	}
+	if b := c.moduleEnv.ImportedNames[name]; b != nil && b.Early {
+		return b
+	}
+	return nil
+}
+
+func (c *Checker) localType(name string) types.Type {
+	t, _ := c.fileScope.ResolveType(name)
+	return t
 }
 
 // earlyClass is the export of the class name before the class is defined: its
@@ -157,6 +217,10 @@ func (c *Checker) earlyExportIndex() map[string]earlyExport {
 		case *parser.ExportDefaultDeclaration:
 			if name := defaultExportedName(s); name != "" {
 				index["default"] = earlyExport{local: name}
+			}
+		case *parser.ExportAssignment:
+			if id, ok := s.Expression.(*parser.Identifier); ok {
+				c.exportAssignmentIndex(id.Value, index)
 			}
 		case *parser.ExportAllDeclaration:
 			if s.Exported != nil && s.Source != nil {
@@ -446,6 +510,9 @@ func (c *Checker) declaresClass(name string) bool {
 		return false
 	}
 	for _, stmt := range c.program.Statements {
+		if d := c.defaultExportedClass(stmt); d != nil && d.Name.Value == name {
+			return true
+		}
 		if e, ok := stmt.(*parser.ExportNamedDeclaration); ok && e.Declaration != nil {
 			stmt = e.Declaration
 		}

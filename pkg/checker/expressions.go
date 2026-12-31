@@ -2275,6 +2275,14 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 				memberHasProperty := false
 				var memberResultType types.Type
 
+				// A type of another module in an import cycle, named before
+				// that declared it.
+				if ref, ok := memberType.(*types.GenericTypeAliasForwardReference); ok {
+					if inst := c.instantiateAliasReference(ref); inst != nil {
+						memberType = inst
+					}
+				}
+
 				// A generic interface member (`ReadableStreamReadDoneResult<T>`)
 				// is read through its instantiated body.
 				if instMember, ok := memberType.(*types.InstantiatedType); ok {

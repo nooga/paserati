@@ -121,14 +121,18 @@ func (c *Checker) bindRequireImport(node *parser.ImportEqualsDeclaration, name s
 		}
 		return ns, ns.ValueShape
 	}
-	if _, ok := rec.Exports[exportEqualsName]; ok {
+	exports := rec.Exports
+	if exports == nil && c.moduleEnv.declareEarly(rec) {
+		exports = c.moduleEnv.earlyExportsOf(rec) // an import cycle
+	}
+	if _, ok := exports[exportEqualsName]; ok {
 		c.processImportBinding(name, spec, exportEqualsName, ImportNamed, node.IsTypeOnly)
 		if t, _ := c.env.ResolveType(name); !isNamespaceType(t) {
 			// export= of a class or function merged with a namespace: the
 			// module's other exports are that namespace's members (x.T).
-			members := make(map[string]types.Type, len(rec.Exports))
-			for member, t := range rec.Exports {
-				if member != exportEqualsName && member != "default" {
+			members := make(map[string]types.Type, len(exports))
+			for member, t := range exports {
+				if member != exportEqualsName && (member != "default" || !sameExport(t, exports[exportEqualsName])) {
 					members[member] = t
 				}
 			}
@@ -142,6 +146,23 @@ func (c *Checker) bindRequireImport(node *parser.ImportEqualsDeclaration, name s
 	typeSide, _ := c.env.ResolveType(name)
 	valueSide, _, _ := c.env.Resolve(name)
 	return typeSide, valueSide
+}
+
+// sameExport reports whether a and b, exports of one module, are one entity:
+// the default of a module with an export assignment is the assigned entity
+// unless its namespace has a default of its own.
+func sameExport(a, b types.Type) bool {
+	if a == b {
+		return true
+	}
+	pa, okA := a.(*types.ExportPair)
+	pb, okB := b.(*types.ExportPair)
+	if !okA || !okB {
+		return false
+	}
+	ra, okA := pa.Type.(*types.GenericTypeAliasForwardReference)
+	rb, okB := pb.Type.(*types.GenericTypeAliasForwardReference)
+	return okA && okB && ra.AliasName == rb.AliasName
 }
 
 // resolveQualifiedTypeQuietly resolves N.M to the type it names, or nil,
@@ -251,19 +272,12 @@ func (c *Checker) checkExportAssignment(node *parser.ExportAssignment) {
 	if ns == nil {
 		return
 	}
-	for name, t := range ns.TypeMembers {
-		if v, ok := ns.ValueShape.Props()[name]; ok {
-			// A nested namespace stays one (React.JSX.Element) unless its
-			// value is something more, such as a merged function.
-			if inner, isNs := t.(*types.NamespaceType); !isNs || inner.ValueShape != v {
-				t = v
-			}
-		}
-		c.moduleEnv.DefineExport(name, name, t, nil)
+	for name := range ns.TypeMembers {
+		c.moduleEnv.DefineExport(name, name, namespaceExport(ns, name), nil)
 	}
-	for name, v := range ns.ValueShape.Props() {
+	for name := range ns.ValueShape.Props() {
 		if _, done := ns.TypeMembers[name]; !done {
-			c.moduleEnv.DefineExport(name, name, v, nil)
+			c.moduleEnv.DefineExport(name, name, namespaceExport(ns, name), nil)
 		}
 	}
 }

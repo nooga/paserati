@@ -276,7 +276,7 @@ func (c *Checker) resolveFunctionParameters(ctx *FunctionCheckContext) (*types.S
 						// For now, we're permissive and allow all type parameter defaults.
 						// TODO: Implement proper constraint satisfaction checking
 					} else if !c.satisfiesTypeArgConstraint(defaultType, constraintType)() {
-						c.addError(typeParamNode.DefaultType, fmt.Sprintf("default type '%s' does not satisfy constraint '%s'", defaultType.String(), constraintType.String()))
+						c.reportTypeParamDefault(typeParamNode.DefaultType, defaultType, constraintType)
 					}
 				}
 			}
@@ -415,7 +415,7 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 
 				// Validate that default type satisfies constraint if both are present
 				if defaultType != nil && constraintType != types.Any && !c.satisfiesTypeArgConstraint(defaultType, constraintType)() {
-					c.addError(typeParamNode.DefaultType, fmt.Sprintf("default type '%s' does not satisfy constraint '%s'", defaultType.String(), constraintType.String()))
+					c.reportTypeParamDefault(typeParamNode.DefaultType, defaultType, constraintType)
 				}
 			}
 
@@ -454,6 +454,10 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 		// Use contextual type if available and no explicit annotation
 		if ctxIdx >= 0 && ctxIdx < len(ctx.ContextualParameterTypes) && param.TypeAnnotation == nil && !param.IsThis {
 			paramType = ctx.ContextualParameterTypes[ctxIdx]
+			if union, ok := paramType.(*types.UnionType); ok && holdsReference(union) {
+				// Its members are narrowed one by one.
+				paramType = c.settleType(union)
+			}
 			if checkerDebug {
 				debugPrintf("// [Checker FuncContextual] Using contextual type for param '%s': %s\n", param.Name.Value, paramType.String())
 			}

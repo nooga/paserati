@@ -17,6 +17,17 @@ func newAnyBaseInstance() *types.ObjectType {
 	return base
 }
 
+// extendAny makes instanceType extend base as a class of type any.
+func (c *Checker) extendAny(instanceType *types.ObjectType, base parser.Expression) {
+	if instanceType.ClassMeta != nil {
+		instanceType.ClassMeta.SetSuperClassWithConstructor(base.String(), types.Any)
+	}
+	instanceType.Materialize()
+	anyBase := newAnyBaseInstance()
+	instanceType.BaseTypes = append(instanceType.Bases(), anyBase)
+	c.inheritBaseIndexSignatures(instanceType, anyBase)
+}
+
 // isAnyBaseInstance reports whether t was made by newAnyBaseInstance.
 func isAnyBaseInstance(t types.Type) bool {
 	obj, ok := t.(*types.ObjectType)
