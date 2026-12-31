@@ -1779,6 +1779,10 @@ func (r *Relation) objectAssignable(sourceObj, targetObj *ObjectType, checkWeak 
 			return false
 		}
 		sourcePropType, exists := sourceProps[propName]
+		if !exists && !targetOptional {
+			sourcePropType = r.ObjectMember(propName)
+			exists = sourcePropType != nil
+		}
 		if !exists {
 			if !targetOptional {
 				return false
@@ -2421,6 +2425,18 @@ func (r *Relation) apparentMembersAssignable(source Type, tgt *ObjectType) bool 
 		return false
 	}
 	return true
+}
+
+// ObjectMember is the type of the member every object has by name, from
+// Object.prototype; nil if there is none.
+func (r *Relation) ObjectMember(name string) Type {
+	if name == "constructor" {
+		return Any // FIXME: the global Function
+	}
+	if r.PrototypeMethods == nil {
+		return nil
+	}
+	return r.PrototypeMethods("object", name)
 }
 
 // sameGenericWithLooserArgs reports whether source is assignable to target

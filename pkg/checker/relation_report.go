@@ -435,7 +435,7 @@ func (c *Checker) missingProperties(source, target types.Type) ([]string, bool) 
 		if tgtObj.IsPropertyOptional(name) || (strings.HasPrefix(name, "#") && tgtObj.IsClassConstructor()) {
 			continue
 		}
-		if _, has := srcProps[name]; !has {
+		if _, has := srcProps[name]; !has && c.rel.ObjectMember(name) == nil {
 			if strings.HasPrefix(name, "__COMPUTED_PROPERTY__") || strings.HasPrefix(name, "@@symbol:") {
 				return nil, false // synthetic names of computed keys: no reliable report
 			}
