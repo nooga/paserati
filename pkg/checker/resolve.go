@@ -2212,6 +2212,7 @@ func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArg
 				if inst, ok := sig.ReturnType.(*types.ObjectType); ok && inst.Instantiates == nil &&
 					len(inst.GenericArgs) == len(genericType.InstanceType.TypeParameters) {
 					inst.Instantiates = genericType.InstanceType
+					c.instCache.refilled[genericType.InstanceType] = append(c.instCache.refilled[genericType.InstanceType], inst)
 				}
 			}
 		} else if obj.Instantiates == nil && len(obj.GenericArgs) == len(genericType.TypeParameters) {
@@ -6300,8 +6301,9 @@ type instantiationCache struct {
 	inst     map[genericInstKey]types.Type
 	closed   map[*types.GenericType]bool // see genericClosed
 	early    map[*types.GenericType][]earlyInstance
-	// refilled holds the instances each generic had before it was complete,
-	// which the cache does not hold, for refillInstances.
+	// refilled holds the instances of each generic that the cache does not
+	// hold, for refillInstances: those made before it was complete, and those
+	// an instantiation of a class's constructor constructs.
 	refilled map[*types.GenericType][]*types.ObjectType
 	// awaiting counts, per interface (or generic interface's body), the
 	// extends clauses not resolved yet; it has no entry once all are.

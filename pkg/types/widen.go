@@ -77,11 +77,17 @@ func (r *Relation) WidenType(t Type) Type {
 // deeplyWidenObjectType creates a new ObjectType where literal property types are widened.
 // Returns the original type if it's not an ObjectType.
 func (r *Relation) DeeplyWidenType(t Type) Type {
-	// FIXME: `let y = x` with x: T declares T in tsc, but a type parameter
-	// widens to its constraint here (GetWidenedType's arithmetic rule).
-	// Keeping T exposes type parameters an inner generic call leaves
-	// uninferred (tRPC's source.pipe(distinctUntilChanged()), which tsc
-	// infers from pipe's parameter), so that has to be fixed first.
+	// FIXME: `let y = x` with x: T declares T in tsc, but the type parameter
+	// of a function widens to its constraint here (GetWidenedType's arithmetic
+	// rule). Keeping T exposes type parameters that inference leaves in its
+	// result: those of an inner generic call (tRPC's
+	// source.pipe(distinctUntilChanged()), which tsc infers from pipe's
+	// parameter), and of a generic function passed on (xs.map(singleton)). So
+	// that has to be fixed first. A class's are kept: its instances replace
+	// them.
+	if r.KeepsTypeParameter(t) {
+		return t
+	}
 	if tt, ok := t.(*IntersectionType); ok && intersectsTypeParameter(tt) {
 		// `{ ...x, q: 1 }` is T & { q: number }: each part widens. Other
 		// intersections are declared types (Nominal<'A', string>) and keep
@@ -202,7 +208,7 @@ func (r *Relation) widenNested(t Type, depth int) Type {
 	if depth > 4 {
 		return t
 	}
-	if lit, ok := t.(*LiteralType); ok && lit.Regular {
+	if lit, ok := t.(*LiteralType); ok && lit.Regular || r.KeepsTypeParameter(t) {
 		return t
 	}
 	t = r.GetWidenedType(t)
@@ -231,6 +237,13 @@ func (r *Relation) widenNested(t Type, depth int) Type {
 	cp.Materialize()
 	cp.Properties = props
 	return &cp
+}
+
+// KeepsTypeParameter reports whether t is a type parameter that widening leaves
+// as it is (KeepWidening).
+func (r *Relation) KeepsTypeParameter(t Type) bool {
+	tp, ok := t.(*TypeParameterType)
+	return ok && tp.ThisOf == nil && r.KeepWidening != nil && r.KeepWidening(tp.Parameter)
 }
 
 // intersectsTypeParameter reports whether one of t's parts is a type

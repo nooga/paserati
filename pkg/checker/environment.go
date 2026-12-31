@@ -773,6 +773,20 @@ func (e *Environment) ResolveTypeParameter(name string) (*types.TypeParameter, b
 	return nil, false
 }
 
+// ofEnclosingClass reports whether param is declared by a class around the code
+// being checked.
+func (c *Checker) ofEnclosingClass(param *types.TypeParameter) bool {
+	if !c.classTypeParameters[param] {
+		return false
+	}
+	for e := c.env; e != nil; e = e.outer {
+		if e.typeParameters[param.Name] == param {
+			return true
+		}
+	}
+	return false
+}
+
 // IsTypeParameterInScope checks if a type parameter name is currently in scope.
 func (e *Environment) IsTypeParameterInScope(name string) bool {
 	_, found := e.ResolveTypeParameter(name)
