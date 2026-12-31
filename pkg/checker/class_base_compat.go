@@ -12,7 +12,7 @@ import (
 // type is not assignable to the member of the same name in the base class
 // (checkKindsOfPropertyMemberOverrides / checkTypeAssignableTo on the
 // property types). Private members are left alone.
-func (c *Checker) checkClassMembersAgainstBase(className string, body *parser.ClassBody, instanceType *types.ObjectType) {
+func (c *Checker) checkClassMembersAgainstBase(className string, nameNode *parser.Identifier, body *parser.ClassBody, instanceType *types.ObjectType) {
 	if body == nil || instanceType == nil || len(instanceType.Bases()) == 0 {
 		return
 	}
@@ -26,17 +26,21 @@ func (c *Checker) checkClassMembersAgainstBase(className string, body *parser.Cl
 	if instanceType.ClassMeta != nil {
 		className = instanceType.ClassMeta.DisplayName()
 	}
-	c.reportMembersNotAssignable(className, baseName, body, instanceType, baseObj, c.isAssignableWithExpansion)
+	if members, params := c.reportMembersNotAssignable(className, baseName, body, instanceType, baseObj, c.isAssignableWithExpansion); params && !members && nameNode != nil {
+		c.addErrorAtStart(nameNode, errors.TS2415, fmt.Sprintf("Class '%s' incorrectly extends base class '%s'.", className, baseName))
+	}
 }
 
 // reportMembersNotAssignable reports TS2416 for each instance member body
 // declares whose type is not assignable to the member of the same name in
-// baseObj, and tells whether there was one.
-func (c *Checker) reportMembersNotAssignable(className, baseName string, body *parser.ClassBody, instanceType, baseObj *types.ObjectType, assignable func(own, base types.Type) bool) bool {
+// baseObj, and tells whether there was one. params tells whether a parameter
+// property is not assignable: tsc reports that on the class, as the property
+// is no member of the class's body.
+func (c *Checker) reportMembersNotAssignable(className, baseName string, body *parser.ClassBody, instanceType, baseObj *types.ObjectType, assignable func(own, base types.Type) bool) (members, params bool) {
 	baseProps := baseObj.GetEffectiveProperties()
 
 	checked := map[string]bool{} // reported: an accessor pair is one member
-	check := func(key parser.Expression, isStatic, isPrivate bool, ownOptional bool) {
+	check := func(key parser.Expression, isStatic, isPrivate, ownOptional, isParameter bool) {
 		if isStatic || isPrivate || key == nil {
 			return
 		}
@@ -60,6 +64,10 @@ func (c *Checker) reportMembersNotAssignable(className, baseName string, body *p
 		if assignable(ownType, baseType) {
 			return
 		}
+		if isParameter {
+			params = true
+			return
+		}
 		checked[name] = true
 		c.addErrorAtStart(key, errors.TS2416, fmt.Sprintf(
 			"Property '%s' in type '%s' is not assignable to the same property in base type '%s'.",
@@ -67,15 +75,15 @@ func (c *Checker) reportMembersNotAssignable(className, baseName string, body *p
 	}
 
 	for _, prop := range body.Properties {
-		check(prop.Key, prop.IsStatic, prop.IsPrivate, prop.Optional)
+		check(prop.Key, prop.IsStatic, prop.IsPrivate, prop.Optional, c.parameterProperties[prop])
 	}
 	for _, method := range body.Methods {
 		if method.Kind == "constructor" {
 			continue
 		}
-		check(method.Key, method.IsStatic, method.IsPrivate, false)
+		check(method.Key, method.IsStatic, method.IsPrivate, false, false)
 	}
-	return len(checked) > 0
+	return len(checked) > 0, params
 }
 
 // deferredRelationCheck is a relation check postponed until all declarations

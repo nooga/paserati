@@ -2165,10 +2165,9 @@ func (p *Parser) parseGeneratorMethod(isStatic, isPublic, isPrivate, isProtected
 }
 
 // parseImplementsList parses `implements A, B.C, D<T>` (cur is 'implements' on
-// entry). The checker only needs interface names, so type arguments are parsed
-// and dropped and a qualified name is flattened into one dotted identifier.
-func (p *Parser) parseImplementsList() ([]*Identifier, bool) {
-	var list []*Identifier
+// entry).
+func (p *Parser) parseImplementsList() ([]Expression, bool) {
+	var list []Expression
 	p.nextToken() // consume 'implements'
 	for {
 		if !p.peekIsIdentifierLike() && !p.peekTokenIs(lexer.IDENT) {
@@ -2177,11 +2176,10 @@ func (p *Parser) parseImplementsList() ([]*Identifier, bool) {
 		}
 		p.nextToken()
 		t := p.parseTypeExpression()
-		id := heritageIdentifier(t)
-		if id == nil {
+		if !isHeritageReference(t) {
 			return nil, false
 		}
-		list = append(list, id)
+		list = append(list, t)
 		if !p.peekTokenIs(lexer.COMMA) {
 			return list, true
 		}
@@ -2189,23 +2187,14 @@ func (p *Parser) parseImplementsList() ([]*Identifier, bool) {
 	}
 }
 
-// heritageIdentifier reduces a heritage type reference to an identifier.
-func heritageIdentifier(t Expression) *Identifier {
-	switch n := t.(type) {
-	case *Identifier:
-		return n
-	case *GenericTypeRef:
-		id := &Identifier{Token: n.Name.Token, Value: n.Name.Value}
-		if n.Qualifier != nil {
-			id.Value = n.Qualifier.String() + "." + n.Name.Value
-		}
-		return id
-	case *MemberExpression:
-		if prop, ok := n.Property.(*Identifier); ok {
-			return &Identifier{Token: prop.Token, Value: n.String()}
-		}
+// isHeritageReference reports whether t is a type reference, as an implements
+// clause lists.
+func isHeritageReference(t Expression) bool {
+	switch t.(type) {
+	case *Identifier, *GenericTypeRef, *MemberExpression:
+		return true
 	}
-	return nil
+	return false
 }
 
 // nonThisParamCount counts parameters other than an explicit `this` parameter.
@@ -2247,7 +2236,7 @@ func (p *Parser) parseFieldInitializer() Expression {
 
 // parseClassHeritage parses a class's `extends` and `implements` clauses
 // (peek is the first clause keyword, if any).
-func (p *Parser) parseClassHeritage() (superClass Expression, superTypeArgs []Expression, implements []*Identifier, ok bool) {
+func (p *Parser) parseClassHeritage() (superClass Expression, superTypeArgs []Expression, implements []Expression, ok bool) {
 	if p.tscDiagnostics {
 		return p.parseClassHeritageTsc()
 	}
@@ -2273,7 +2262,7 @@ func (p *Parser) parseClassHeritage() (superClass Expression, superTypeArgs []Ex
 // parseClassHeritageTsc is tsc's parseHeritageClauses (any number of
 // clauses, each a delimited list) with checkGrammarClassDeclarationHeritageClauses:
 // the first clause-order error stops the checks, an empty list is TS1097.
-func (p *Parser) parseClassHeritageTsc() (superClass Expression, superTypeArgs []Expression, implements []*Identifier, ok bool) {
+func (p *Parser) parseClassHeritageTsc() (superClass Expression, superTypeArgs []Expression, implements []Expression, ok bool) {
 	seenExtends, seenImplements, stopped := false, false, false
 	stop := func(tok *lexer.Token, code, msg string) {
 		if !stopped {
@@ -2321,8 +2310,8 @@ func (p *Parser) parseClassHeritageTsc() (superClass Expression, superTypeArgs [
 			} else {
 				// Only the first implements clause reaches the AST, like the
 				// first extends clause.
-				if id := heritageIdentifier(p.parseHeritageType()); id != nil && !seenImplements {
-					implements = append(implements, id)
+				if t := p.parseHeritageType(); isHeritageReference(t) && !seenImplements {
+					implements = append(implements, t)
 				}
 			}
 			types = append(types, tok)

@@ -61,6 +61,8 @@ const (
 	TS2355  = "TS2355"  // A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value
 	TS2366  = "TS2366"  // Function lacks ending return statement and return type does not include 'undefined'
 	TS2420  = "TS2420"  // Class 'X' incorrectly implements interface 'Y'
+	TS2720  = "TS2720"  // Class 'X' incorrectly implements class 'Y'
+	TS2422  = "TS2422"  // A class can only implement an object type
 	TS2463  = "TS2463"  // A binding pattern parameter cannot be optional in an implementation signature
 	TS2872  = "TS2872"  // This kind of expression is always truthy
 	TS2873  = "TS2873"  // This kind of expression is always falsy

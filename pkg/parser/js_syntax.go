@@ -300,7 +300,7 @@ func (w *jsSyntaxWalker) memberModifiers(tok *lexer.Token, pub, priv, prot, ro, 
 	}
 }
 
-func (w *jsSyntaxWalker) class(tps []*TypeParameter, super Expression, superArgs []Expression, impls []*Identifier, body *ClassBody) {
+func (w *jsSyntaxWalker) class(tps []*TypeParameter, super Expression, superArgs []Expression, impls []Expression, body *ClassBody) {
 	w.typeParams(tps)
 	if g, ok := super.(*GenericTypeRef); ok && g != nil {
 		w.typeArgs(g.TypeArguments)
@@ -308,8 +308,10 @@ func (w *jsSyntaxWalker) class(tps []*TypeParameter, super Expression, superArgs
 		w.walk(super)
 	}
 	w.typeArgs(superArgs)
-	if len(impls) > 0 && impls[0] != nil && impls[0].Token != nil && impls[0].Token.Line > 0 {
-		w.reportAt(impls[0].Token, "TS8005", "'implements' clauses can only be used in TypeScript files.")
+	if len(impls) > 0 {
+		if tok := GetTokenFromNode(impls[0]); tok != nil && tok.Line > 0 {
+			w.reportAt(tok, "TS8005", "'implements' clauses can only be used in TypeScript files.")
+		}
 	}
 	if body != nil {
 		w.walk(body)
