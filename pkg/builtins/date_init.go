@@ -78,9 +78,9 @@ func (d *DateInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("toISOString", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("toDateString", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("toTimeString", types.NewSimpleFunction([]types.Type{}, types.String)).
-		WithProperty("toLocaleString", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, types.String, []bool{true, true})).
-		WithProperty("toLocaleDateString", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, types.String, []bool{true, true})).
-		WithProperty("toLocaleTimeString", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, types.String, []bool{true, true})).
+		WithProperty("toLocaleString", localeMethod(nil, dateTimeFormatOptions(), types.String)).
+		WithProperty("toLocaleDateString", localeMethod(nil, dateTimeFormatOptions(), types.String)).
+		WithProperty("toLocaleTimeString", localeMethod(nil, dateTimeFormatOptions(), types.String)).
 		WithProperty("toUTCString", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("toJSON", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("valueOf", types.NewSimpleFunction([]types.Type{}, types.Number)).

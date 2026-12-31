@@ -333,10 +333,10 @@ func (s *StringInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("endsWith", types.NewOptionalFunction([]types.Type{types.String, types.Number}, types.Boolean, []bool{false, true})).
 		WithProperty("toLowerCase", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("toUpperCase", types.NewSimpleFunction([]types.Type{}, types.String)).
-		WithProperty("toLocaleLowerCase", types.NewOptionalFunction([]types.Type{types.String}, types.String, []bool{true})).
-		WithProperty("toLocaleUpperCase", types.NewOptionalFunction([]types.Type{types.String}, types.String, []bool{true})).
+		WithProperty("toLocaleLowerCase", types.NewOptionalFunction([]types.Type{localesType()}, types.String, []bool{true})).
+		WithProperty("toLocaleUpperCase", types.NewOptionalFunction([]types.Type{localesType()}, types.String, []bool{true})).
 		WithProperty("normalize", types.NewOptionalFunction([]types.Type{types.String}, types.String, []bool{true})).
-		WithProperty("localeCompare", types.NewOptionalFunction([]types.Type{types.String, types.Any, types.Any}, types.Number, []bool{false, true, true})).
+		WithProperty("localeCompare", localeMethod([]types.Type{types.String}, collatorOptions(), types.Number)).
 		WithProperty("trim", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("trimStart", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("trimEnd", types.NewSimpleFunction([]types.Type{}, types.String)).

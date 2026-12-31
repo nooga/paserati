@@ -76,18 +76,8 @@ func (i *IntlInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("formatToParts", types.NewOptionalFunction([]types.Type{types.Any}, &types.ArrayType{ElementType: numberPartType}, []bool{true})).
 		WithProperty("formatRange", types.NewSimpleFunction([]types.Type{types.Any, types.Any}, types.String)).
 		WithProperty("formatRangeToParts", types.NewSimpleFunction([]types.Type{types.Any, types.Any}, &types.ArrayType{ElementType: numberRangePartType})).
-		WithProperty("resolvedOptions", types.NewSimpleFunction([]types.Type{}, types.Any))
-	numberFormatCtorType := types.NewObjectType().
-		WithConstructSignature(&types.Signature{
-			ParameterTypes: []types.Type{types.Any, types.Any},
-			ReturnType:     numberFormatType,
-			OptionalParams: []bool{true, true},
-		}).
-		WithCallSignature(&types.Signature{
-			ParameterTypes: []types.Type{types.Any, types.Any},
-			ReturnType:     numberFormatType,
-			OptionalParams: []bool{true, true},
-		}).
+		WithProperty("resolvedOptions", types.NewSimpleFunction([]types.Type{}, resolvedNumberFormatOptions()))
+	numberFormatCtorType := localeConstructor(numberFormatType, numberFormatOptions(), true).
 		WithProperty("supportedLocalesOf", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, stringArray, []bool{false, true})).
 		WithProperty("prototype", numberFormatType)
 
@@ -96,50 +86,36 @@ func (i *IntlInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("formatToParts", types.NewOptionalFunction([]types.Type{types.Any}, &types.ArrayType{ElementType: numberPartType}, []bool{true})).
 		WithProperty("formatRange", types.NewSimpleFunction([]types.Type{types.Any, types.Any}, types.String)).
 		WithProperty("formatRangeToParts", types.NewSimpleFunction([]types.Type{types.Any, types.Any}, &types.ArrayType{ElementType: numberRangePartType})).
-		WithProperty("resolvedOptions", types.NewSimpleFunction([]types.Type{}, types.Any))
-	dateTimeFormatCtorType := types.NewObjectType().
-		WithConstructSignature(&types.Signature{
-			ParameterTypes: []types.Type{types.Any, types.Any},
-			ReturnType:     dateTimeFormatType,
-			OptionalParams: []bool{true, true},
-		}).
-		WithCallSignature(&types.Signature{
-			ParameterTypes: []types.Type{types.Any, types.Any},
-			ReturnType:     dateTimeFormatType,
-			OptionalParams: []bool{true, true},
-		}).
+		WithProperty("resolvedOptions", types.NewSimpleFunction([]types.Type{}, resolvedDateTimeFormatOptions()))
+	dateTimeFormatCtorType := localeConstructor(dateTimeFormatType, dateTimeFormatOptions(), true).
 		WithProperty("supportedLocalesOf", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, stringArray, []bool{false, true})).
 		WithProperty("prototype", dateTimeFormatType)
 
-	ctorOf := func(instance types.Type, callable bool) *types.ObjectType {
-		sig := &types.Signature{ParameterTypes: []types.Type{types.Any, types.Any}, ReturnType: instance, OptionalParams: []bool{true, true}}
-		ctor := types.NewObjectType().WithConstructSignature(sig).
+	ctorOf := func(instance, options types.Type, callable bool) *types.ObjectType {
+		return localeConstructor(instance, options, callable).
 			WithProperty("supportedLocalesOf", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, stringArray, []bool{false, true})).
 			WithProperty("prototype", instance)
-		if callable {
-			ctor.WithCallSignature(sig)
-		}
-		return ctor
 	}
 	collatorType := types.NewObjectType().
 		WithProperty("compare", types.NewSimpleFunction([]types.Type{types.String, types.String}, types.Number)).
-		WithProperty("resolvedOptions", types.NewSimpleFunction([]types.Type{}, types.Any))
+		WithProperty("resolvedOptions", types.NewSimpleFunction([]types.Type{}, resolvedCollatorOptions()))
 	pluralRulesType := types.NewObjectType().
-		WithProperty("select", types.NewSimpleFunction([]types.Type{types.Number}, types.String)).
-		WithProperty("selectRange", types.NewSimpleFunction([]types.Type{types.Number, types.Number}, types.String)).
-		WithProperty("resolvedOptions", types.NewSimpleFunction([]types.Type{}, types.Any))
+		WithProperty("select", types.NewSimpleFunction([]types.Type{types.Number}, pluralRule())).
+		WithProperty("selectRange", types.NewSimpleFunction([]types.Type{types.Number, types.Number}, pluralRule())).
+		WithProperty("resolvedOptions", types.NewSimpleFunction([]types.Type{}, resolvedPluralRulesOptions()))
 	listFormatType := types.NewObjectType().
 		WithProperty("format", types.NewOptionalFunction([]types.Type{types.Any}, types.String, []bool{true})).
 		WithProperty("formatToParts", types.NewOptionalFunction([]types.Type{types.Any}, &types.ArrayType{ElementType: numberPartType}, []bool{true})).
-		WithProperty("resolvedOptions", types.NewSimpleFunction([]types.Type{}, types.Any))
+		WithProperty("resolvedOptions", types.NewSimpleFunction([]types.Type{}, resolvedListFormatOptions()))
 
 	intlNamespace := types.NewNamespaceType("Intl")
+	intlNamespace.Instantiated = true
 	intlNamespace.ValueShape.
 		WithProperty("NumberFormat", numberFormatCtorType).
 		WithProperty("DateTimeFormat", dateTimeFormatCtorType).
-		WithProperty("Collator", ctorOf(collatorType, true)).
-		WithProperty("PluralRules", ctorOf(pluralRulesType, false)).
-		WithProperty("ListFormat", ctorOf(listFormatType, false)).
+		WithProperty("Collator", ctorOf(collatorType, collatorOptions(), true)).
+		WithProperty("PluralRules", ctorOf(pluralRulesType, pluralRulesOptions(), false)).
+		WithProperty("ListFormat", ctorOf(listFormatType, listFormatOptions(), false)).
 		WithProperty("Segmenter", segmenterCtorType).
 		WithProperty("getCanonicalLocales", types.NewOptionalFunction([]types.Type{types.Any}, stringArray, []bool{true}))
 	intlNamespace.TypeMembers["NumberFormat"] = numberFormatType
@@ -149,6 +125,17 @@ func (i *IntlInitializer) InitTypes(ctx *TypeContext) error {
 	intlNamespace.TypeMembers["ListFormat"] = listFormatType
 	intlNamespace.TypeMembers["DateTimeFormatPart"] = numberPartType
 	intlNamespace.TypeMembers["NumberFormatPart"] = numberPartType
+	intlNamespace.TypeMembers["NumberFormatOptions"] = numberFormatOptions()
+	intlNamespace.TypeMembers["ResolvedNumberFormatOptions"] = resolvedNumberFormatOptions()
+	intlNamespace.TypeMembers["DateTimeFormatOptions"] = dateTimeFormatOptions()
+	intlNamespace.TypeMembers["ResolvedDateTimeFormatOptions"] = resolvedDateTimeFormatOptions()
+	intlNamespace.TypeMembers["CollatorOptions"] = collatorOptions()
+	intlNamespace.TypeMembers["ResolvedCollatorOptions"] = resolvedCollatorOptions()
+	intlNamespace.TypeMembers["PluralRulesOptions"] = pluralRulesOptions()
+	intlNamespace.TypeMembers["ResolvedPluralRulesOptions"] = resolvedPluralRulesOptions()
+	intlNamespace.TypeMembers["LDMLPluralRule"] = pluralRule()
+	intlNamespace.TypeMembers["ListFormatOptions"] = listFormatOptions()
+	intlNamespace.TypeMembers["LocalesArgument"] = types.NewUnionType(localesType(), types.Undefined)
 	intlNamespace.TypeMembers["Segmenter"] = segmenterType
 	intlNamespace.TypeMembers["Segments"] = segmentsType
 	intlNamespace.TypeMembers["SegmentData"] = segmentDataType
@@ -186,4 +173,16 @@ func (i *IntlInitializer) InitRuntime(ctx *RuntimeContext) error {
 	installIntlListFormat(vmInstance, intlObj)
 
 	return ctx.DefineGlobal("Intl", vm.NewValueFromPlainObject(intlObj))
+}
+
+// localeConstructor is the constructor of an Intl service.
+func localeConstructor(instance, options types.Type, callable bool) *types.ObjectType {
+	ctor := types.NewObjectType()
+	for _, sig := range localeOverloads(nil, options, instance) {
+		ctor.WithConstructSignature(sig)
+		if callable {
+			ctor.WithCallSignature(sig)
+		}
+	}
+	return ctor
 }
