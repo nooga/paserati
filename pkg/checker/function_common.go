@@ -647,6 +647,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	outerInferredYieldTypes := c.currentInferredYieldTypes
 
 	defer c.enterConditionScope(ctx.Parameters, ctx.Body)()
+	defer c.enterPredicateSite(ctx.Parameters, ctx.Body, ctx.ReturnTypeAnnotation == nil && !ctx.IsAsync && !ctx.IsGenerator)()
 
 	c.currentExpectedReturnType = expectedReturnType
 	c.currentInferredReturnTypes = nil
@@ -747,6 +748,9 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 		c.visitWithContext(exprBody, &ContextualType{ExpectedType: contextType, OfParameter: c.returnsOfParameter})
 	} else {
 		c.visitFunctionBody(ctx.Body)
+	}
+	if exprBody, ok := ctx.Body.(parser.Expression); ok {
+		c.notePredicate(exprBody)
 	}
 	if block, ok := ctx.Body.(*parser.BlockStatement); ok && !c.uncheckedReturns {
 		c.checkMissingReturn(ctx.ReturnTypeAnnotation, expectedReturnType, block, ctx.IsAsync, ctx.IsGenerator)
@@ -884,7 +888,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	}
 	c.innermostFunctionIsArrow = outerInArrow
 
-	return finalReturnType
+	return c.withPredicate(finalReturnType)
 }
 
 // inferFinalReturnType handles return type inference logic
