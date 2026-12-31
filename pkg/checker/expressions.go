@@ -3514,7 +3514,7 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 											continue
 										}
 
-										if !c.rel.IsAssignable(argType, variadicElementType) {
+										if !c.assignableToFresh(argNode, argType, variadicElementType) {
 											c.reportRestArgument(argNode, argType, variadicElementType)
 										}
 									}

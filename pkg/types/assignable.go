@@ -724,12 +724,18 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 					return true
 				}
 			}
-			// An object with a boolean member relates as the union of its two
-			// halves, `{ done: boolean }` to `{ done: true } | { done?: false }`
-			// (tsc's discriminated-union decomposition).
+			// An object with a boolean member, or one of several values that
+			// tell the members of the target apart, relates as the union of
+			// what it is with each value: `{ done: boolean }` to `{ done: true }
+			// | { done?: false }` (tsc's typeRelatedToDiscriminatedType).
 			if so, ok := source.(*ObjectType); ok {
-				if halves := booleanHalves(so); halves != nil {
-					return r.isAssignable(halves[0], target) && r.isAssignable(halves[1], target)
+				if parts := discriminantParts(so, targetUnion); parts != nil {
+					for _, part := range parts {
+						if !r.isAssignable(part, target) {
+							return false
+						}
+					}
+					return true
 				}
 			}
 			// An intersection is assignable to the union when one of its
@@ -2930,43 +2936,100 @@ func noInferArg(t Type) Type {
 	return nil
 }
 
-// booleanHalves splits an object type on its first required `boolean`
-// property into the two object types that property is `true` and `false` in,
-// or nil when it has none.
-func booleanHalves(obj *ObjectType) []*ObjectType {
+// discriminantParts splits an object type on its first required property that
+// is `boolean`, or a union of unit types telling the members of target apart,
+// into the object types that property has one value in; nil when it has none,
+// or when that makes too many (tsc stops at 25).
+func discriminantParts(obj *ObjectType, target *UnionType) []*ObjectType {
 	if len(obj.BaseTypes) > 0 || obj.ClassMeta != nil {
 		return nil
 	}
 	effective := obj.GetEffectiveProperties()
+	split, combinations := "", 1
+	var values []Type
 	for _, name := range obj.EffectivePropertyNames() {
-		if effective[name] != Boolean || obj.IsPropertyOptional(name) {
+		if obj.IsPropertyOptional(name) {
 			continue
 		}
-		halves := make([]*ObjectType, 2)
-		for i, lit := range []Type{TrueType, FalseType} {
-			half := &ObjectType{
-				Properties:         make(map[string]Type),
-				OptionalProperties: make(map[string]bool),
-			}
-			for _, other := range obj.EffectivePropertyNames() {
-				if other == name {
-					half.SetProperty(other, lit)
-				} else {
-					half.SetProperty(other, effective[other])
-					half.OptionalProps()[other] = obj.IsPropertyOptional(other)
-				}
-			}
-			half.Materialize()
-			half.CallSignatures = append(half.CallSigs(), obj.CallSigs()...)
-			half.Materialize()
-			half.ConstructSignatures = append(half.ConstructSigs(), obj.ConstructSigs()...)
-			half.Materialize()
-			half.IndexSignatures = append(half.IndexSigs(), obj.IndexSigs()...)
-			halves[i] = half
+		units := unitMembers(effective[name])
+		if len(units) < 2 || effective[name] != Boolean && !Discriminates(target, name) {
+			continue
 		}
-		return halves
+		if split == "" {
+			split, values = name, units
+		}
+		combinations *= len(units)
 	}
-	return nil
+	if split == "" || combinations > 25 && effective[split] != Boolean {
+		return nil
+	}
+	parts := make([]*ObjectType, len(values))
+	for i, value := range values {
+		part := &ObjectType{
+			Properties:         make(map[string]Type),
+			OptionalProperties: make(map[string]bool),
+		}
+		for _, other := range obj.EffectivePropertyNames() {
+			if other == split {
+				part.SetProperty(other, value)
+			} else {
+				part.SetProperty(other, effective[other])
+				part.OptionalProps()[other] = obj.IsPropertyOptional(other)
+			}
+		}
+		part.Materialize()
+		part.CallSignatures = append(part.CallSigs(), obj.CallSigs()...)
+		part.ConstructSignatures = append(part.ConstructSigs(), obj.ConstructSigs()...)
+		part.IndexSignatures = append(part.IndexSigs(), obj.IndexSigs()...)
+		parts[i] = part
+	}
+	return parts
+}
+
+// unitMembers lists the values of a boolean or of a union of unit types; nil
+// for any other type.
+func unitMembers(t Type) []Type {
+	if t == Boolean {
+		return []Type{TrueType, FalseType}
+	}
+	u, ok := t.(*UnionType)
+	if !ok {
+		return nil
+	}
+	var units []Type
+	for _, m := range u.Types {
+		switch {
+		case m == Boolean:
+			units = append(units, TrueType, FalseType)
+		case IsUnitType(m):
+			units = append(units, m)
+		default:
+			return nil
+		}
+	}
+	return units
+}
+
+// IsUnitType reports whether t has a single value.
+func IsUnitType(t Type) bool {
+	switch t.(type) {
+	case *LiteralType, *EnumMemberType:
+		return true
+	}
+	return t == Null || t == Undefined
+}
+
+// Discriminates reports whether a member of target has a unit type, or a
+// union of them, for name.
+func Discriminates(target *UnionType, name string) bool {
+	return slices.ContainsFunc(target.Types, func(m Type) bool {
+		obj, ok := GetEffectiveType(m).(*ObjectType)
+		if !ok {
+			return false
+		}
+		t := obj.GetEffectiveProperties()[name]
+		return t != nil && (IsUnitType(t) || unitMembers(t) != nil)
+	})
 }
 
 // allWeakMembers reports whether every member of an intersection is a weak

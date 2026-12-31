@@ -2992,6 +2992,12 @@ func (c *Checker) resolveInferTypeExpression(node *parser.InferTypeExpression) t
 // computeKeyofType computes the keyof type for a given type
 func (c *Checker) computeKeyofType(operandType types.Type) types.Type {
 	switch typ := operandType.(type) {
+	case *types.TypeofType:
+		// `keyof typeof handlers` before handlers has a type.
+		if settled := c.resolveTypeofTypeIfNeeded(typ); settled != nil && !isTypeofType(settled) {
+			return c.computeKeyofType(settled)
+		}
+		return &types.KeyofType{OperandType: typ}
 	case *types.InferType:
 		// keyof P of an enclosing conditional's `infer P` waits for P.
 		return &types.KeyofType{OperandType: typ}
@@ -3135,6 +3141,11 @@ func (c *Checker) computeKeyofType(operandType types.Type) types.Type {
 		}
 		return c.builtinKeyof(operandType)
 	}
+}
+
+func isTypeofType(t types.Type) bool {
+	_, ok := t.(*types.TypeofType)
+	return ok
 }
 
 // keyMembers lists a keyof result's members.

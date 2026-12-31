@@ -179,6 +179,12 @@ func (s *querySettler) object(obj *types.ObjectType, depth int) {
 			if sig == nil {
 				continue
 			}
+			for _, tp := range sig.TypeParameters {
+				if tp != nil {
+					tp.Constraint = s.settle(tp.Constraint, depth+1)
+					tp.Default = s.settle(tp.Default, depth+1)
+				}
+			}
 			sig.ParameterTypes, _ = s.all(sig.ParameterTypes, depth)
 			sig.ReturnType = s.settle(sig.ReturnType, depth+1)
 			sig.RestParameterType = s.settle(sig.RestParameterType, depth+1)
