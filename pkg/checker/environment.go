@@ -34,6 +34,10 @@ type Environment struct {
 	isFunctionScope bool // True if this is a function scope (for var hoisting)
 	isClosure       bool // a function scope opened by a function expression or arrow
 
+	// declares marks the scope of a block or loop head: its symbols are
+	// declared there, not narrowings of outer ones.
+	declares bool
+
 	// Child namespaces pre-bound from earlier declarations of the enclosing
 	// namespace (see checkNamespaceDeclaration).
 	seededNamespaces map[string]bool

@@ -1152,7 +1152,7 @@ func (c *Checker) checkSwitchStatement(node *parser.SwitchStatement) {
 		}
 		// Visit case body (BlockStatement, handles its own scope)
 		c.switchDepth++
-		c.visit(caseClause.Body)
+		c.withJumpTarget(&jumpTarget{}, func() { c.visit(caseClause.Body) })
 		c.switchDepth--
 		endEnv := clauseEnv
 		if endEnv == nil {
@@ -1332,6 +1332,7 @@ func (c *Checker) checkForStatement(node *parser.ForStatement) {
 	// 1. Create a new enclosed environment for the loop
 	originalEnv := c.env
 	loopEnv := NewEnclosedEnvironment(originalEnv)
+	loopEnv.declares = true
 	c.env = loopEnv
 	debugPrintf("// [Checker ForStmt] Created loop scope %p (outer: %p)\n", loopEnv, originalEnv)
 
@@ -1341,19 +1342,27 @@ func (c *Checker) checkForStatement(node *parser.ForStatement) {
 	}
 	c.markUnusedResult(node.Update)
 	c.visit(node.Initializer)
-	c.visit(node.Condition)
-	// The update runs after the body, so it sees the body's assignments;
-	// a continue would join other states in, so keep the head order then.
-	updateLast := !loopHasContinue(node.Body)
-	if !updateLast {
+	target := c.loopTarget()
+	target.head = loopEnv
+	rest := func() {
+		target.breaks, target.continues, target.end = nil, nil, nil
+		headEnv := c.env
+		c.visit(node.Condition)
+		c.loopDepth++
+		c.visitNarrowedBy(node.Condition, node.Body)
+		c.loopDepth--
+		// The update runs after the body and after every continue.
+		c.env = c.afterBody(target, headEnv)
 		c.visit(node.Update)
+		c.env = headEnv
 	}
-	c.loopDepth++
-	c.visitNarrowedBy(node.Condition, node.Body)
-	c.loopDepth--
-	if updateLast {
-		c.visit(node.Update)
+	if seeds := c.headSeeds(node, rest); len(seeds) > 0 {
+		c.env = NewEnclosedEnvironment(loopEnv)
+		for name, t := range seeds {
+			c.env.Define(name, t, false)
+		}
 	}
+	rest()
 
 	// 3. Restore the outer environment
 	c.env = originalEnv
@@ -1404,6 +1413,7 @@ func (c *Checker) checkForOfStatement(node *parser.ForOfStatement) {
 	c.checkForOfSelfReference(node)
 	originalEnv := c.env
 	loopEnv := NewEnclosedEnvironment(originalEnv)
+	loopEnv.declares = true
 	c.env = loopEnv
 	c.preRegisterBlockScoped([]parser.Statement{node.Variable})
 	debugPrintf("// [Checker ForOfStmt] Created loop scope %p (outer: %p)\n", loopEnv, originalEnv)
@@ -1794,6 +1804,7 @@ func (c *Checker) checkForInStatement(node *parser.ForInStatement) {
 
 	originalEnv := c.env
 	loopEnv := NewEnclosedEnvironment(originalEnv)
+	loopEnv.declares = true
 	c.env = loopEnv
 	c.preRegisterBlockScoped([]parser.Statement{node.Variable})
 	debugPrintf("// [Checker ForInStmt] Created loop scope %p (outer: %p)\n", loopEnv, originalEnv)

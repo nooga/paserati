@@ -542,6 +542,11 @@ type Checker struct {
 	// blockEndEnvs holds, for the if arms being joined, the scope each
 	// block ended in (with its early-exit narrowings).
 	blockEndEnvs map[*parser.BlockStatement]*Environment
+	// jumpTargets are the statements around the one being checked that a
+	// break or continue may leave, innermost last (see loop_flow.go), and
+	// loopLabels the labels of loops.
+	jumpTargets []*jumpTarget
+	loopLabels  map[parser.Node]string
 	// indexSigNodes maps a declared index signature to its declaration, for
 	// reporting the first of a duplicate pair.
 	indexSigNodes map[*types.IndexSignature]parser.Node
@@ -3827,6 +3832,7 @@ func (c *Checker) visit(node parser.Node) {
 		// 1. Create a new enclosed environment
 		originalEnv := c.env // Store the current environment
 		c.env = NewEnclosedEnvironment(originalEnv)
+		c.env.declares = true
 		debugPrintf("// [Checker Visit Block] Created Block Env: %p (outer: %p)\n", c.env, originalEnv) // DEBUG
 
 		c.preRegisterBlockScoped(node.Statements)
@@ -3921,6 +3927,7 @@ func (c *Checker) visit(node parser.Node) {
 				c.visit(stmt)
 			}
 		}
+		c.noteBodyEnd(node)
 		flow.invalidateAll()
 
 		// --- DEBUG ---
@@ -4824,7 +4831,14 @@ func (c *Checker) visit(node parser.Node) {
 			c.loopDepth++
 			c.visit(node.Body)
 			c.loopDepth--
+			target, headEnv := c.loopTarget(), c.env
+			c.env = c.afterBody(target, headEnv)
 			c.visit(node.Condition)
+			if env := c.whereFalse(node.Condition); env != nil {
+				c.env = env
+			}
+			target.exit = c.flowPointIn(target, true)
+			c.env = headEnv
 		})
 
 	case *parser.ForStatement:
@@ -4844,9 +4858,11 @@ func (c *Checker) visit(node parser.Node) {
 	case *parser.BreakStatement:
 		// break/continue targets are validated by the parser (TS1104-TS1107, TS1115,
 		// TS1116), like tsc's grammar check.
+		c.noteJump(node.Label, false)
 	case *parser.EmptyStatement:
 		break // Nothing to check type-wise for empty statements
 	case *parser.ContinueStatement:
+		c.noteJump(node.Label, true)
 
 	case *parser.SwitchStatement: // Added
 		c.checkSwitchStatement(node)
@@ -5168,8 +5184,13 @@ func (c *Checker) visit(node parser.Node) {
 		}
 		c.activeLabels[labelName] = true
 		c.checkStrictModeLabeledStatement(node)
+		if c.loopLabels == nil {
+			c.loopLabels = map[parser.Node]string{}
+		}
+		c.loopLabels[node.Statement] = labelName
 		c.visit(node.Statement)
 		delete(c.activeLabels, labelName)
+		delete(c.loopLabels, node.Statement)
 
 	// --- Exception Handling Statements ---
 	case *parser.TryStatement:
@@ -6259,7 +6280,9 @@ func (c *Checker) checkTryStatement(node *parser.TryStatement) {
 		}
 	}
 	tryEnv := c.env
-	c.visit(node.Body)
+	// A break or continue runs the finally block before it leaves.
+	leave := &jumpTarget{isTry: true, finalizer: writtenRefs(finallyBody)}
+	c.withJumpTarget(leave, func() { c.visit(node.Body) })
 	c.env = originalEnv
 	arms := []branchEnd{{env: tryEnv, terminates: blockAlwaysTerminates(node.Body)}}
 
@@ -6270,7 +6293,7 @@ func (c *Checker) checkTryStatement(node *parser.TryStatement) {
 			}
 		}
 		catchEnv := c.env
-		c.checkCatchClause(node.CatchClause)
+		c.withJumpTarget(leave, func() { c.checkCatchClause(node.CatchClause) })
 		c.env = originalEnv
 		arms = append(arms, branchEnd{env: catchEnv, terminates: catchBody != nil && blockAlwaysTerminates(catchBody)})
 	}
@@ -6314,6 +6337,7 @@ func (c *Checker) checkCatchClause(clause *parser.CatchClause) {
 	// Create a new environment for the catch block
 	originalEnv := c.env
 	c.env = NewEnclosedEnvironment(c.env)
+	c.env.declares = true
 
 	// Define the catch parameter if present
 	if clause.Parameter != nil {

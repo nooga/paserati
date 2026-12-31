@@ -675,6 +675,9 @@ func (c *Checker) assignmentReducedType(declared, assigned types.Type) types.Typ
 	if !ok || assigned == nil || assigned == types.Any {
 		return nil
 	}
+	// A recursive alias's reference to itself (`next: Node | null`) stands
+	// for the alias: as a reference it relates to anything.
+	assigned = resolvedAliasRef(assigned)
 	assignedMembers := []types.Type{assigned}
 	if au, ok := assigned.(*types.UnionType); ok {
 		assignedMembers = au.Types
@@ -682,6 +685,7 @@ func (c *Checker) assignmentReducedType(declared, assigned types.Type) types.Typ
 	var kept []types.Type
 	for _, m := range union.Types {
 		for _, a := range assignedMembers {
+			a = resolvedAliasRef(a)
 			// A lib interface Paserati does not model (IteratorResult<T>)
 			// is an object type: it narrows to the declared object members,
 			// never to null, undefined or a primitive.
@@ -702,6 +706,16 @@ func (c *Checker) assignmentReducedType(declared, assigned types.Type) types.Typ
 		return nil
 	}
 	return types.NewUnionType(kept...)
+}
+
+// resolvedAliasRef is what a reference to a type alias stands for, or t.
+func resolvedAliasRef(t types.Type) types.Type {
+	if ref, ok := t.(*types.TypeAliasForwardReference); ok && ref.Resolve != nil {
+		if r := ref.Resolve(); r != nil {
+			return r
+		}
+	}
+	return t
 }
 
 // hasNarrowingInChain reports whether some enclosing scope narrows key.
