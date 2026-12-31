@@ -608,6 +608,7 @@ func init() {
 			[]bool{true})).
 		WithProperty("__COMPUTED_PROPERTY__", NewSimpleFunction(nil,
 			NewInstantiatedType(GeneratorGeneric, []Type{tType, tReturnType, tNextType})))
+	addIteratorHelpers(generatorBody, tType, IteratorObjectGeneric)
 	generatorBody.GenericName = "Generator"
 	generatorBody.GenericArgs = []Type{tType, tReturnType, tNextType}
 	GeneratorGeneric.Body = generatorBody
