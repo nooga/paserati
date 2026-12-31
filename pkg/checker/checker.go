@@ -1035,6 +1035,7 @@ func newCheckerInEnv(globalEnv *Environment) *Checker {
 	c.rel.ResolveClassRef = c.resolveParameterizedForwardReference
 	c.rel.ResolveAliasRef = c.instantiateAliasReference
 	c.rel.WithThis = c.withThisFor
+	c.rel.SubstituteNames = c.substituteTypes
 	c.rel.ResolveTypeof = func(q *types.TypeofType) types.Type { return c.resolveTypeofTypeIfNeeded(q) }
 	return c
 }

@@ -89,6 +89,10 @@ type Relation struct {
 	// (Foo<T> in its own body), or returns nil. The checker supplies it.
 	ResolveAliasRef func(*GenericTypeAliasForwardReference) Type
 
+	// SubstituteNames is t with the type parameters by names replaced. The
+	// checker supplies it.
+	SubstituteNames func(t Type, by map[string]Type) Type
+
 	// WithThis is t with the `this` of its member name bound to receiver
 	// rather than to t (tsc's getTypeWithThisArgument), or t itself when
 	// that member mentions none. The checker supplies it.
