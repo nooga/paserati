@@ -91,31 +91,49 @@ func (c *Checker) noteCycleClassConstructor(instance, constructor *types.ObjectT
 		if b.instance != instance {
 			continue
 		}
-		b.constructor = constructor
-		b.implicit = len(body.ConstructorSigs) == 0
-		for _, m := range body.Methods {
-			if m.Kind == "constructor" {
-				b.implicit = false
-			}
+		b.constructor, b.implicit = constructor, hasImplicitConstructor(body)
+	}
+	for i := range c.deferredHeritageChecks {
+		if check := &c.deferredHeritageChecks[i]; check.instance == instance {
+			check.constructor, check.implicit = constructor, hasImplicitConstructor(body)
 		}
 	}
+}
+
+func hasImplicitConstructor(body *parser.ClassBody) bool {
+	for _, m := range body.Methods {
+		if m.Kind == "constructor" {
+			return false
+		}
+	}
+	return len(body.ConstructorSigs) == 0
 }
 
 // noteCycleClassGenerics records the types of a generic class that may wait
 // for its base.
 func (c *Checker) noteCycleClassGenerics(instance *types.ObjectType, generics ...*types.GenericType) {
+	note := func() {
+		if c.env.outer != nil && !c.env.outer.InGenericScope() {
+			c.instCache.outside[generics[0]] = true
+		}
+	}
+	for i := range c.deferredHeritageChecks {
+		if check := &c.deferredHeritageChecks[i]; check.instance == instance {
+			check.generics = generics
+			note()
+		}
+	}
 	for _, b := range c.cycleClassBases {
 		if b.instance == instance {
 			b.generics = generics
-			if c.env.outer != nil && !c.env.outer.InGenericScope() {
-				c.instCache.outside[generics[0]] = true
-			}
+			note()
 		}
 	}
 }
 
 // settleCycleClassBases gives the waiting classes the bases that are defined
-// by now, all of them with force, and reports whether there were any.
+// by now, and reports whether there were any. With force it settles all but
+// those that wait for a variable of this file (deferClassBase).
 func (c *Checker) settleCycleClassBases(force bool) (progress bool) {
 	pending := c.cycleClassBases
 	c.cycleClassBases = nil
@@ -124,33 +142,60 @@ func (c *Checker) settleCycleClassBases(force bool) (progress bool) {
 	defer func() { c.env, c.settlingClassBases = saved, false }()
 	for _, b := range pending {
 		c.env = b.env
-		if !force && c.classBaseWaits(b.instance, b.base) {
+		late := c.lateClasses[c.heritageBaseObject(b.base)]
+		if late {
+			c.lateClasses[b.instance] = true
+		}
+		if late || !force && c.classBaseWaits(b.instance, b.base) {
 			c.cycleClassBases = append(c.cycleClassBases, b)
 			continue
 		}
 		progress = true
 		c.handleClassInheritance(b.instance, b.base)
 		if b.constructor != nil {
-			c.rebaseConstructor(b)
+			c.rebaseConstructor(b.instance, b.constructor, b.implicit)
 		}
-		if c.instCache.awaiting[b.instance]--; c.instCache.awaiting[b.instance] <= 0 {
-			delete(c.instCache.awaiting, b.instance)
-			b.instance.AwaitsBases = false
-		}
-		for _, g := range b.generics {
-			delete(c.instCache.outside, g)
-			c.completeGeneric(g)
-			c.refillInstances(g)
-		}
+		c.classBaseSettled(b.instance, b.generics)
 	}
 	return progress
 }
 
-// rebaseConstructor makes b's constructor what it would be had the base been
-// known: with its static members, and its parameters if the class has no
-// constructor of its own.
-func (c *Checker) rebaseConstructor(b *cycleClassBase) {
-	ctor := b.constructor
+// dropCircularBases leaves without a base the classes that still wait for a
+// base of this file: they extend themselves (TS2506).
+func (c *Checker) dropCircularBases() {
+	pending := c.cycleClassBases
+	c.cycleClassBases = nil
+	for _, b := range pending {
+		if !c.lateClasses[b.instance] {
+			c.cycleClassBases = append(c.cycleClassBases, b)
+			continue
+		}
+		dropAnyBase(b.instance)
+		if b.constructor != nil {
+			c.rebaseConstructor(b.instance, b.constructor, b.implicit)
+		}
+		c.classBaseSettled(b.instance, b.generics)
+	}
+}
+
+// classBaseSettled notes that the class instance has the base it waited for.
+func (c *Checker) classBaseSettled(instance *types.ObjectType, generics []*types.GenericType) {
+	if c.instCache.awaiting[instance]--; c.instCache.awaiting[instance] <= 0 {
+		delete(c.instCache.awaiting, instance)
+		instance.AwaitsBases = false
+		delete(c.lateClasses, instance)
+	}
+	for _, g := range generics {
+		delete(c.instCache.outside, g)
+		c.completeGeneric(g)
+		c.refillInstances(g)
+	}
+}
+
+// rebaseConstructor makes the constructor of the class instance what it would
+// be had the base been known: with its static members, and its parameters if
+// the class has no constructor of its own.
+func (c *Checker) rebaseConstructor(instance, ctor *types.ObjectType, implicit bool) {
 	ctor.Materialize()
 	var index []*types.IndexSignature
 	for _, sig := range ctor.IndexSigs() {
@@ -159,12 +204,12 @@ func (c *Checker) rebaseConstructor(b *cycleClassBase) {
 		}
 	}
 	ctor.IndexSignatures = index
-	c.inheritStaticMembers(ctor, b.instance)
-	if !b.implicit {
+	c.inheritStaticMembers(ctor, instance)
+	if !implicit {
 		return
 	}
 	abstract := len(ctor.ConstructSigs()) > 0 && ctor.ConstructSigs()[0].IsAbstract
-	sigs := c.createConstructorSignatures(&parser.ClassBody{}, b.instance, true)
+	sigs := c.createConstructorSignatures(&parser.ClassBody{}, instance, true)
 	for i, sig := range sigs {
 		if sig.IsAbstract != abstract {
 			cp := *sig

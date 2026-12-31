@@ -119,7 +119,8 @@ type memberDeclaration struct {
 
 // memberDeclarations finds the classes obj gets member name from: none when
 // an interface or no class declares it, several when obj is a class extending
-// an intersection (`extends Mix(A, B)`) whose parts declare it.
+// an intersection (`extends Mix(A, B)`) whose parts declare it, or the
+// constructor that stands for the intersection.
 func memberDeclarations(obj *types.ObjectType, name string, depth int) []memberDeclaration {
 	if obj == nil || depth > 32 {
 		return nil
@@ -146,7 +147,7 @@ func memberDeclarations(obj *types.ObjectType, name string, depth int) []memberD
 			return nil
 		}
 		from := memberDeclarations(b, name, depth+1)
-		if obj.ClassMeta == nil {
+		if obj.ClassMeta == nil && len(obj.ConstructSigs()) == 0 {
 			return from // an interface takes the first base's member
 		}
 		if len(from) == 0 {

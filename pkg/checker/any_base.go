@@ -89,6 +89,26 @@ func (c *Checker) inheritBaseIndexSignatures(target *types.ObjectType, base type
 	target.IndexSignatures = inheritIndexSignatures(target.IndexSigs(), []*types.ObjectType{obj})
 }
 
+// readsUndeclaredName reports whether the callee expr starts at a name that a
+// later pass declares: Tag in `Tag("Foo")<Foo>()`.
+func (c *Checker) readsUndeclaredName(expr parser.Expression) bool {
+	for {
+		switch e := expr.(type) {
+		case *parser.CallExpression:
+			expr = e.Function
+		case *parser.MemberExpression:
+			expr = e.Object
+		case *parser.IndexExpression:
+			expr = e.Left
+		case *parser.Identifier:
+			_, _, found := c.env.Resolve(e.Value)
+			return !found
+		default:
+			return false
+		}
+	}
+}
+
 // awaitsDeclaration reports whether an extends clause's expression may read a
 // binding whose type only a later pass knows.
 func awaitsDeclaration(expr parser.Expression) bool {
