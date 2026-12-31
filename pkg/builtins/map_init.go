@@ -31,8 +31,10 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 
 	// Create Map instance type with methods (using type parameters directly)
 	computeValueType := types.NewSimpleFunction([]types.Type{kType}, vType)
-	mapInstanceType := types.NewObjectType().
-		WithProperty("set", types.NewSimpleFunction([]types.Type{kType, vType}, mapType)). // Return this for chaining
+	mapInstanceType := types.NewObjectType()
+	// set returns the collection itself, for chaining.
+	mapInstanceType.
+		WithProperty("set", types.NewSimpleFunction([]types.Type{kType, vType}, mapInstanceType)).
 		WithProperty("get", types.NewSimpleFunction([]types.Type{kType}, types.NewUnionType(vType, types.Undefined))).
 		WithProperty("getOrInsert", types.NewSimpleFunction([]types.Type{kType, vType}, vType)).
 		WithProperty("getOrInsertComputed", types.NewSimpleFunction([]types.Type{kType, computeValueType}, vType)).
@@ -40,7 +42,7 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{kType}, types.Boolean)).
 		WithProperty("clear", types.NewSimpleFunction([]types.Type{}, types.Void)).
 		WithProperty("forEach", types.NewOptionalFunction(
-			[]types.Type{types.NewSimpleFunction([]types.Type{vType, kType, mapType}, types.Void), types.Any},
+			[]types.Type{types.NewSimpleFunction([]types.Type{vType, kType, mapInstanceType}, types.Void), types.Any},
 																												types.Void, []bool{false, true})).
 		WithProperty("keys", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                                                                                // IterableIterator<K>
 		WithProperty("values", types.NewSimpleFunction([]types.Type{}, types.Any)).                                                                                                                              // IterableIterator<V>

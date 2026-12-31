@@ -31,8 +31,10 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 	// forEach callback: (value: T, value2: T, set: Set<T>) => void
 	forEachCallbackType := types.NewSimpleFunction([]types.Type{tType, tType, setType}, types.Void)
 
-	setInstanceType := types.NewObjectType().
-		WithProperty("add", types.NewSimpleFunction([]types.Type{tType}, setType)). // Return this for chaining
+	setInstanceType := types.NewObjectType()
+	// add returns the collection itself, for chaining.
+	setInstanceType.
+		WithProperty("add", types.NewSimpleFunction([]types.Type{tType}, setInstanceType)).
 		WithProperty("has", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{tType}, types.Boolean)).
 		WithProperty("clear", types.NewSimpleFunction([]types.Type{}, types.Void)).

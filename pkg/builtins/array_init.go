@@ -110,9 +110,8 @@ func (a *ArrayInitializer) InitTypes(ctx *TypeContext) error {
 			types.NewSimpleFunction([]types.Type{
 				types.NewSimpleFunction([]types.Type{tType, types.Number, tArrayType}, types.Unknown)},
 				types.Boolean))).
-		// Keep reduce non-generic for now since it's complex
-		WithProperty("reduce", types.NewOptionalFunction([]types.Type{types.NewSimpleFunction([]types.Type{types.Any, types.Any, types.Number, &types.ArrayType{ElementType: types.Any}}, types.Any), types.Any}, types.Any, []bool{false, true})).
-		WithProperty("reduceRight", types.NewOptionalFunction([]types.Type{types.NewSimpleFunction([]types.Type{types.Any, types.Any, types.Number, &types.ArrayType{ElementType: types.Any}}, types.Any), types.Any}, types.Any, []bool{false, true})).
+		WithProperty("reduce", a.createGenericMethod("reduce", tParam, reduceType(tType))).
+		WithProperty("reduceRight", a.createGenericMethod("reduceRight", tParam, reduceType(tType))).
 		// splice: (start: number, deleteCount?: number, ...items: T[]) => T[]
 		WithProperty("splice", a.createGenericMethod("splice", tParam,
 			&types.ObjectType{
@@ -2694,6 +2693,26 @@ func (a *ArrayInitializer) createGenericMethod(name string, tParam *types.TypePa
 		TypeParameters: []*types.TypeParameter{tParam},
 		Body:           methodType,
 	}
+}
+
+// reduceType is the type of reduce and reduceRight over elements of type t:
+//
+//	(f: (previous: T, current: T, index: number, array: T[]) => T): T
+//	(f: (previous: T, current: T, index: number, array: T[]) => T, initial: T): T
+//	<U>(f: (previous: U, current: T, index: number, array: T[]) => U, initial: U): U
+func reduceType(t types.Type) *types.ObjectType {
+	callback := func(result types.Type) types.Type {
+		return types.NewSimpleFunction([]types.Type{result, t, types.Number, &types.ArrayType{ElementType: t}}, result)
+	}
+	uParam := &types.TypeParameter{Name: "U"}
+	u := &types.TypeParameterType{Parameter: uParam}
+	other := types.Sig([]types.Type{callback(u), u}, u)
+	other.TypeParameters = []*types.TypeParameter{uParam}
+	return &types.ObjectType{CallSignatures: []*types.Signature{
+		types.Sig([]types.Type{callback(t)}, t),
+		types.Sig([]types.Type{callback(t), t}, t),
+		other,
+	}}
 }
 
 // createGenericMapMethod creates the special map method that has two type parameters T and U
