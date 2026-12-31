@@ -28,7 +28,7 @@ func (b *BigIntInitializer) InitTypes(ctx *TypeContext) error {
 	// Note: 'this' is implicit and not included in type signatures
 	bigintProtoType := types.NewObjectType().
 		WithProperty("toString", types.NewOptionalFunction([]types.Type{types.Number}, types.String, []bool{true})).
-		WithProperty("toLocaleString", types.NewOptionalFunction([]types.Type{types.String, types.Any}, types.String, []bool{true, true})).
+		WithProperty("toLocaleString", types.NewOptionalFunction([]types.Type{localesType(), numberFormatOptions()}, types.String, []bool{true, true})).
 		WithProperty("valueOf", types.NewSimpleFunction([]types.Type{}, types.BigInt)).
 		WithProperty("constructor", types.Any) // Avoid circular reference, use Any for constructor property
 

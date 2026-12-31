@@ -198,7 +198,7 @@ func (n *NumberInitializer) InitTypes(ctx *TypeContext) error {
 	// Note: 'this' is implicit and not included in type signatures
 	numberProtoType := types.NewObjectType().
 		WithProperty("toString", types.NewOptionalFunction([]types.Type{types.Number}, types.String, []bool{true})).
-		WithProperty("toLocaleString", types.NewOptionalFunction([]types.Type{types.String, types.Any}, types.String, []bool{true, true})).
+		WithProperty("toLocaleString", localeMethod(nil, numberFormatOptions(), types.String)).
 		WithProperty("valueOf", types.NewSimpleFunction([]types.Type{}, types.Number)).
 		WithProperty("toFixed", types.NewOptionalFunction([]types.Type{types.Number}, types.String, []bool{true})).
 		WithProperty("toExponential", types.NewOptionalFunction([]types.Type{types.Number}, types.String, []bool{true})).
