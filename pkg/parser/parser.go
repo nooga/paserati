@@ -11269,6 +11269,20 @@ func (p *Parser) parseOptionalChainingExpression(left Expression) Expression {
 		}
 		return exp
 
+	case lexer.LT:
+		// Optional call with type arguments: func?.<T>()
+		typeArgs, err := p.parseTypeArguments()
+		if err != nil || !p.expectPeek(lexer.LPAREN) {
+			return nil
+		}
+		exp, ok := p.parseOptionalCallExpression(left, optToken).(*OptionalCallExpression)
+		if !ok {
+			return nil
+		}
+		exp.TypeArguments = typeArgs
+		exp.Continuation = p.parseOptionalChainContinuation()
+		return exp
+
 	default:
 		// Optional property access: obj?.prop (current behavior)
 		exp := &OptionalChainingExpression{
@@ -11300,11 +11314,6 @@ func (p *Parser) parseOptionalChainingExpression(left Expression) Expression {
 // The continuation is represented as nested MemberExpression/IndexExpression/CallExpression
 // where the innermost Object is nil (a marker that gets filled in at compile time).
 func (p *Parser) parseOptionalChainContinuation() Expression {
-	// Check if there's a continuation (., [, or ()
-	if p.peekToken.Type != lexer.DOT && p.peekToken.Type != lexer.LBRACKET && p.peekToken.Type != lexer.LPAREN && p.peekToken.Type != lexer.OPTIONAL_CHAINING {
-		return nil
-	}
-
 	// Build the continuation chain starting with a nil placeholder
 	var result Expression = nil
 
@@ -11354,6 +11363,27 @@ func (p *Parser) parseOptionalChainContinuation() Expression {
 				Arguments: args,
 			}
 
+		case lexer.LT:
+			// Call with type arguments: <T>(args)
+			typeArgs := p.parseChainTypeArguments()
+			if typeArgs == nil {
+				return result
+			}
+			p.nextToken() // move to '('
+			result = &CallExpression{
+				Token:         p.curToken,
+				Function:      result,
+				TypeArguments: typeArgs,
+				Arguments:     p.parseExpressionList(lexer.RPAREN),
+			}
+
+		case lexer.BANG:
+			// A non-null assertion inside the chain: a?.b!.c
+			if !p.assertsInsideChain() {
+				return result
+			}
+			result = &NonNullExpression{Token: p.curToken, Expression: result}
+
 		case lexer.OPTIONAL_CHAINING:
 			// Another optional chain: ?.
 			// This starts a NEW optional chain within the continuation
@@ -11364,6 +11394,41 @@ func (p *Parser) parseOptionalChainContinuation() Expression {
 			return result
 		}
 	}
+}
+
+// parseChainTypeArguments parses the type arguments of a call in an optional
+// chain, up to the '(' that follows, or returns nil and consumes nothing.
+func (p *Parser) parseChainTypeArguments() []Expression {
+	cur, peek, errs, state := p.curToken, p.peekToken, len(p.errors), p.l.SaveState()
+	p.nextToken() // move to '<'
+	if p.looksLikeGenericCall() {
+		var typeArgs []Expression
+		var err error
+		p.speculatively(func() { typeArgs, err = p.parseTypeArguments() })
+		if err == nil && len(typeArgs) > 0 && p.peekTokenIs(lexer.LPAREN) {
+			return typeArgs
+		}
+	}
+	p.l.RestoreState(state)
+	p.curToken, p.peekToken, p.errors = cur, peek, p.errors[:errs]
+	return nil
+}
+
+// assertsInsideChain moves to the '!' that comes next if the optional chain
+// goes on after it.
+func (p *Parser) assertsInsideChain() bool {
+	if p.peekToken.Line > p.curToken.Line {
+		return false
+	}
+	cur, peek, errs, state := p.curToken, p.peekToken, len(p.errors), p.l.SaveState()
+	p.nextToken()
+	switch p.peekToken.Type {
+	case lexer.DOT, lexer.LBRACKET, lexer.LPAREN:
+		return true
+	}
+	p.l.RestoreState(state)
+	p.curToken, p.peekToken, p.errors = cur, peek, p.errors[:errs]
+	return false
 }
 
 // parseOptionalIndexExpression handles optional computed access (obj?.[expr])

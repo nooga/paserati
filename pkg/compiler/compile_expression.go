@@ -425,6 +425,10 @@ func (c *Compiler) compileOptionalContinuationWithReceiver(cont parser.Expressio
 	}
 
 	switch node := cont.(type) {
+	case *parser.NonNullExpression:
+		// base!: only the checker looks at the assertion
+		return c.compileOptionalContinuationWithReceiver(node.Expression, baseReg, receiverReg, hint, tempRegs, line)
+
 	case *parser.MemberExpression:
 		// Member access: base.prop
 		// First, compile the nested Object (which may be nil or another continuation)
@@ -499,11 +503,20 @@ func (c *Compiler) compileOptionalContinuationWithReceiver(cont parser.Expressio
 		// from at that depth.
 		var funcReg Register
 		var thisCallReceiver Register = BadRegister
+		callee := node.Function
+		for {
+			// `a?.b!()` calls a.b on a, as `a?.b()` does.
+			asserted, ok := callee.(*parser.NonNullExpression)
+			if !ok {
+				break
+			}
+			callee = asserted.Expression
+		}
 
-		if node.Function == nil {
+		if callee == nil {
 			funcReg = baseReg
 			thisCallReceiver = receiverReg
-		} else if calleeMember, isMember := node.Function.(*parser.MemberExpression); isMember {
+		} else if calleeMember, isMember := callee.(*parser.MemberExpression); isMember {
 			// Callee is itself a property access (e.g. `.replace` in the
 			// second call above) - fetch the property AND keep its object
 			// register around to use as this call's receiver.
@@ -529,7 +542,7 @@ func (c *Compiler) compileOptionalContinuationWithReceiver(cont parser.Expressio
 				c.emitGetProp(funcReg, objReg, nameConstIdx, line)
 			}
 			thisCallReceiver = objReg
-		} else if calleeIndex, isIndex := node.Function.(*parser.IndexExpression); isIndex {
+		} else if calleeIndex, isIndex := callee.(*parser.IndexExpression); isIndex {
 			// Callee is a computed property access (e.g. `obj?.a()[k]()`) -
 			// same idea as the MemberExpression case above.
 			objReg := baseReg
@@ -560,7 +573,7 @@ func (c *Compiler) compileOptionalContinuationWithReceiver(cont parser.Expressio
 			// binding, matching plain-call JS semantics.
 			funcReg = c.regAlloc.Alloc()
 			*tempRegs = append(*tempRegs, funcReg)
-			_, err := c.compileOptionalContinuationWithReceiver(node.Function, baseReg, receiverReg, funcReg, tempRegs, line)
+			_, err := c.compileOptionalContinuationWithReceiver(callee, baseReg, receiverReg, funcReg, tempRegs, line)
 			if err != nil {
 				return BadRegister, err
 			}
