@@ -359,6 +359,9 @@ func createsNamespaceObject(d *parser.NamespaceDeclaration) bool {
 
 // --- New: Loop Context for Break/Continue ---
 type LoopContext struct {
+	// IsLabeledBlock marks the context of a labeled statement that is not a
+	// loop: only a break that names the label leaves it.
+	IsLabeledBlock bool
 	// Optional label for this loop/statement
 	Label string
 	// Start of the loop condition check (target for continue in while)
@@ -400,25 +403,12 @@ type LoopContext struct {
 type IteratorCleanupInfo struct {
 	// Register containing the iterator object (has .return() method)
 	IteratorReg Register
-	// Whether this loop uses the iterator protocol (vs fast array path)
-	UsesIteratorProtocol bool
 	// IsAsync marks a for-await loop, whose close (AsyncIteratorClose)
 	// awaits the result of return()
 	IsAsync bool
-}
-
-// FinallyContext tracks try-finally blocks for proper control flow handling
-type FinallyContext struct {
-	// PC of the finally block (where to jump when break/continue/return occurs)
-	FinallyPC int
-	// List of placeholder jump positions that need patching to point to finally
-	// These are jumps FROM break/continue/return statements TO the finally block
-	JumpToFinallyPlaceholders []int
-	// Loop stack depth when this finally context was created
-	// Used to determine if a break/continue targets a loop outside the try-finally
-	LoopStackDepthAtCreation int
-	// WithDepth is currentFuncWithDepth at the try statement.
-	WithDepth int
+	// Left is the code inside the loop that runs after leaving it
+	// (see leaveStatements)
+	Left []codeRange
 }
 
 const debugCompiler = false // Set to true to trace compiler output
@@ -492,17 +482,13 @@ type Compiler struct {
 	// mergedNamespaces maps a namespace body to the namespace's other bodies.
 	mergedNamespaces map[*parser.BlockStatement][]*parser.BlockStatement
 
-	// --- Phase 4a: Finally Context Tracking ---
-	inFinallyBlock  bool // Track if we're compiling inside finally block
-	tryFinallyDepth int  // Number of enclosing try-with-finally blocks
-
 	// --- Block Scope Tracking ---
-	isCompilingFunctionBody bool              // Track if we're compiling the function body BlockStatement itself
-	tryDepth                int               // Number of enclosing try blocks (any kind: try-catch, try-finally, try-catch-finally)
-	finallyContextStack     []*FinallyContext // Stack of active finally contexts
-	withBlockDepth          int               // Total with blocks (inherited, for unresolved var lookup)
-	currentFuncWithDepth    int               // With blocks in current function only (NOT inherited, for local var lookup)
-	currentFuncWithCount    int               // With statements compiled so far in current function (NOT inherited)
+	isCompilingFunctionBody bool          // Track if we're compiling the function body BlockStatement itself
+	tryDepth                int           // Number of enclosing try blocks (any kind: try-catch, try-finally, try-catch-finally)
+	tryContextStack         []*TryContext // The try statements around the current code
+	withBlockDepth          int           // Total with blocks (inherited, for unresolved var lookup)
+	currentFuncWithDepth    int           // With blocks in current function only (NOT inherited, for local var lookup)
+	currentFuncWithCount    int           // With statements compiled so far in current function (NOT inherited)
 
 	// --- Strict Mode Inheritance ---
 	inheritedStrictMode bool // Inherited strict mode from eval context
@@ -525,7 +511,7 @@ type Compiler struct {
 	// notAlwaysStrict turns off TypeScript mode's implicit strictness
 	// (--alwaysStrict false): a script is then strict only by directive.
 	notAlwaysStrict bool
-	skipTypeCheck    bool // When true, type checker is not run at all (for pure JS mode)
+	skipTypeCheck   bool // When true, type checker is not run at all (for pure JS mode)
 
 	// --- NEW: Class Context for super() support ---
 	compilingSuperClassName string // Name of parent class when compiling derived class constructor
@@ -626,23 +612,22 @@ type Compiler struct {
 // NewCompiler creates a new *top-level* Compiler.
 func NewCompiler() *Compiler {
 	return &Compiler{
-		chunk:               vm.NewChunk(),
-		regAlloc:            NewRegisterAllocator(),
-		currentSymbolTable:  NewSymbolTable(),
-		enclosing:           nil,
-		freeSymbols:         []*Symbol{},
-		errors:              []errors.PaseratiError{},
-		loopContextStack:    make([]*LoopContext, 0),
-		compilingFuncName:   "<script>",
-		typeChecker:         nil, // Initialized to nil, can be set externally
-		stats:               &CompilerStats{},
-		globalIndices:       make(map[string]int),
-		globalCount:         0,
-		line:                -1,
-		constantCache:       make(map[uint16]Register),
-		processedModules:    make(map[string]bool),
-		finallyContextStack: make([]*FinallyContext, 0),
-		allLocalNames:       make(map[Register]string),
+		chunk:              vm.NewChunk(),
+		regAlloc:           NewRegisterAllocator(),
+		currentSymbolTable: NewSymbolTable(),
+		enclosing:          nil,
+		freeSymbols:        []*Symbol{},
+		errors:             []errors.PaseratiError{},
+		loopContextStack:   make([]*LoopContext, 0),
+		compilingFuncName:  "<script>",
+		typeChecker:        nil, // Initialized to nil, can be set externally
+		stats:              &CompilerStats{},
+		globalIndices:      make(map[string]int),
+		globalCount:        0,
+		line:               -1,
+		constantCache:      make(map[uint16]Register),
+		processedModules:   make(map[string]bool),
+		allLocalNames:      make(map[Register]string),
 	}
 }
 
@@ -935,7 +920,6 @@ func newFunctionCompiler(enclosingCompiler *Compiler) *Compiler {
 		moduleLoader:               enclosingCompiler.moduleLoader,               // Inherit module loader
 		compilingSuperClassName:    enclosingCompiler.compilingSuperClassName,    // Inherit super class context
 		pendingFieldInitStatements: enclosingCompiler.pendingFieldInitStatements, // Inherit pending field inits (e.g. for super() inside a nested arrow function)
-		finallyContextStack:        make([]*FinallyContext, 0),                   // Each function has its own finally context stack
 		withBlockDepth:             enclosingCompiler.withBlockDepth,             // Inherit for unresolved var lookups in closure's scope chain
 		currentFuncWithDepth:       0,                                            // NOT inherited - function's own locals shadow with-object
 		parameterNames:             make(map[string]bool),                        // Track parameter names for var hoisting
@@ -1207,10 +1191,8 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 
 	// Reset per-compilation state to avoid leaking state between eval calls
 	c.loopContextStack = nil
-	c.finallyContextStack = nil
+	c.tryContextStack = nil
 	c.errors = nil
-	c.inFinallyBlock = false
-	c.tryFinallyDepth = 0
 	c.tryDepth = 0
 	c.constantCache = nil
 
@@ -1869,7 +1851,7 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 	case *parser.Program:
 		debugPrintf("// DEBUG Program: Starting statement loop.\n") // <<< ADDED
 		c.mergedNamespaces = mergedNamespaceBodies(node.Statements)
-		hasResult := false                                          // Track whether any statement produced a value
+		hasResult := false // Track whether any statement produced a value
 		for i, stmt := range node.Statements {
 			debugPrintf("// DEBUG Program: Before compiling statement %d (%T).\n", i, stmt) // <<< ADDED
 			tlReg, err := c.compileNode(stmt, hint)
@@ -4107,7 +4089,6 @@ func (c *Compiler) patchJump(placeholderPos int) {
 	if op == vm.OpJumpIfFalse || op == vm.OpJumpIfUndefined || op == vm.OpJumpIfNull || op == vm.OpJumpIfNullish {
 		operandStartPos = placeholderPos + 2 // Skip register byte
 	}
-	// OpPushBreak and OpPushContinue have no register operand, just the offset
 
 	// Calculate offset from the position *after* the jump instruction
 	jumpInstructionEndPos := operandStartPos + 4
@@ -4173,6 +4154,9 @@ func (c *Compiler) patchJumpToTarget(placeholderPos int, targetPC int) {
 	operandStartPos := placeholderPos + 1
 	if op == vm.OpJumpIfFalse || op == vm.OpJumpIfUndefined || op == vm.OpJumpIfNull || op == vm.OpJumpIfNullish {
 		operandStartPos = placeholderPos + 2 // Skip register byte
+	}
+	if op == vm.OpEnterFinally {
+		operandStartPos = placeholderPos + 3
 	}
 
 	// Calculate offset from the position *after* the jump instruction to the target

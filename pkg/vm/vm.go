@@ -160,22 +160,14 @@ type ModuleContext struct {
 }
 
 // PendingAction represents actions that should be performed after finally blocks complete
-type PendingAction int
+type PendingAction int32
 
 const (
 	ActionNone PendingAction = iota
 	ActionReturn
 	ActionThrow
-	ActionBreak    // For break in try-finally blocks
-	ActionContinue // For continue in try-finally blocks
+	ActionJump // a break or continue, or a step of one: see OpEnterFinally
 )
-
-// Completion represents a deferred control flow action (break/continue)
-// that needs to execute after a finally block
-type Completion struct {
-	Type     PendingAction // ActionBreak or ActionContinue
-	TargetPC int           // Absolute PC to jump to after finally
-}
 
 // CallFrame represents a single active function call.
 type CallFrame struct {
@@ -564,12 +556,6 @@ type VM struct {
 	// rejections tracks rejected promises with no handler yet (#120).
 	rejections rejectionTracker
 
-	// Finally block state (Phase 3)
-	pendingAction   PendingAction // Action to perform after finally blocks complete
-	pendingValue    Value         // Value associated with pending action (e.g., return value)
-	finallyDepth    int           // Track nested finally blocks
-	completionStack []Completion  // Stack of deferred break/continue actions
-
 	// Module system (Phase 5)
 	// moduleContexts and deferredNamespaces are the current realm's module
 	// state (Realm.ModuleContexts, Realm.deferredNamespaces), switched along
@@ -732,7 +718,6 @@ func NewVM() *VM {
 		propCache:               make(map[int]*PropInlineCache),  // Initialize inline cache
 		cacheStats:              ICacheStats{},                   // Initialize cache statistics
 		errors:                  make([]errors.PaseratiError, 0), // Initialize error list
-		completionStack:         make([]Completion, 0, 4),        // Initialize completion stack
 		globalsFromGlobalObject: make(map[uint16]bool),           // Track globals read from GlobalObject
 	}
 
@@ -1640,10 +1625,6 @@ func (vm *VM) Reset() {
 	if vm.heap != nil {
 		vm.heap.ClearUserGlobals()
 	}
-	// Clear finally state
-	vm.pendingAction = ActionNone
-	vm.pendingValue = Undefined
-	vm.finallyDepth = 0
 	// Reset cancellation flag
 	vm.cancelled.Store(false)
 	vm.halt.Store(false)
@@ -1955,9 +1936,6 @@ func (vm *VM) Interpret(chunk *Chunk) (Value, []errors.PaseratiError) {
 			vm.clearException()
 			vm.truncateFramesTo(entryFrameCount)
 			vm.regDir.popTo(entryMark)
-			vm.pendingAction = ActionNone
-			vm.pendingValue = Undefined
-			vm.finallyDepth = 0
 			vm.callDepth = 0
 			return finalValue, errs
 		}
@@ -2402,121 +2380,43 @@ startExecution:
 			// - Step 7: If completion.[[type]] is throw, suppress inner errors
 			// - Step 8: If innerResult.[[type]] is throw, return Completion(innerResult)
 			// - Step 9: If Type(innerResult.[[value]]) is not Object, throw TypeError
-			iteratorReg := code[ip]
-			ip++
-			vm.iteratorCloseAbrupt(registers[iteratorReg], false)
+			iteratorReg, c := code[ip], completionAt(registers, code[ip+1:])
+			ip += 3
+			vm.iteratorCloseAbrupt(registers[iteratorReg], false, c)
 
 		case OpAsyncIteratorCleanupAbrupt:
 			// IteratorReg ResultReg FlagReg: OpIteratorCleanupAbrupt for a
 			// for-await loop. AsyncIteratorClose awaits return()'s result, so
 			// instead of dropping it this leaves it in ResultReg with FlagReg
-			// true; the compiler emits the OpAwait (and, for a return
-			// completion, the object check) and then OpHandlePending. For a
-			// throw completion the value is a promise that fulfills whichever
-			// way return()'s result settles, since that throw wins.
+			// true; the compiler emits the OpAwait and the object check, with
+			// a handler for what they throw (OpAsyncIteratorCloseFailed), and
+			// then OpHandlePending.
 			iteratorReg := code[ip]
 			resultReg := code[ip+1]
 			flagReg := code[ip+2]
-			ip += 3
-			awaitVal, needAwait := vm.iteratorCloseAbrupt(registers[iteratorReg], true)
+			c := completionAt(registers, code[ip+3:])
+			ip += 5
+			awaitVal, needAwait := vm.iteratorCloseAbrupt(registers[iteratorReg], true, c)
 			registers[resultReg] = awaitVal
 			registers[flagReg] = BooleanValue(needAwait)
 
+		case OpAsyncIteratorCloseFailed:
+			// ErrorReg KindReg ValueReg: awaiting or checking the result of a
+			// for-await iterator's return() threw. That replaces a return
+			// completion; a throw completion wins over it.
+			c := completionAt(registers, code[ip+1:])
+			if c.action() != ActionThrow {
+				c.set(ActionThrow, registers[code[ip]])
+			}
+			ip += 3
+
 		case OpIteratorCleanupAbruptIfNotDone:
-			// Call iterator.return() but ONLY if done is false.
-			// Per ECMAScript spec 7.4.6 IteratorClose:
-			// - Step 7: If completion.[[type]] is throw, return Completion(completion) - suppress inner error
-			// - Step 8: If innerResult.[[type]] is throw, return Completion(innerResult) - propagate inner throw
-			// - Step 9: If Type(innerResult.[[value]]) is not Object, throw a TypeError
-			//
-			// For throw completions: suppress all inner errors (step 7)
-			// For return completions (generator.return()): check return value is Object (step 9)
-			iteratorReg := code[ip]
-			doneReg := code[ip+1]
-			ip += 2
-			done := registers[doneReg]
-			// Only call return() if done is falsy (not yet exhausted/errored)
-			if !done.IsTruthy() {
-				iterator := registers[iteratorReg]
-				if iterator.IsObject() {
-					// See the matching comment in OpIteratorCleanupAbrupt: snapshot our
-					// own completion type before touching the iterator at all, since
-					// both the property read (a throwing "return" accessor) and the
-					// vm.Call below run arbitrary nested bytecode that can wipe out
-					// vm.pendingAction/pendingValue via the unrelated finallyDepth
-					// interaction described there.
-					savedPendingAction := vm.pendingAction
-					savedPendingValue := vm.pendingValue
-
-					returnMethod, getErr := vm.GetProperty(iterator, "return")
-					if savedPendingAction == ActionThrow && vm.pendingAction != ActionThrow {
-						vm.pendingAction = ActionThrow
-						vm.pendingValue = savedPendingValue
-					}
-					if getErr != nil {
-						// See the matching comment in OpIteratorCleanupAbrupt: GetMethod
-						// itself threw - suppress it if our own completion is already a
-						// throw, otherwise propagate it as the new completion.
-						if vm.pendingAction == ActionThrow {
-							vm.clearException()
-							vm.unwinding = false
-						} else {
-							vm.pendingAction = ActionThrow
-							if excErr, ok := getErr.(exceptionError); ok {
-								vm.pendingValue = excErr.exception
-							} else {
-								vm.pendingValue = vm.currentException
-							}
-							vm.clearException()
-							vm.unwinding = false
-						}
-					} else if returnMethod.IsCallable() {
-						innerResult, callErr := vm.Call(returnMethod, iterator, nil)
-						if savedPendingAction == ActionThrow && vm.pendingAction != ActionThrow {
-							vm.pendingAction = ActionThrow
-							vm.pendingValue = savedPendingValue
-						}
-
-						// Check pending action to determine how to handle errors
-						if vm.pendingAction == ActionThrow {
-							// Step 7: completion is throw, suppress inner errors
-							// (just ignore callErr and result)
-							// Clear any exception that was set by the return() call
-							if callErr != nil {
-								vm.clearException()
-								vm.unwinding = false
-							}
-						} else {
-							// Steps 8-9: completion is return/normal
-							// Step 8: If return() threw, propagate that error
-							if callErr != nil {
-								// Return threw an error - extract from exceptionError
-								// (vm.currentException was cleared by executeUserFunctionSafe)
-								vm.pendingAction = ActionThrow
-								if excErr, ok := callErr.(exceptionError); ok {
-									vm.pendingValue = excErr.exception
-									// Clear unwinding flags since we've captured the exception
-									// and will re-throw it properly via OpHandlePending
-									vm.unwinding = false
-									vm.unwindingCrossedNative = false
-								} else {
-									// Fallback to currentException (shouldn't happen but just in case)
-									vm.pendingValue = vm.currentException
-								}
-							} else {
-								// Step 9: Check if result is Object
-								if !innerResult.IsObject() && !innerResult.IsCallable() {
-									// TypeError: Iterator result is not an object
-									// Create error without calling throwException (which would start unwinding)
-									// Instead, set up pending throw for OpHandlePending to process
-									typeErr := vm.createTypeError(fmt.Sprintf("Iterator result %s is not an object", innerResult.TypeName()))
-									vm.pendingAction = ActionThrow
-									vm.pendingValue = typeErr
-								}
-							}
-						}
-					}
-				}
+			// IteratorReg DoneReg KindReg ValueReg: OpIteratorCleanupAbrupt
+			// unless the iterator is exhausted or has thrown.
+			iteratorReg, doneReg, c := code[ip], code[ip+1], completionAt(registers, code[ip+2:])
+			ip += 4
+			if !registers[doneReg].IsTruthy() {
+				vm.iteratorCloseAbrupt(registers[iteratorReg], false, c)
 			}
 
 		case OpMove:
@@ -5748,28 +5648,11 @@ startExecution:
 					vm.handleUncaughtException()
 					return InterpretRuntimeError, vm.currentException
 				}
-				// Respect any pending exception propagation
-				if vm.pendingAction == ActionThrow {
-					vm.setException(vm.pendingValue)
-					return InterpretRuntimeError, vm.pendingValue
-				}
 				vm.popTopLevelScriptFrame(frame)
 				return InterpretOK, result
 			}
 			// fmt.Printf("// [VM DEBUG] OpReturn: Hit in module '%s', frameCount=%d, result=%s\n", vm.currentModulePath, vm.frameCount, result.ToString())
 
-			// Check if there are finally handlers that should execute
-			if handler := vm.findPendingHandler(frame.ip, false); handler != nil {
-				// Set pending return action and let finally blocks execute
-				vm.pendingAction = ActionReturn
-				vm.pendingValue = result
-
-				// Jump to the finally handler and continue executing from it
-				ip = handler.HandlerPC
-				continue
-			}
-
-			// No finally handler, proceed with normal return
 			// Close upvalues for the returning frame (only if this function has captured locals)
 			if frame.openUpvalues != nil {
 				vm.closeFrameUpvalues(frame)
@@ -5816,12 +5699,6 @@ startExecution:
 				if vm.unwinding {
 					vm.handleUncaughtException()
 					return InterpretRuntimeError, vm.currentException
-				}
-				// Check if there's a pending exception that should be propagated
-				if vm.pendingAction == ActionThrow {
-					// Propagate the uncaught exception
-					vm.setException(vm.pendingValue)
-					return InterpretRuntimeError, vm.pendingValue
 				}
 				// Return the result directly.
 				return InterpretOK, result
@@ -6070,16 +5947,6 @@ startExecution:
 				// Don't return early - continue to pop the frame below
 			}
 
-			// Check if there are finally handlers that should execute
-			if vm.findPendingHandler(frame.ip, false) != nil {
-				// Set pending return action and let finally blocks execute
-				vm.pendingAction = ActionReturn
-				vm.pendingValue = Undefined
-				// Don't return immediately - let the finally handler execute
-				continue
-			}
-
-			// No finally handler, proceed with normal return
 			// Close upvalues for the returning frame (only if this function has captured locals)
 			if frame.openUpvalues != nil {
 				vm.closeFrameUpvalues(frame)
@@ -14230,482 +14097,60 @@ startExecution:
 			}
 
 		case OpReturnFinally:
-			srcReg := code[ip]
+			// Rx: return Rx from inside a try with a finally block. The finally
+			// blocks and the iterators of the loops around it, from the inside
+			// out, run first.
+			result := registers[code[ip]]
 			ip++
-			result := registers[srcReg]
-			frame.ip = ip // Save final IP of this frame
-
-			// Returns from finally blocks clear any pending exceptions
-			// because the return takes precedence over the exception
-			vm.clearException()
-			vm.unwinding = false
-			// Also clear any pending throw action - the return takes precedence
-			if vm.pendingAction == ActionThrow {
-				vm.pendingAction = ActionNone
-				vm.pendingValue = Undefined
-			}
-
-			// Check if we have more finally or iterator cleanup handlers that need to run
-			nextHandler := vm.findPendingHandler(frame.ip, true)
-
-			if nextHandler != nil {
-				// There are more handlers to execute - chain to them
-				vm.pendingAction = ActionReturn
-				vm.pendingValue = result
-
-				frame.ip = nextHandler.HandlerPC
-				ip = nextHandler.HandlerPC // Sync local IP variable
-				vm.finallyDepth++
-				continue startExecution // Jump to the next handler
-			} else {
-				// No more handlers - this return takes effect immediately
-				vm.pendingAction = ActionNone
-				vm.pendingValue = Undefined
-				vm.finallyDepth = 0
-			}
-
-			// Close upvalues for the returning frame (only if this function has captured locals)
-			if frame.openUpvalues != nil {
-				vm.closeFrameUpvalues(frame)
-			}
-
-			// Check if this is a generator function returning (same as OpReturn's
-			// pending-action completion path): wrap the value as an iterator
-			// result and mark the generator completed before popping its frame.
-			if frame.generatorObj != nil {
-				frame.generatorObj.State = GeneratorCompleted
-				frame.generatorObj.Done = true
-				frame.generatorObj.ReturnValue = result
-				frame.generatorObj.Frame = nil
-				iterResult := NewObject(vm.ObjectPrototype).AsPlainObject()
-				iterResult.SetOwn("value", result)
-				iterResult.SetOwn("done", BooleanValue(true))
-				result = NewValueFromPlainObject(iterResult)
-			}
-
-			// Pop the current frame (same logic as OpReturn)
-			// Use allocatedRegSize (not function.RegisterSize): it tracks actual
-			// allocation, which may exceed the current function's own RegisterSize
-			// because of TCO expansion by an earlier link in a tail-call chain
-			// (see the matching comment on OpReturn/OpReturnUndefined, and #399/B1).
-			returningFrameRegSize := frame.allocatedRegSize
-			callerTargetRegister := frame.targetRegister
-			isConstructor := frame.isConstructorCall
-			constructorThisValue := frame.thisValue
-
-			vm.frameCount--
-			if StrictRegWindowChecks {
-				vm.checkRegWindowRelease(frame, returningFrameRegSize, "OpReturnFinally")
-			}
-			vm.regDir.popTo(frame.regSlotBeforePush)
-
-			if vm.frameCount == 0 {
-				// Returned from the top-level script frame.
-				return InterpretOK, result
-			}
-
-			// Check if we hit a sentinel frame (e.g. resumeGeneratorWithReturn's
-			// caller context) - it has no closure to resume into, so return
-			// immediately with the result instead of falling through to the
-			// caller-frame restoration below, which would nil-deref
-			// sentinelFrame.closure.
-			if vm.frames[vm.frameCount-1].isSentinelFrame {
-				sentinelFrame := &vm.frames[vm.frameCount-1]
-				if sentinelFrame.registers != nil && int(callerTargetRegister) < len(sentinelFrame.registers) {
-					sentinelFrame.registers[callerTargetRegister] = result
-				}
-				vm.frameCount--
-				if vm.finallyDepth > 0 {
-					vm.finallyDepth--
-				}
-				return InterpretOK, result
-			}
-
-			// Check if this was a direct call frame and should return early
-			if frame.isDirectCall {
-				// Handle constructor return semantics for direct call
-				var finalResult Value
-				if isConstructor {
-					if result.IsObject() {
-						finalResult = result // Return the explicit object
-					} else {
-						finalResult = constructorThisValue // Return the instance
-					}
-				} else {
-					finalResult = result
-				}
-				// Return the result immediately instead of continuing execution
-				return InterpretOK, finalResult
-			}
-
-			// Get the caller frame (which is now the top frame)
-			if vm.frameCount == 0 {
-				// No caller frame, return to top level
-				return InterpretOK, result
-			}
-			callerFrame := &vm.frames[vm.frameCount-1]
-
-			// Handle constructor return semantics
-			var finalResult Value
-			if isConstructor {
-				// Constructor return semantics: if the returned value is an object
-				// (including functions, which are callable objects), return it.
-				// Otherwise return the instance (this).
-				if result.IsObject() || result.IsCallable() {
-					finalResult = result // Return the explicit object/function
-				} else {
-					finalResult = constructorThisValue // Return the instance
-				}
-			} else {
-				// Regular function call: return the explicit value
-				finalResult = result
-			}
-
-			// Place the final result into the caller's target register
-			if int(callerTargetRegister) < len(callerFrame.registers) {
-				callerFrame.registers[callerTargetRegister] = finalResult
-			} else {
-				// This would be an internal error (compiler/vm mismatch)
-				status := vm.runtimeError("Internal Error: Invalid target register %d for finally return value.", callerTargetRegister)
-				return status, Undefined
-			}
-
-			// Restore cached variables for the caller frame
-			frame = &vm.frames[vm.frameCount-1] // Update local frame pointer
-			closure = frame.closure
-			function = closure.Fn
-			code = function.Chunk.Code
-			constants = function.Chunk.Constants
-			registers = frame.registers
-			ip = frame.ip // Restore caller's IP
-
-		// --- Phase 4a: Push Completion Records ---
-		case OpPushBreak:
-			// Format: OpPushBreak(1) + TargetOffset(4 bytes, 32-bit signed)
-			offset := readInt32BE(code[ip : ip+4])
-			ip += 4
-
-			// Calculate absolute target PC from relative offset
-			offsetFrom := ip // Position after the operand
-			targetPC := offsetFrom + int(offset)
-
-			// Push break completion onto stack
-			vm.completionStack = append(vm.completionStack, Completion{
-				Type:     ActionBreak,
-				TargetPC: targetPC,
-			})
-
 			frame.ip = ip
-			continue
-
-		case OpPushContinue:
-			// Format: OpPushContinue(1) + TargetOffset(4 bytes, 32-bit signed)
-			offset := readInt32BE(code[ip : ip+4])
-			ip += 4
-
-			// Calculate absolute target PC from relative offset
-			offsetFrom := ip // Position after the operand
-			targetPC := offsetFrom + int(offset)
-
-			// Push continue completion onto stack
-			vm.completionStack = append(vm.completionStack, Completion{
-				Type:     ActionContinue,
-				TargetPC: targetPC,
-			})
-
-			frame.ip = ip
-			continue
-
-		// --- Phase 4a: Handle Pending Actions ---
-		case OpHandlePending:
-			// This instruction is emitted at the end of finally blocks
-			// to execute any pending actions (return, throw, break, continue)
-			frame.ip = ip // Save current position
-
-			// Check completion stack first (for break/continue in try-finally)
-			if len(vm.completionStack) > 0 {
-				completion := vm.completionStack[len(vm.completionStack)-1]
-				vm.completionStack = vm.completionStack[:len(vm.completionStack)-1]
-
-				switch completion.Type {
-				case ActionBreak, ActionContinue:
-					// Jump to the target PC stored in the completion
-					ip = completion.TargetPC
-					frame.ip = ip
-					continue startExecution
-
-				default:
-					// Shouldn't happen - completions are only for break/continue
-					status := vm.runtimeError("Internal Error: Invalid completion type %d", completion.Type)
-					return status, Undefined
-				}
-			}
-
-			// Check legacy pending action (for return/throw)
-			switch vm.pendingAction {
-			case ActionReturn:
-				// Check if we have more finally or iterator cleanup handlers that need to run
-				// BEFORE completing the return
-				nextHandler := vm.findPendingHandler(frame.ip, true)
-
-				if nextHandler != nil {
-					// There are more handlers to execute - chain to them
-					// Keep pendingAction as ActionReturn so the chain continues
-					frame.ip = nextHandler.HandlerPC
-					ip = nextHandler.HandlerPC // Sync local IP variable
-					vm.finallyDepth++
-					continue startExecution // Jump to the next handler
-				}
-
-				// No more handlers - execute the pending return
-				result := vm.pendingValue
-				vm.pendingAction = ActionNone
-				vm.pendingValue = Undefined
-
-				// Close upvalues for the returning frame (only if this function has captured locals)
-				if frame.openUpvalues != nil {
-					vm.closeFrameUpvalues(frame)
-				}
-
-				// Check if this is a generator function returning
-				if frame.generatorObj != nil {
-					// Generator function completed with return
-					// Update generator state and create iterator result
-					frame.generatorObj.State = GeneratorCompleted
-					frame.generatorObj.Done = true
-					frame.generatorObj.ReturnValue = result
-					frame.generatorObj.Frame = nil
-					iterResult := NewObject(vm.ObjectPrototype).AsPlainObject()
-					iterResult.SetOwn("value", result)
-					iterResult.SetOwn("done", BooleanValue(true))
-					result = NewValueFromPlainObject(iterResult)
-				}
-
-				// Pop the current frame
-				// Use allocatedRegSize (not function.RegisterSize): see the matching
-				// comment on OpReturn/OpReturnUndefined/OpReturnFinally (#399/B1).
-				returningFrameRegSize := frame.allocatedRegSize
-				callerTargetRegister := frame.targetRegister
-				isConstructor := frame.isConstructorCall
-				constructorThisValue := frame.thisValue
-				isDerivedConstructor := frame.closure != nil && frame.closure.Fn.IsDerivedConstructor
-
-				vm.frameCount--
-				if StrictRegWindowChecks {
-					vm.checkRegWindowRelease(frame, returningFrameRegSize, "OpHandlePending:ActionReturn")
-				}
-				vm.regDir.popTo(frame.regSlotBeforePush)
-
-				if vm.frameCount == 0 {
-					// Returned from the top-level script frame
-					return InterpretOK, result
-				}
-
-				// Check if we hit a sentinel frame - if so, return immediately with the result
-				if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-					if isConstructor {
-						if result.IsObject() || result.IsCallable() {
-							// Return the explicit object
-						} else if !isDerivedConstructor {
-							result = constructorThisValue
-						} else if result.Type() != TypeUndefined {
-							vm.throwConstructTypeError("Derived constructors may only return object or undefined")
-							if !vm.unwinding {
-								// Exception was caught by a handler, reload frame and continue
-								frame = &vm.frames[vm.frameCount-1]
-								closure = frame.closure
-								function = closure.Fn
-								code = function.Chunk.Code
-								constants = function.Chunk.Constants
-								registers = frame.registers
-								ip = frame.ip
-								continue
-							}
-							return InterpretRuntimeError, vm.currentException
-						} else if constructorThisValue.typ == TypeUninitialized {
-							vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
-							if !vm.unwinding {
-								// Exception was caught by a handler, reload frame and continue
-								frame = &vm.frames[vm.frameCount-1]
-								closure = frame.closure
-								function = closure.Fn
-								code = function.Chunk.Code
-								constants = function.Chunk.Constants
-								registers = frame.registers
-								ip = frame.ip
-								continue
-							}
-							return InterpretRuntimeError, vm.currentException
-						} else {
-							result = constructorThisValue
-						}
-					}
-					// Place the result in the sentinel frame's target register
-					sentinelFrame := &vm.frames[vm.frameCount-1]
-					if sentinelFrame.registers != nil && int(callerTargetRegister) < len(sentinelFrame.registers) {
-						sentinelFrame.registers[callerTargetRegister] = result
-					}
-					// Remove sentinel frame
-					vm.frameCount--
-					// Decrement finally depth since we exited the finally block
-					if vm.finallyDepth > 0 {
-						vm.finallyDepth--
-					}
-					// Return with the result (already wrapped as iterator result for generators)
-					return InterpretOK, result
-				}
-
-				// Handle the return value in the caller frame
-				if frame.isDirectCall {
-					var finalResult Value
-					if isConstructor {
-						if result.IsObject() || result.IsCallable() {
-							finalResult = result
-						} else if !isDerivedConstructor {
-							finalResult = constructorThisValue
-						} else if result.Type() != TypeUndefined {
-							vm.throwConstructTypeError("Derived constructors may only return object or undefined")
-							if !vm.unwinding {
-								// Exception was caught by a handler, reload frame and continue
-								frame = &vm.frames[vm.frameCount-1]
-								closure = frame.closure
-								function = closure.Fn
-								code = function.Chunk.Code
-								constants = function.Chunk.Constants
-								registers = frame.registers
-								ip = frame.ip
-								continue
-							}
-							return InterpretRuntimeError, vm.currentException
-						} else if constructorThisValue.typ == TypeUninitialized {
-							vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
-							if !vm.unwinding {
-								// Exception was caught by a handler, reload frame and continue
-								frame = &vm.frames[vm.frameCount-1]
-								closure = frame.closure
-								function = closure.Fn
-								code = function.Chunk.Code
-								constants = function.Chunk.Constants
-								registers = frame.registers
-								ip = frame.ip
-								continue
-							}
-							return InterpretRuntimeError, vm.currentException
-						} else {
-							finalResult = constructorThisValue
-						}
-					} else {
-						finalResult = result
-					}
-					return InterpretOK, finalResult
-				}
-
-				// Get the caller frame
-				callerFrame := &vm.frames[vm.frameCount-1]
-
-				// Handle constructor return semantics
-				var finalResult Value
-				if isConstructor {
-					if result.IsObject() || result.IsCallable() {
-						finalResult = result
-					} else if !isDerivedConstructor {
-						finalResult = constructorThisValue
-					} else if result.Type() != TypeUndefined {
-						// ECMAScript 10.2.2 step 11c: derived constructor returning non-object, non-undefined
-						vm.throwConstructTypeError("Derived constructors may only return object or undefined")
-						if !vm.unwinding {
-							frame = &vm.frames[vm.frameCount-1]
-							closure = frame.closure
-							function = closure.Fn
-							code = function.Chunk.Code
-							constants = function.Chunk.Constants
-							registers = frame.registers
-							ip = frame.ip
-							continue startExecution
-						}
-						return InterpretRuntimeError, Undefined
-					} else if constructorThisValue.typ == TypeUninitialized {
-						// ECMAScript 10.2.2 step 13: derived constructor returned undefined without super()
-						vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
-						if !vm.unwinding {
-							frame = &vm.frames[vm.frameCount-1]
-							closure = frame.closure
-							function = closure.Fn
-							code = function.Chunk.Code
-							constants = function.Chunk.Constants
-							registers = frame.registers
-							ip = frame.ip
-							continue startExecution
-						}
-						return InterpretRuntimeError, Undefined
-					} else {
-						finalResult = constructorThisValue
-					}
-				} else {
-					finalResult = result
-				}
-
-				// Place the result in the caller's target register
-				if int(callerTargetRegister) < len(callerFrame.registers) {
-					callerFrame.registers[callerTargetRegister] = finalResult
-				} else {
-					status := vm.runtimeError("Internal Error: Invalid target register %d for pending return.", callerTargetRegister)
-					return status, Undefined
-				}
-
-				// Restore cached variables for the caller frame
-				frame = &vm.frames[vm.frameCount-1]
-				closure = frame.closure
-				function = closure.Fn
-				code = function.Chunk.Code
-				constants = function.Chunk.Constants
-				registers = frame.registers
+			if vm.runPendingHandler(frame, result) {
 				ip = frame.ip
-
-			case ActionThrow:
-				// Execute the pending throw
-				savedValue := vm.pendingValue
-				vm.pendingAction = ActionNone
-				vm.pendingValue = Undefined
-				vm.throwException(savedValue)
-				// throwException -> unwindException may have popped every
-				// frame (uncaught exception) or crossed a native boundary;
-				// in either case there's no valid frame left to resync into
-				// or continue executing against, so return immediately
-				// instead of falling through to `continue` with a stale
-				// frame/code/ip - same shape as OpThrow's own handling just
-				// above.
-				if vm.unwinding {
-					if vm.frameCount == 0 || vm.unwindingCrossedNative {
-						return InterpretRuntimeError, vm.currentException
-					}
-					// Still unwinding but hasn't hit a native boundary or
-					// been fully unwound - reload frame state and let the
-					// loop continue searching for a handler.
-					frame = &vm.frames[vm.frameCount-1]
-					closure = frame.closure
-					function = closure.Fn
-					code = function.Chunk.Code
-					constants = function.Chunk.Constants
-					registers = frame.registers
-					ip = frame.ip
-				} else {
-					// Handler was found - refresh local state from frame
-					// because throwException -> unwindException may have
-					// changed frame.ip
-					frame = &vm.frames[vm.frameCount-1]
-					closure = frame.closure
-					function = closure.Fn
-					code = function.Chunk.Code
-					constants = function.Chunk.Constants
-					registers = frame.registers
-					ip = frame.ip
-				}
-				// Let exception unwinding take over
 				continue
 			}
-			// If no pending action, just continue
-		// --- END Phase 4a ---
+			outcome, status, v := vm.finishReturn(result)
+			if outcome == storeExit {
+				return status, v
+			}
+			goto reloadFrame
+
+		case OpEnterFinally:
+			// KindReg ValueReg Offset(32bit): run the finally block at Offset and
+			// go on after this instruction, a step of a break or continue.
+			c := completionAt(registers, code[ip:])
+			offset := readInt32BE(code[ip+2 : ip+6])
+			ip += 6
+			c.set(ActionJump, IntegerValue(int32(ip)))
+			ip += int(offset)
+
+		case OpHandlePending:
+			// KindReg ValueReg: the end of a finally block or of an iterator
+			// cleanup handler. Goes on with the completion it was entered with.
+			c := completionAt(registers, code[ip:])
+			ip += 2
+			switch c.action() {
+			case ActionNone:
+			case ActionJump:
+				ip = int(c.value.AsInteger())
+			case ActionReturn:
+				frame.ip = ip
+				result := *c.value
+				if vm.runPendingHandler(frame, result) {
+					ip = frame.ip
+					continue
+				}
+				outcome, status, v := vm.finishReturn(result)
+				if outcome == storeExit {
+					return status, v
+				}
+				goto reloadFrame
+			case ActionThrow:
+				frame.ip = ip
+				vm.throwException(*c.value)
+				if vm.unwinding && (vm.frameCount == 0 || vm.unwindingCrossedNative) {
+					return InterpretRuntimeError, vm.currentException
+				}
+				goto reloadFrame
+			}
 
 		// --- Module System ---
 		case OpEvalModule:
@@ -15324,9 +14769,6 @@ startExecution:
 				frame.promiseObj.Frame.homeObject = frame.homeObject // Update [[HomeObject]]
 			}
 			copy(frame.promiseObj.Frame.registers, registers)
-			// Carry this body's pending completion across the await too
-			// (enterAsyncBody puts it back on resume).
-			frame.promiseObj.asyncPending = asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
 			// Carry the frame's open-upvalue list across the await (not closed on suspend)
 			// Re-home any register-backed upvalue into the copy just made above,
 			// which persists for the async function's lifetime - `registers`
@@ -17005,282 +16447,6 @@ startExecution:
 			ip = frame.ip // CRITICAL: Update VM's IP to the handler location
 			if debugExceptions {
 				fmt.Printf("[DEBUG vm.go] VM state updated: ip=%d, continuing main loop, next opcode will be %s\n", ip, OpCode(code[ip]).String())
-			}
-		}
-
-		// Check if we've exited finally blocks and handle pending actions
-		// NOTE: Disabled the automatic finallyDepth decrement based on IP position
-		// because it was causing premature pending action execution. The finallyDepth
-		// should only be decremented by explicit finally completion (OpReturnFinally)
-		// or when explicitly exiting finally blocks.
-		// if vm.finallyDepth > 0 {
-		//     // Check if we're still within any finally handler range
-		//     frame := &vm.frames[vm.frameCount-1]
-		//     inFinallyRange := false
-		//     for _, handler := range vm.findAllExceptionHandlers(frame.ip) {
-		//         if handler.IsFinally {
-		//             inFinallyRange = true
-		//             break
-		//         }
-		//     }
-		//
-		//     // If we've exited the finally range, decrement depth
-		//     if !inFinallyRange {
-		//         vm.finallyDepth--
-		//     }
-		// }
-
-		// Check for pending actions after finally blocks complete
-		if vm.finallyDepth == 0 && vm.pendingAction != ActionNone {
-			// fmt.Printf("[DEBUG] Finally depth is 0, executing pending action %d\n", vm.pendingAction)
-			switch vm.pendingAction {
-			case ActionThrow:
-				// Resume throwing the saved exception
-				vm.pendingAction = ActionNone
-				savedValue := vm.pendingValue
-				vm.pendingValue = Undefined
-				// fmt.Printf("[DEBUG] Re-throwing saved exception: %s\n", savedValue.ToString())
-				vm.throwException(savedValue)
-				// Same shape as OpThrow/OpHandlePending's ActionThrow: a
-				// fully-unwound (uncaught) exception or a native-boundary
-				// crossing leaves no valid frame to resync into or keep
-				// executing against - return immediately rather than
-				// `continue`ing with a stale frame/code/ip.
-				if vm.unwinding {
-					if vm.frameCount == 0 || vm.unwindingCrossedNative {
-						return InterpretRuntimeError, vm.currentException
-					}
-					frame = &vm.frames[vm.frameCount-1]
-					closure = frame.closure
-					function = closure.Fn
-					code = function.Chunk.Code
-					constants = function.Chunk.Constants
-					registers = frame.registers
-					ip = frame.ip
-				} else {
-					frame = &vm.frames[vm.frameCount-1]
-					closure = frame.closure
-					function = closure.Fn
-					code = function.Chunk.Code
-					constants = function.Chunk.Constants
-					registers = frame.registers
-					ip = frame.ip
-				}
-				continue // Let exception unwinding take over
-			case ActionReturn:
-				// Resume the return with saved value. This mirrors
-				// OpHandlePending's ActionReturn arm exactly (#401/B1): that
-				// opcode is the normal, compiler-emitted way a pending return
-				// gets completed after a finally block, and this generic
-				// fallback only exists in case some compiled shape reaches
-				// finallyDepth==0 without an OpHandlePending having run first.
-				// TODO(#401): factor this and OpHandlePending's/OpReturnFinally's
-				// near-identical pop-and-resume logic into one shared helper
-				// instead of three copies.
-
-				// Check if we have more finally or iterator cleanup handlers
-				// that need to run BEFORE completing the return.
-				if nextHandler := vm.findPendingHandler(frame.ip, true); nextHandler != nil {
-					// Keep pendingAction as ActionReturn so the chain continues.
-					frame.ip = nextHandler.HandlerPC
-					ip = nextHandler.HandlerPC
-					vm.finallyDepth++
-					continue
-				}
-
-				// No more handlers - execute the pending return.
-				result := vm.pendingValue
-				vm.pendingAction = ActionNone
-				vm.pendingValue = Undefined
-
-				// Close upvalues for the returning frame (only if this function has captured locals)
-				if frame.openUpvalues != nil {
-					vm.closeFrameUpvalues(frame)
-				}
-
-				// Check if this is a generator function returning
-				if frame.generatorObj != nil {
-					frame.generatorObj.State = GeneratorCompleted
-					frame.generatorObj.Done = true
-					frame.generatorObj.ReturnValue = result
-					frame.generatorObj.Frame = nil
-					iterResult := NewObject(vm.ObjectPrototype).AsPlainObject()
-					iterResult.SetOwn("value", result)
-					iterResult.SetOwn("done", BooleanValue(true))
-					result = NewValueFromPlainObject(iterResult)
-				}
-
-				// Pop the current frame. Use allocatedRegSize (not
-				// function.RegisterSize): see the matching comment on
-				// OpReturn/OpReturnUndefined/OpReturnFinally (#399/B1).
-				returningFrameRegSize := frame.allocatedRegSize
-				callerTargetRegister := frame.targetRegister
-				isConstructor := frame.isConstructorCall
-				constructorThisValue := frame.thisValue
-				isDerivedConstructor := frame.closure != nil && frame.closure.Fn.IsDerivedConstructor
-
-				vm.frameCount--
-				if StrictRegWindowChecks {
-					vm.checkRegWindowRelease(frame, returningFrameRegSize, "ActionReturn-fallback")
-				}
-				vm.regDir.popTo(frame.regSlotBeforePush)
-
-				if vm.frameCount == 0 {
-					return InterpretOK, result
-				}
-
-				// Check if we hit a sentinel frame - if so, return immediately with the result
-				if vm.frames[vm.frameCount-1].isSentinelFrame {
-					if isConstructor {
-						if result.IsObject() || result.IsCallable() {
-							// Return the explicit object
-						} else if !isDerivedConstructor {
-							result = constructorThisValue
-						} else if result.Type() != TypeUndefined {
-							vm.throwConstructTypeError("Derived constructors may only return object or undefined")
-							if !vm.unwinding {
-								frame = &vm.frames[vm.frameCount-1]
-								closure = frame.closure
-								function = closure.Fn
-								code = function.Chunk.Code
-								constants = function.Chunk.Constants
-								registers = frame.registers
-								ip = frame.ip
-								continue
-							}
-							return InterpretRuntimeError, vm.currentException
-						} else if constructorThisValue.typ == TypeUninitialized {
-							vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
-							if !vm.unwinding {
-								frame = &vm.frames[vm.frameCount-1]
-								closure = frame.closure
-								function = closure.Fn
-								code = function.Chunk.Code
-								constants = function.Chunk.Constants
-								registers = frame.registers
-								ip = frame.ip
-								continue
-							}
-							return InterpretRuntimeError, vm.currentException
-						} else {
-							result = constructorThisValue
-						}
-					}
-					sentinelFrame := &vm.frames[vm.frameCount-1]
-					if sentinelFrame.registers != nil && int(callerTargetRegister) < len(sentinelFrame.registers) {
-						sentinelFrame.registers[callerTargetRegister] = result
-					}
-					vm.frameCount--
-					if vm.finallyDepth > 0 {
-						vm.finallyDepth--
-					}
-					return InterpretOK, result
-				}
-
-				// Handle the return value in the caller frame
-				if frame.isDirectCall {
-					var finalResult Value
-					if isConstructor {
-						if result.IsObject() || result.IsCallable() {
-							finalResult = result
-						} else if !isDerivedConstructor {
-							finalResult = constructorThisValue
-						} else if result.Type() != TypeUndefined {
-							vm.throwConstructTypeError("Derived constructors may only return object or undefined")
-							if !vm.unwinding {
-								frame = &vm.frames[vm.frameCount-1]
-								closure = frame.closure
-								function = closure.Fn
-								code = function.Chunk.Code
-								constants = function.Chunk.Constants
-								registers = frame.registers
-								ip = frame.ip
-								continue
-							}
-							return InterpretRuntimeError, vm.currentException
-						} else if constructorThisValue.typ == TypeUninitialized {
-							vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
-							if !vm.unwinding {
-								frame = &vm.frames[vm.frameCount-1]
-								closure = frame.closure
-								function = closure.Fn
-								code = function.Chunk.Code
-								constants = function.Chunk.Constants
-								registers = frame.registers
-								ip = frame.ip
-								continue
-							}
-							return InterpretRuntimeError, vm.currentException
-						} else {
-							finalResult = constructorThisValue
-						}
-					} else {
-						finalResult = result
-					}
-					return InterpretOK, finalResult
-				}
-
-				// Get the caller frame
-				callerFrame := &vm.frames[vm.frameCount-1]
-
-				var finalResult Value
-				if isConstructor {
-					if result.IsObject() || result.IsCallable() {
-						finalResult = result
-					} else if !isDerivedConstructor {
-						finalResult = constructorThisValue
-					} else if result.Type() != TypeUndefined {
-						vm.throwConstructTypeError("Derived constructors may only return object or undefined")
-						if !vm.unwinding {
-							frame = &vm.frames[vm.frameCount-1]
-							closure = frame.closure
-							function = closure.Fn
-							code = function.Chunk.Code
-							constants = function.Chunk.Constants
-							registers = frame.registers
-							ip = frame.ip
-							continue
-						}
-						return InterpretRuntimeError, Undefined
-					} else if constructorThisValue.typ == TypeUninitialized {
-						vm.throwConstructReferenceError("Must call super constructor in derived class before returning from derived constructor")
-						if !vm.unwinding {
-							frame = &vm.frames[vm.frameCount-1]
-							closure = frame.closure
-							function = closure.Fn
-							code = function.Chunk.Code
-							constants = function.Chunk.Constants
-							registers = frame.registers
-							ip = frame.ip
-							continue
-						}
-						return InterpretRuntimeError, Undefined
-					} else {
-						finalResult = constructorThisValue
-					}
-				} else {
-					finalResult = result
-				}
-
-				if int(callerTargetRegister) < len(callerFrame.registers) {
-					callerFrame.registers[callerTargetRegister] = finalResult
-				} else {
-					status := vm.runtimeError("Internal Error: Invalid target register %d for pending return.", callerTargetRegister)
-					return status, Undefined
-				}
-
-				frame = &vm.frames[vm.frameCount-1]
-				closure = frame.closure
-				function = closure.Fn
-				code = function.Chunk.Code
-				constants = function.Chunk.Constants
-				registers = frame.registers
-				ip = frame.ip
-				continue
-			default:
-				// Clear unknown pending action
-				vm.pendingAction = ActionNone
-				vm.pendingValue = Undefined
 			}
 		}
 	}
@@ -19785,41 +18951,9 @@ func (vm *VM) resumeGeneratorWithReturn(genObj *GeneratorObject, returnValue Val
 	// Update generator state
 	genObj.State = GeneratorExecuting
 
-	// Check if the generator's current position is covered by finally or iterator cleanup handlers
-	handlers := vm.findAllExceptionHandlers(genObj.Frame.pc)
-	hasFinallyHandler := false
-	hasIteratorCleanup := false
-	var finallyHandler *ExceptionHandler
-	var iteratorCleanupHandler *ExceptionHandler
-	for _, handler := range handlers {
-		if handler.IsFinally {
-			hasFinallyHandler = true
-			finallyHandler = handler
-		} else if handler.IsIteratorCleanup && !hasIteratorCleanup {
-			// Track the first (innermost) iterator cleanup handler
-			hasIteratorCleanup = true
-			iteratorCleanupHandler = handler
-		}
-	}
-
-	// Determine which handler to run first (innermost - finally before iterator cleanup)
-	var handlerToRun *ExceptionHandler
-	if hasFinallyHandler {
-		handlerToRun = finallyHandler
-	} else if hasIteratorCleanup {
-		handlerToRun = iteratorCleanupHandler
-	}
-
-	if handlerToRun != nil {
-		// Set pending return action and jump to handler (finally or iterator cleanup)
-		vm.pendingAction = ActionReturn
-		vm.pendingValue = returnValue
-		// Increment finally depth so the pending action isn't cleared prematurely
-		vm.finallyDepth++
-
-		// Update the frame's IP to jump to the handler
-		frame.ip = handlerToRun.HandlerPC
-
+	// Run the finally blocks and close the iterators around the yield, from the
+	// inside out. The last one completes the generator.
+	if vm.runPendingHandler(frame, returnValue) {
 		// Execute the VM run loop - it will execute handlers and complete the generator
 		status, result := vm.run()
 
@@ -19986,9 +19120,7 @@ func (vm *VM) resumeAsyncFunction(promiseObj *PromiseObject, resolvedValue Value
 	// promiseObj.Frame = nil  // Don't clear yet - might await again
 
 	// Execute the VM run loop - it will return when the async function completes or awaits again
-	callerPending := vm.enterAsyncBody(promiseObj)
 	status, result := vm.run()
-	vm.leaveAsyncBody(callerPending)
 
 	if status == InterpretRuntimeError {
 		// Mirror resumeAsyncFunctionWithException's identical fix (paserati#118):
@@ -20135,11 +19267,6 @@ func (vm *VM) resumeAsyncFunctionWithException(promiseObj *PromiseObject, except
 
 	// Throw the exception at the await point
 	// This will be handled by the VM's exception handling system.
-	// The body's own pending completion must be installed BEFORE throwing:
-	// entering a finally block stashes the thrown value in vm.pendingAction/
-	// pendingValue, and installing the body's state afterwards wiped it, so
-	// `try { await rejected } finally {}` resolved instead of rethrowing.
-	callerPending := vm.enterAsyncBody(promiseObj)
 	vm.throwIntoBody(exception)
 
 	// Check if the exception unwound all frames (uncaught exception), OR
@@ -20170,13 +19297,11 @@ func (vm *VM) resumeAsyncFunctionWithException(promiseObj *PromiseObject, except
 		vm.dropFramesTo(savedFrameCount)
 		vm.regDir.popTo(savedRegMark)
 		promiseObj.Frame = nil
-		vm.leaveAsyncBody(callerPending)
 		return Undefined, exceptionError{exception: exc}
 	}
 
 	// Execute the VM run loop - it will return when the exception is handled or propagates
 	status, result := vm.run()
-	vm.leaveAsyncBody(callerPending)
 
 	if status == InterpretRuntimeError {
 		// vm.run() surfaced this (e.g. the case ActionThrow path re-throwing
@@ -21782,120 +20907,4 @@ func arrayForInOwnKeys(arr *ArrayObject) []string {
 		}
 	}
 	return keys
-}
-
-// iteratorCloseAbrupt is IteratorClose (ES 7.4.10) / AsyncIteratorClose
-// (7.4.13) for the completion recorded in vm.pendingAction/pendingValue
-// (a throw, or a return injected by generator.return()). In async mode a
-// successful return() call's result is handed back for the caller to await
-// (needAwait true) instead of being checked here.
-func (vm *VM) iteratorCloseAbrupt(iterator Value, async bool) (awaitVal Value, needAwait bool) {
-	awaitVal = Undefined
-	if !iterator.IsObject() {
-		return
-	}
-	// vm.pendingAction/pendingValue record *our own* completion type
-	// (why we're closing this iterator) - captured before doing
-	// anything else, because both the property read below (a
-	// throwing "return" accessor runs GetMethod's own bytecode) and
-	// the vm.Call further down run arbitrary nested bytecode. If
-	// that nested bytecode throws while vm.finallyDepth is still
-	// elevated from *our* caller's dynamic nesting (a single
-	// global counter, unaware it doesn't apply to this unrelated
-	// nested call), throwException's own "a throw inside a
-	// finally block supersedes the pending one" logic wrongly
-	// wipes vm.pendingAction/pendingValue out from under us.
-	// Restoring from this snapshot whenever that happens keeps a
-	// corrupted-away ActionThrow from being silently downgraded
-	// to ActionNone, which would let an inner error through
-	// instead of suppressing it per spec.
-	savedPendingAction := vm.pendingAction
-	savedPendingValue := vm.pendingValue
-
-	// Try to get the "return" method using GetProperty (prototype chain lookup)
-	// This is necessary because generator's return method is on GeneratorPrototype
-	returnMethod, getErr := vm.GetProperty(iterator, "return")
-	if savedPendingAction == ActionThrow && vm.pendingAction != ActionThrow {
-		vm.pendingAction = ActionThrow
-		vm.pendingValue = savedPendingValue
-	}
-	if getErr != nil {
-		// GetMethod (7.3.10) itself threw - e.g. a throwing "return" accessor.
-		// Per IteratorClose steps 6-7: suppress this if our own completion is
-		// already a throw, otherwise propagate GetMethod's error as the new one.
-		if vm.pendingAction == ActionThrow {
-			vm.clearException()
-			vm.unwinding = false
-		} else {
-			vm.pendingAction = ActionThrow
-			if excErr, ok := getErr.(exceptionError); ok {
-				vm.pendingValue = excErr.exception
-			} else {
-				vm.pendingValue = vm.currentException
-			}
-			vm.clearException()
-			vm.unwinding = false
-		}
-	} else if returnMethod.IsCallable() {
-		innerResult, callErr := vm.Call(returnMethod, iterator, nil)
-		if savedPendingAction == ActionThrow && vm.pendingAction != ActionThrow {
-			vm.pendingAction = ActionThrow
-			vm.pendingValue = savedPendingValue
-		}
-		if async && callErr == nil {
-			// AsyncIteratorClose awaits innerResult before checking it:
-			// hand it back for the caller's OpAwait. A throw completion
-			// wins whatever innerResult settles to.
-			if vm.pendingAction == ActionThrow {
-				return vm.settleQuietly(innerResult), true
-			}
-			return innerResult, true
-		}
-
-		// Check pending action to determine how to handle errors
-		if vm.pendingAction == ActionThrow {
-			// Step 7: completion is throw, suppress inner errors
-			if callErr != nil {
-				vm.clearException()
-				vm.unwinding = false
-			}
-		} else if vm.pendingAction == ActionReturn {
-			// Return completion - check step 8 and 9
-			if callErr != nil {
-				// Step 8: return() threw - extract exception and propagate
-				vm.pendingAction = ActionThrow
-				if excErr, ok := callErr.(exceptionError); ok {
-					vm.pendingValue = excErr.exception
-				} else {
-					vm.pendingValue = vm.currentException
-				}
-				vm.clearException()
-				vm.unwinding = false
-			} else if !innerResult.IsObject() && !innerResult.IsCallable() {
-				// Step 9: return value is not an Object, throw TypeError
-				vm.pendingAction = ActionThrow
-				typeErr := vm.NewTypeError("Iterator result is not an object")
-				if excErr, ok := typeErr.(ExceptionError); ok {
-					vm.pendingValue = excErr.GetExceptionValue()
-				}
-			}
-		}
-	}
-	return
-}
-
-// settleQuietly returns a promise that fulfills (with an empty object, so a
-// later iterator-result check passes) once v settles, whether v fulfills or
-// rejects - an Await on it never throws.
-func (vm *VM) settleQuietly(v Value) Value {
-	p, err := vm.awaitPromiseResolve(v)
-	if err != nil {
-		vm.clearException()
-		vm.unwinding = false
-		return NewObject(vm.ObjectPrototype)
-	}
-	out := vm.NewPendingPromise()
-	done := func(Value) { vm.resolvePromise(out.AsPromise(), NewObject(vm.ObjectPrototype)) }
-	vm.thenGo(p, done, done)
-	return out
 }

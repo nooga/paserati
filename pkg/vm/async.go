@@ -266,9 +266,7 @@ func (vm *VM) executeAsyncFunctionBody(calleeVal Value, thisValue Value, args []
 	}
 
 	// Execute the VM run loop - it will return when the async function yields or completes
-	callerPending := vm.enterAsyncBody(promiseObj)
 	status, result := vm.run()
-	vm.leaveAsyncBody(callerPending)
 
 	// CRITICAL: Clean up frames only if OpAwait suspended execution
 	// When the async function completes normally via OpReturn, the sentinel frame
@@ -297,63 +295,4 @@ func (vm *VM) executeAsyncFunctionBody(calleeVal Value, thisValue Value, args []
 	}
 
 	return result, nil
-}
-
-// The pending completion (vm.pendingAction/pendingValue) and vm.finallyDepth
-// describe the innermost finally block being run, but they are VM-wide. An
-// async body suspended at an await inside its own finally block must take
-// that state with it - otherwise whatever runs next sees (and consumes or
-// clobbers) it, and `try { throw e } finally { await x }` resolved instead of
-// rejecting. Async generators do the same around each step (agRun).
-
-// enterAsyncBody saves the caller's pending completion and installs the async
-// body's own (none on its first entry). Pair with leaveAsyncBody.
-func (vm *VM) enterAsyncBody(p *PromiseObject) asyncGenPending {
-	return vm.installPending(&p.asyncPending)
-}
-
-// installPending swaps in a body's own pending completion, emptying the
-// place it was parked in, and returns the one it replaces.
-func (vm *VM) installPending(parked *asyncGenPending) asyncGenPending {
-	caller := asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
-	own := *parked
-	*parked = asyncGenPending{}
-	vm.pendingAction, vm.pendingValue, vm.finallyDepth = own.action, own.value, own.finallyDepth
-	if vm.pendingValue.Type() == 0 {
-		vm.pendingValue = Undefined
-	}
-	return caller
-}
-
-// enterGeneratorBody and leaveGeneratorBody do the same around one step of a
-// generator, sync or async: a body that yields inside a finally block parks
-// its completion until the next step.
-//
-// Nearly every step starts and ends with nothing pending on either side, and
-// then neither writes anything: this runs on every next().
-func (vm *VM) enterGeneratorBody(g *GeneratorObject) asyncGenPending {
-	if vm.nothingPending() && g.asyncPending.action == ActionNone && g.asyncPending.finallyDepth == 0 {
-		return asyncGenPending{value: Undefined}
-	}
-	return vm.installPending(&g.asyncPending)
-}
-
-func (vm *VM) leaveGeneratorBody(g *GeneratorObject, caller asyncGenPending, err error) {
-	if caller.action == ActionNone && caller.finallyDepth == 0 && vm.nothingPending() {
-		return // g.asyncPending is empty since enterGeneratorBody
-	}
-	if err == nil && g.State == GeneratorSuspendedYield {
-		g.asyncPending = asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
-	}
-	vm.pendingAction, vm.pendingValue, vm.finallyDepth = caller.action, caller.value, caller.finallyDepth
-}
-
-func (vm *VM) nothingPending() bool {
-	return vm.pendingAction == ActionNone && vm.finallyDepth == 0
-}
-
-// leaveAsyncBody restores the caller's pending completion once the body has
-// completed or suspended (OpAwait stashed its own state first).
-func (vm *VM) leaveAsyncBody(caller asyncGenPending) {
-	vm.pendingAction, vm.pendingValue, vm.finallyDepth = caller.action, caller.value, caller.finallyDepth
 }

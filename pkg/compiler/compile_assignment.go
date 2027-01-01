@@ -1765,39 +1765,11 @@ func (c *Compiler) compileArrayDestructuringAssignment(node *parser.ArrayDestruc
 	// 7. Call IteratorClose (iterator.return if it exists AND iterator is not done)
 	c.emitIteratorCleanupWithDone(iteratorObjReg, doneReg, line)
 
-	// 8. Mark end of iterator cleanup region - AFTER the normal cleanup
-	// This ensures that if a yield happens mid-destructuring, the resume PC is still covered
-	iteratorCleanupTryEnd := len(c.chunk.Code)
-
-	// 9. Add exception handler for iterator cleanup when exception/generator.return() propagates out
-	// Per ECMAScript spec, when an abrupt completion occurs during destructuring,
-	// iterator.return() must be called with error suppression.
-	// However, if the exception came from iterator.next() itself, we should NOT
-	// call return() (per spec, the iterator is considered "done" when next() throws).
-	// Jump over the handler code in normal flow
-	skipHandlerJump := c.emitPlaceholderJump(vm.OpJump, 0, line)
-
-	// Exception handler code: check done flag, call iterator.return() if not done, then re-throw
-	iteratorCleanupHandlerPC := len(c.chunk.Code)
-	c.emitIteratorCleanupAbruptIfNotDone(iteratorObjReg, doneReg, line)
-	c.emitHandlePendingAction(line)
-
-	// Patch the skip jump to land after the handler
-	c.patchJump(skipHandlerJump)
-
-	// Add the exception handler to the exception table
-	// This is an iterator cleanup handler - triggered by exceptions AND generator.return()
-	iteratorCleanupHandler := vm.ExceptionHandler{
-		TryStart:          iteratorCleanupTryStart,
-		TryEnd:            iteratorCleanupTryEnd,
-		HandlerPC:         iteratorCleanupHandlerPC,
-		CatchReg:          -1,
-		IsCatch:           false,
-		IsFinally:         false,
-		IsIteratorCleanup: true,
-		FinallyReg:        -1,
-	}
-	c.chunk.ExceptionTable = append(c.chunk.ExceptionTable, iteratorCleanupHandler)
+	// 8. Close the iterator too if a throw or a generator's return() leaves the
+	// pattern. If next() itself throws, the iterator counts as done. The region
+	// includes the normal cleanup, so that it covers the resume point after a
+	// yield in the last element.
+	c.endIteratorCleanupRegion(iteratorCleanupTryStart, iteratorObjReg, doneReg, line)
 
 	return hint, nil
 }
