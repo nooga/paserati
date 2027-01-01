@@ -276,7 +276,7 @@ func (vm *VM) executeAsyncFunctionBody(calleeVal Value, thisValue Value, args []
 	// the frames are NOT cleaned up, so we need to restore them here.
 	// We can detect this by checking if frameCount is still higher than what we saved.
 	if vm.frameCount > savedFrameCount {
-		vm.frameCount = savedFrameCount
+		vm.dropFramesTo(savedFrameCount)
 		vm.regDir.popTo(savedRegMark)
 	}
 
@@ -309,14 +309,34 @@ func (vm *VM) executeAsyncFunctionBody(calleeVal Value, thisValue Value, args []
 // enterAsyncBody saves the caller's pending completion and installs the async
 // body's own (none on its first entry). Pair with leaveAsyncBody.
 func (vm *VM) enterAsyncBody(p *PromiseObject) asyncGenPending {
+	return vm.installPending(&p.asyncPending)
+}
+
+// installPending swaps in a body's own pending completion, emptying the
+// place it was parked in, and returns the one it replaces.
+func (vm *VM) installPending(parked *asyncGenPending) asyncGenPending {
 	caller := asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
-	own := p.asyncPending
-	p.asyncPending = asyncGenPending{}
+	own := *parked
+	*parked = asyncGenPending{}
 	vm.pendingAction, vm.pendingValue, vm.finallyDepth = own.action, own.value, own.finallyDepth
 	if vm.pendingValue.Type() == 0 {
 		vm.pendingValue = Undefined
 	}
 	return caller
+}
+
+// enterGeneratorBody and leaveGeneratorBody do the same around one step of a
+// generator, sync or async: a body that yields inside a finally block parks
+// its completion until the next step.
+func (vm *VM) enterGeneratorBody(g *GeneratorObject) asyncGenPending {
+	return vm.installPending(&g.asyncPending)
+}
+
+func (vm *VM) leaveGeneratorBody(g *GeneratorObject, caller asyncGenPending, err error) {
+	if err == nil && g.State == GeneratorSuspendedYield {
+		g.asyncPending = asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
+	}
+	vm.pendingAction, vm.pendingValue, vm.finallyDepth = caller.action, caller.value, caller.finallyDepth
 }
 
 // leaveAsyncBody restores the caller's pending completion once the body has
