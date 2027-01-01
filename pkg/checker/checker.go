@@ -612,6 +612,12 @@ type Checker struct {
 	// restArity is the number of arguments given for the rest parameters whose
 	// types are being inferred (`...a: T`).
 	restArity map[*types.TypeParameter]int
+	// mappedOver is the unresolved alias a mapped type is being made over.
+	mappedOver *types.TypeAliasForwardReference
+	// cutLiterals are the types of object literal arguments without their
+	// context-sensitive members, while inferring from those members that are
+	// left (tsc's NonInferrableType).
+	cutLiterals []types.Type
 	// inferContra: inference is in a parameter of a function type.
 	inferContra bool
 	// funcLitVariables maps a top-level function expression initializer to
