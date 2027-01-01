@@ -4814,7 +4814,9 @@ func takesPairContext(arg parser.Expression, param types.Type) bool {
 		}
 	case *parser.CallExpression, *parser.TernaryExpression:
 	default:
-		return false
+		if chainedCall(arg) == nil {
+			return false
+		}
 	}
 	if param == nil {
 		return false

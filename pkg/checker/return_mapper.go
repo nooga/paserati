@@ -152,7 +152,10 @@ func takesReturnContext(arg parser.Expression) bool {
 	case *parser.InfixExpression:
 		return e.Operator == "||" || e.Operator == "??" || e.Operator == "&&"
 	}
-	return isLiteralNode(arg)
+	if _, ok := arg.(*parser.OptionalCallExpression); ok {
+		return true
+	}
+	return chainedCall(arg) != nil || isLiteralNode(arg)
 }
 
 // keepContextLiterals is t, the type of an argument checked with the

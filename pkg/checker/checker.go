@@ -6139,9 +6139,15 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		if c.optionalCallContexts == nil {
 			c.optionalCallContexts = map[*parser.OptionalCallExpression]types.Type{}
 		}
+		if node.Continuation != nil {
+			c.visitChainWithContext(node, context.ExpectedType)
+			break
+		}
 		c.optionalCallContexts[node] = context.ExpectedType
 		c.visit(node)
 		delete(c.optionalCallContexts, node)
+	case *parser.OptionalChainingExpression, *parser.OptionalIndexExpression:
+		c.visitChainWithContext(node.(parser.Expression), context.ExpectedType)
 	case *parser.TemplateLiteral:
 		c.visit(node)
 		if node.GetComputedType() == types.String && wantsTemplateLiteralType(context.ExpectedType) {
