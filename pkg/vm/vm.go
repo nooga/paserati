@@ -2087,7 +2087,12 @@ func (vm *VM) run() (status InterpretResult, resultValue Value) {
 	// panic itself is always surfaced on stderr and turned into a
 	// collected runtime error so callers (and exit codes, and test
 	// harnesses) see it.
+	// helperCallDepth is about the opcode that called a helper. This loop runs
+	// code of its own: an exception caught in it is no news to that opcode.
+	helperCallDepth := vm.helperCallDepth
+	vm.helperCallDepth = 0
 	defer func() {
+		vm.helperCallDepth = helperCallDepth
 		if r := recover(); r != nil {
 			status = vm.handleRunPanic(r)
 			resultValue = Undefined
@@ -2696,19 +2701,13 @@ startExecution:
 				vm.helperCallDepth++
 				propVal, err := vm.GetProperty(NewValueFromPlainObject(vm.GlobalObject), identifierName)
 				vm.helperCallDepth--
-				if vm.unwinding {
+				switch vm.settleHelper(err) {
+				case storeReload:
+					goto reloadFrame
+				case storeExit:
 					return InterpretRuntimeError, Undefined
 				}
-				if vm.handlerFound {
-					vm.handlerFound = false
-					goto reloadFrame
-				}
-				if err == nil {
-					typeofStr := getTypeofString(propVal)
-					registers[destReg] = String(typeofStr)
-				} else {
-					registers[destReg] = String("undefined")
-				}
+				registers[destReg] = String(getTypeofString(propVal))
 			} else {
 				// Unresolvable gives "undefined", without a ReferenceError.
 				v, _ := vm.heap.fallbackNamed(identifierName)
@@ -5426,9 +5425,6 @@ startExecution:
 			}
 			// Always push (primitives wrapped per ToObject) so that
 			// OpPopWithObject stays balanced with this push.
-			// FIXME: lookups only see properties of TypeObject, TypeDictObject,
-			// TypePromise and TypeProxy entries; arrays, functions etc. are
-			// pushed but never match.
 			objVal, _ = vm.ToObject(objVal)
 			vm.pushWithObject(objVal)
 
@@ -5441,1261 +5437,146 @@ startExecution:
 			vm.truncateFrameWithObjects(keep)
 
 		case OpGetWithProperty, OpGetWithPropertyOrUndefined:
+			// Rx NameIdx(16bit): read a name from the with objects, else the global.
+			// What the with opcodes do is in with_access.go.
 			undefinedIfMissing := OpCode(code[ip-1]) == OpGetWithPropertyOrUndefined
 			destReg := code[ip]
-			nameHi := code[ip+1]
-			nameLo := code[ip+2]
+			propName := constants[int(uint16(code[ip+1])<<8|uint16(code[ip+2]))].AsString()
 			ip += 3
-			nameIdx := int(uint16(nameHi)<<8 | uint16(nameLo))
-			nameVal := constants[nameIdx]
-			propName := nameVal.AsString()
-
-			found := false
-
-			// Helper function to check for property in non-Proxy objects
-			checkNonProxyWithObj := func(withObj Value) (hasProperty bool) {
-				switch withObj.Type() {
-				case TypeObject:
-					return withObj.AsPlainObject().Has(propName)
-				case TypeDictObject:
-					return withObj.AsDictObject().Has(propName)
-				case TypePromise:
-					// Promise objects: check Promise.prototype
-					if vm.PromisePrototype.IsObject() {
-						return vm.PromisePrototype.AsPlainObject().Has(propName)
-					}
-					return false
-				default:
-					return false
-				}
+			value, found, outcome := vm.getWith(frame, ip, propName)
+			if !found && outcome == storeContinue {
+				value, outcome = vm.globalNamed(frame, ip, propName, undefinedIfMissing)
 			}
-
-			// Check all with-object sources (current stack + closure captured)
-			withSources := [][]Value{vm.frameWithObjects()}
-			if closure != nil && len(closure.WithObjects) > 0 {
-				withSources = append(withSources, closure.WithObjects)
+			switch outcome {
+			case storeReload:
+				goto reloadFrame
+			case storeExit:
+				return InterpretRuntimeError, Undefined
 			}
-
-		withObjectLoop:
-			for _, withObjects := range withSources {
-				for i := len(withObjects) - 1; i >= 0; i-- {
-					withObj := withObjects[i]
-					hasProperty := false
-
-					// Handle Proxy specially since it requires vm.Call
-					if withObj.Type() == TypeProxy {
-						proxy := withObj.AsProxy()
-						if proxy.Revoked {
-							frame.ip = ip
-							status := vm.runtimeError("Cannot check property on a revoked Proxy")
-							return status, Undefined
-						}
-
-						// Check if handler has a 'has' trap (per spec: GetMethod treats null/undefined as absent)
-						if hasTrap, ok := proxyGetTrap(proxy.handler, "has"); ok && hasTrap.Type() != TypeUndefined && hasTrap.Type() != TypeNull {
-							if !hasTrap.IsCallable() {
-								frame.ip = ip
-								status := vm.runtimeError("'has' on proxy: trap is not a function")
-								return status, Undefined
-							}
-
-							// Call handler.has(target, propertyKey)
-							trapArgs := []Value{proxy.target, NewString(propName)}
-							frame.ip = ip
-							vm.helperCallDepth++
-							result, err := vm.Call(hasTrap, proxy.handler, trapArgs)
-							vm.helperCallDepth--
-							if vm.unwinding {
-								return InterpretRuntimeError, Undefined
-							}
-							if vm.handlerFound {
-								vm.handlerFound = false
-								goto reloadFrame
-							}
-							if err != nil {
-								if ee, ok := err.(ExceptionError); ok {
-									vm.throwException(ee.GetExceptionValue())
-								} else {
-									vm.runtimeError("%s", err.Error())
-								}
-								if !vm.unwinding {
-									// Exception was caught by a handler, reload frame and continue
-									frame = &vm.frames[vm.frameCount-1]
-									closure = frame.closure
-									function = closure.Fn
-									registers = frame.registers
-									ip = frame.ip
-									goto reloadFrame
-								}
-								return InterpretRuntimeError, Undefined
-							}
-							hasProperty = result.IsTruthy()
-						} else {
-							// No has trap, fallback to target.[[HasProperty]] -
-							// proxyHasPropertyFallback (not
-							// checkNonProxyWithObj, which - true to its
-							// name - stops at a TypeObject/TypeDictObject/
-							// TypePromise target and answers false for
-							// anything else, including a further-nested
-							// Proxy) so that inner proxy's own trap or
-							// fallback gets consulted instead of the
-							// with-object being treated as "doesn't have
-							// this property" outright.
-							hasProperty = vm.proxyHasPropertyFallback(proxy.target, propName)
-						}
-					} else {
-						hasProperty = checkNonProxyWithObj(withObj)
-					}
-
-					if !hasProperty {
-						continue
-					}
-
-					// Check Symbol.unscopables (triggers getter per ECMAScript spec)
-					frame.ip = ip
-					unscopable, hadError := vm.isUnscopable(withObj, propName)
-					if hadError {
-						// Check handlerFound FIRST - if a handler was found, jump to it
-						if vm.handlerFound {
-							vm.handlerFound = false
-							goto reloadFrame
-						}
-						// No handler found - propagate the error
-						if vm.unwinding {
-							return InterpretRuntimeError, Undefined
-						}
-					}
-					if unscopable {
-						continue // unscopable, continue searching
-					}
-
-					// Per ECMAScript 9.1.1.2.6 GetBindingValue steps 2-3:
-					// Re-check if property still exists (it may have been deleted by unscopables getter)
-					// If deleted and strict mode, throw ReferenceError
-					stillExists := false
-					switch withObj.Type() {
-					case TypeObject:
-						stillExists = withObj.AsPlainObject().Has(propName)
-					case TypeDictObject:
-						stillExists = withObj.AsDictObject().Has(propName)
-					case TypePromise:
-						// Promise objects: check Promise.prototype
-						if vm.PromisePrototype.IsObject() {
-							stillExists = vm.PromisePrototype.AsPlainObject().Has(propName)
-						}
-					case TypeProxy:
-						// For Proxy, use has trap
-						proxy := withObj.AsProxy()
-						if !proxy.Revoked {
-							if hasTrap, ok := proxyGetTrap(proxy.handler, "has"); ok && hasTrap.IsCallable() {
-								trapArgs := []Value{proxy.target, NewString(propName)}
-								frame.ip = ip
-								vm.helperCallDepth++
-								result, err := vm.Call(hasTrap, proxy.handler, trapArgs)
-								vm.helperCallDepth--
-								if vm.unwinding {
-									return InterpretRuntimeError, Undefined
-								}
-								if vm.handlerFound {
-									vm.handlerFound = false
-									goto reloadFrame
-								}
-								if err == nil {
-									stillExists = result.IsTruthy()
-								}
-							} else {
-								// No has trap, check target.[[HasProperty]] -
-								// proxyHasPropertyFallback (not a hand-rolled
-								// TypeObject/TypeDictObject-only switch) so a target
-								// that is itself a Proxy resolves correctly instead of
-								// being treated as "not present" outright, and so does
-								// every other target kind proxyHasPropertyFallback
-								// already covers (TypeArray, TypeMap, TypeSet,
-								// TypeRegExp, ... - see its own definition).
-								stillExists = vm.proxyHasPropertyFallback(proxy.target, propName)
-							}
-						}
-					}
-					if !stillExists {
-						isStrict := function != nil && function.Chunk != nil && function.Chunk.IsStrict
-						if isStrict {
-							frame.ip = ip
-							vm.ThrowReferenceError(fmt.Sprintf("%s is not defined", propName))
-							if vm.handlerFound {
-								vm.handlerFound = false
-								goto reloadFrame
-							}
-							if !vm.unwinding {
-								// Exception was caught by a handler, reload frame and continue
-								frame = &vm.frames[vm.frameCount-1]
-								closure = frame.closure
-								function = closure.Fn
-								registers = frame.registers
-								ip = frame.ip
-								goto reloadFrame
-							}
-							return InterpretRuntimeError, Undefined
-						}
-						// Non-strict mode: return undefined
-						registers[destReg] = Undefined
-						found = true
-						break withObjectLoop
-					}
-
-					// Property found and not unscopable - get the value
-					var propVal Value
-					if withObj.Type() == TypeProxy {
-						// For Proxy, use get trap
-						proxy := withObj.AsProxy()
-						if !proxy.Revoked {
-							if getTrap, ok := proxyGetTrap(proxy.handler, "get"); ok && getTrap.IsCallable() {
-								trapArgs := []Value{proxy.target, NewString(propName), withObj}
-								frame.ip = ip
-								vm.helperCallDepth++
-								result, err := vm.Call(getTrap, proxy.handler, trapArgs)
-								vm.helperCallDepth--
-								if vm.unwinding {
-									return InterpretRuntimeError, Undefined
-								}
-								if vm.handlerFound {
-									vm.handlerFound = false
-									goto reloadFrame
-								}
-								if err != nil {
-									frame.ip = ip
-									status := vm.runtimeError("Error getting property: %v", err)
-									return status, Undefined
-								}
-								propVal = result
-							} else {
-								// No get trap, get from target
-								frame.ip = ip
-								vm.helperCallDepth++
-								var err error
-								propVal, err = vm.GetProperty(proxy.target, propName)
-								vm.helperCallDepth--
-								if err != nil {
-									frame.ip = ip
-									status := vm.runtimeError("Error getting property: %v", err)
-									return status, Undefined
-								}
-							}
-						}
-					} else {
-						frame.ip = ip
-						vm.helperCallDepth++
-						var err error
-						propVal, err = vm.GetProperty(withObj, propName)
-						vm.helperCallDepth--
-						if vm.handlerFound {
-							vm.handlerFound = false
-							goto reloadFrame
-						}
-						if vm.unwinding {
-							return InterpretRuntimeError, Undefined
-						}
-						if err != nil {
-							frame.ip = ip
-							status := vm.runtimeError("Error getting property: %v", err)
-							return status, Undefined
-						}
-					}
-					registers[destReg] = propVal
-					found = true
-					break withObjectLoop
-				}
-			}
-			if !found {
-				val, outcome := vm.globalNamed(frame, ip, propName, undefinedIfMissing)
-				if outcome == storeReload {
-					goto reloadFrame
-				}
-				if outcome == storeExit {
-					return InterpretRuntimeError, Undefined
-				}
-				registers[destReg] = val
-			}
+			registers[destReg] = value
 
 		case OpSetWithProperty:
-			nameHi := code[ip]
-			nameLo := code[ip+1]
-			valueReg := code[ip+2]
+			// NameIdx(16bit) ValueReg: assign to a name of the with objects, else the global.
+			propName := constants[int(uint16(code[ip])<<8|uint16(code[ip+1]))].AsString()
+			value := registers[code[ip+2]]
 			ip += 3
-			nameIdx := int(uint16(nameHi)<<8 | uint16(nameLo))
-			nameVal := constants[nameIdx]
-			propName := nameVal.AsString()
-			value := registers[valueReg]
-
-			// OpSetWithProperty is used when there's no local variable with this name.
-			// We need to determine if this is:
-			// 1. A variable that exists only as a with-object property (set on with-object)
-			// 2. A global variable that might be shadowed by with-object property
-			//
-			// Strategy: If there's a global variable with this name in the heap,
-			// check if the with-object has the property first. If not, use the global.
-			// Otherwise, use the innermost with-object (binding captured at start).
-
-			// Check all with-object sources (current stack + closure captured)
-			withSources := [][]Value{vm.frameWithObjects()}
-			if closure != nil && len(closure.WithObjects) > 0 {
-				withSources = append(withSources, closure.WithObjects)
-			}
-
-			hasAnyWithObjects := len(withSources[0]) > 0 || (closure != nil && len(closure.WithObjects) > 0)
-
-			if hasAnyWithObjects {
-				// Check if there's a global variable with this name
-				globalIdx, hasGlobal := vm.heap.nameToIndex[propName]
-
-				if hasGlobal {
-					// There's a global - check if with-object has this property
-					withHasProperty := false
-				setWithPropertyLoop:
-					for _, withObjects := range withSources {
-						for i := len(withObjects) - 1; i >= 0; i-- {
-							withObj := withObjects[i]
-							hasProperty := false
-
-							// Check if with-object has property (HasBinding step 2)
-							switch withObj.Type() {
-							case TypeObject:
-								hasProperty = withObj.AsPlainObject().Has(propName)
-							case TypeDictObject:
-								hasProperty = withObj.AsDictObject().Has(propName)
-							case TypeProxy:
-								// Use has trap for Proxy
-								proxy := withObj.AsProxy()
-								if !proxy.Revoked {
-									if hasTrap, ok := proxyGetTrap(proxy.handler, "has"); ok && hasTrap.IsCallable() {
-										trapArgs := []Value{proxy.target, NewString(propName)}
-										frame.ip = ip
-										vm.helperCallDepth++
-										result, err := vm.Call(hasTrap, proxy.handler, trapArgs)
-										vm.helperCallDepth--
-										if vm.unwinding {
-											return InterpretRuntimeError, Undefined
-										}
-										if vm.handlerFound {
-											vm.handlerFound = false
-											goto reloadFrame
-										}
-										if err == nil {
-											hasProperty = result.IsTruthy()
-										}
-									} else {
-										// No has trap, check target.[[HasProperty]] -
-										// proxyHasPropertyFallback (not a hand-rolled
-										// TypeObject/TypeDictObject-only switch) so a target
-										// that is itself a Proxy resolves correctly instead of
-										// being treated as "not present" outright, and so does
-										// every other target kind proxyHasPropertyFallback
-										// already covers (TypeArray, TypeMap, TypeSet,
-										// TypeRegExp, ... - see its own definition).
-										hasProperty = vm.proxyHasPropertyFallback(proxy.target, propName)
-									}
-								}
-							}
-
-							if hasProperty {
-								// Check Symbol.unscopables (triggers getter per ECMAScript spec)
-								frame.ip = ip
-								isUnscopable, hadError := vm.isUnscopable(withObj, propName)
-								if hadError {
-									// Check handlerFound FIRST - if a handler was found, jump to it
-									if vm.handlerFound {
-										vm.handlerFound = false
-										goto reloadFrame
-									}
-									// No handler found - propagate the error
-									if vm.unwinding {
-										return InterpretRuntimeError, Undefined
-									}
-								}
-								if !isUnscopable {
-									// Per ECMAScript 9.1.1.2.5 SetMutableBinding step 2:
-									// Let stillExists be ? HasProperty(bindingObject, N).
-									// Re-check using has trap for Proxy
-									stillExists := false
-									switch withObj.Type() {
-									case TypeObject:
-										stillExists = withObj.AsPlainObject().Has(propName)
-									case TypeDictObject:
-										stillExists = withObj.AsDictObject().Has(propName)
-									case TypeProxy:
-										proxy := withObj.AsProxy()
-										if !proxy.Revoked {
-											if hasTrap, ok := proxyGetTrap(proxy.handler, "has"); ok && hasTrap.IsCallable() {
-												trapArgs := []Value{proxy.target, NewString(propName)}
-												frame.ip = ip
-												vm.helperCallDepth++
-												result, err := vm.Call(hasTrap, proxy.handler, trapArgs)
-												vm.helperCallDepth--
-												if vm.unwinding {
-													return InterpretRuntimeError, Undefined
-												}
-												if vm.handlerFound {
-													vm.handlerFound = false
-													goto reloadFrame
-												}
-												if err == nil {
-													stillExists = result.IsTruthy()
-												}
-											} else {
-												switch proxy.target.Type() {
-												case TypeObject:
-													stillExists = proxy.target.AsPlainObject().Has(propName)
-												case TypeDictObject:
-													stillExists = proxy.target.AsDictObject().Has(propName)
-												}
-											}
-										}
-									}
-
-									if stillExists {
-										withHasProperty = true
-										// Set on this with-object
-										if ok, status, val := vm.opSetProp(ip, &withObj, propName, &value); !ok {
-											if status != InterpretOK {
-												return status, val
-											}
-											goto reloadFrame
-										}
-										break setWithPropertyLoop
-									}
-								}
-							}
-						}
-					}
-					if !withHasProperty {
-						// With-object doesn't have property - use global
-						// TDZ check
-						if currentVal, ok := vm.heap.Get(globalIdx); ok && currentVal.typ == TypeUninitialized {
-							frame.ip = ip
-							vm.ThrowReferenceError(fmt.Sprintf("Cannot access '%s' before initialization", propName))
-							if vm.unwinding {
-								return InterpretRuntimeError, Undefined
-							}
-							goto reloadFrame
-						}
-						if vm.heap.IsInitialized(globalIdx) {
-							_ = vm.heap.Set(globalIdx, value)
-						} else if o := vm.storeUnboundGlobal(frame, ip, globalIdx, value, function.Chunk); o == storeReload {
-							goto reloadFrame
-						} else if o == storeExit {
-							return InterpretRuntimeError, Undefined
-						}
-					}
+			withObj, outcome := vm.resolveWith(frame, ip, propName)
+			if outcome == storeContinue {
+				if withObj.Type() != TypeUndefined {
+					outcome = vm.setWithBinding(frame, ip, withObj, propName, value)
 				} else {
-					// No global with this name - use innermost with-object
-					// (This is the pure with-property case where binding is captured at start)
-					// Try current stack first, then closure captured
-					var innermostWithObj Value
-					if own := vm.frameWithObjects(); len(own) > 0 {
-						innermostWithObj = own[len(own)-1]
-					} else if closure != nil && len(closure.WithObjects) > 0 {
-						innermostWithObj = closure.WithObjects[len(closure.WithObjects)-1]
-					}
-					if ok, status, val := vm.opSetProp(ip, &innermostWithObj, propName, &value); !ok {
-						if status != InterpretOK {
-							return status, val
-						}
-						goto reloadFrame
-					}
+					outcome = vm.storeGlobalNamed(frame, ip, propName, value)
 				}
-			} else {
-				// No with-object on stack - fall back to global
-				globalVal := NewValueFromPlainObject(vm.GlobalObject)
-				if ok, status, val := vm.opSetProp(ip, &globalVal, propName, &value); !ok {
-					if status != InterpretOK {
-						return status, val
-					}
-					goto reloadFrame
-				}
+			}
+			switch outcome {
+			case storeReload:
+				goto reloadFrame
+			case storeExit:
+				return InterpretRuntimeError, Undefined
 			}
 
 		case OpGetWithOrLocal:
 			// Rx NameIdx(16bit) LocalReg: Try with-object, fallback to LocalReg
 			destReg := code[ip]
-			nameHi := code[ip+1]
-			nameLo := code[ip+2]
+			propName := constants[int(uint16(code[ip+1])<<8|uint16(code[ip+2]))].AsString()
 			localReg := code[ip+3]
 			ip += 4
-			nameIdx := int(uint16(nameHi)<<8 | uint16(nameLo))
-			nameVal := constants[nameIdx]
-			propName := nameVal.AsString()
-
-			// Check all with-object sources (current stack + closure captured)
-			withSources := [][]Value{vm.frameWithObjects()}
-			if closure != nil && len(closure.WithObjects) > 0 {
-				withSources = append(withSources, closure.WithObjects)
-			}
-
-			found := false
-		getWithOrLocalLoop:
-			for _, withObjects := range withSources {
-				for i := len(withObjects) - 1; i >= 0; i-- {
-					withObj := withObjects[i]
-					hasProperty := false
-
-					switch withObj.Type() {
-					case TypeProxy:
-						proxy := withObj.AsProxy()
-						if proxy.Revoked {
-							frame.ip = ip
-							status := vm.runtimeError("Cannot check property on a revoked Proxy")
-							return status, Undefined
-						}
-
-						// Check if handler has a 'has' trap (per spec: GetMethod treats null/undefined as absent)
-						if hasTrap, ok := proxyGetTrap(proxy.handler, "has"); ok && hasTrap.Type() != TypeUndefined && hasTrap.Type() != TypeNull {
-							if !hasTrap.IsCallable() {
-								frame.ip = ip
-								status := vm.runtimeError("'has' on proxy: trap is not a function")
-								return status, Undefined
-							}
-
-							// Call handler.has(target, propertyKey)
-							trapArgs := []Value{proxy.target, NewString(propName)}
-							frame.ip = ip
-							vm.helperCallDepth++
-							result, err := vm.Call(hasTrap, proxy.handler, trapArgs)
-							vm.helperCallDepth--
-							if vm.unwinding {
-								return InterpretRuntimeError, Undefined
-							}
-							if vm.handlerFound {
-								vm.handlerFound = false
-								goto reloadFrame
-							}
-							if err != nil {
-								frame.ip = ip
-								if ee, ok := err.(ExceptionError); ok {
-									vm.throwException(ee.GetExceptionValue())
-								} else {
-									vm.runtimeError("%s", err.Error())
-								}
-								if !vm.unwinding {
-									// Exception was caught by a handler, reload frame and continue
-									frame = &vm.frames[vm.frameCount-1]
-									closure = frame.closure
-									function = closure.Fn
-									registers = frame.registers
-									ip = frame.ip
-									goto reloadFrame
-								}
-								return InterpretRuntimeError, Undefined
-							}
-							hasProperty = result.IsTruthy()
-						} else {
-							// No has trap, fallback to target.[[HasProperty]] -
-							// proxyHasPropertyFallback (not a
-							// TypeObject/TypeDictObject-only switch) so a
-							// target that is itself a Proxy resolves
-							// correctly instead of being treated as "not
-							// present" outright.
-							hasProperty = vm.proxyHasPropertyFallback(proxy.target, propName)
-						}
-
-					case TypeObject:
-						obj := withObj.AsPlainObject()
-						hasProperty = obj.Has(propName)
-
-					case TypeDictObject:
-						obj := withObj.AsDictObject()
-						hasProperty = obj.Has(propName)
-
-					default:
-						continue
-					}
-
-					if !hasProperty {
-						continue
-					}
-
-					// Check Symbol.unscopables (triggers getter per ECMAScript spec)
-					frame.ip = ip
-					unscopable, hadError := vm.isUnscopable(withObj, propName)
-					if hadError {
-						// Check handlerFound FIRST - if a handler was found, jump to it
-						if vm.handlerFound {
-							vm.handlerFound = false
-							goto reloadFrame
-						}
-						// No handler found - propagate the error
-						if vm.unwinding {
-							return InterpretRuntimeError, Undefined
-						}
-					}
-					if unscopable {
-						continue // unscopable, continue searching
-					}
-
-					// Per ECMAScript 9.1.1.2.6 GetBindingValue steps 2-3:
-					// Re-check if property still exists (it may have been deleted by unscopables getter)
-					// If deleted and strict mode, throw ReferenceError
-					stillExists := false
-					switch withObj.Type() {
-					case TypeObject:
-						stillExists = withObj.AsPlainObject().Has(propName)
-					case TypeDictObject:
-						stillExists = withObj.AsDictObject().Has(propName)
-					case TypePromise:
-						// Promise objects: check Promise.prototype
-						if vm.PromisePrototype.IsObject() {
-							stillExists = vm.PromisePrototype.AsPlainObject().Has(propName)
-						}
-					case TypeProxy:
-						// For Proxy, assume it exists (will be handled by GetProperty)
-						stillExists = true
-					}
-					if !stillExists {
-						isStrict := function != nil && function.Chunk != nil && function.Chunk.IsStrict
-						if isStrict {
-							frame.ip = ip
-							vm.ThrowReferenceError(fmt.Sprintf("%s is not defined", propName))
-							if vm.handlerFound {
-								vm.handlerFound = false
-								goto reloadFrame
-							}
-							if !vm.unwinding {
-								// Exception was caught by a handler, reload frame and continue
-								frame = &vm.frames[vm.frameCount-1]
-								closure = frame.closure
-								function = closure.Fn
-								registers = frame.registers
-								ip = frame.ip
-								goto reloadFrame
-							}
-							return InterpretRuntimeError, Undefined
-						}
-						// Non-strict mode: return undefined
-						registers[destReg] = Undefined
-						found = true
-						break getWithOrLocalLoop
-					}
-
-					// Property found and not unscopable - get the value
-					frame.ip = ip
-					vm.helperCallDepth++
-					propVal, err := vm.GetProperty(withObj, propName)
-					vm.helperCallDepth--
-					if vm.handlerFound {
-						vm.handlerFound = false
-						goto reloadFrame
-					}
-					if vm.unwinding {
-						return InterpretRuntimeError, Undefined
-					}
-					if vm.handlerFound {
-						vm.handlerFound = false
-						goto reloadFrame
-					}
-					if err != nil {
-						frame.ip = ip
-						status := vm.runtimeError("Error getting property: %v", err)
-						return status, Undefined
-					}
-					registers[destReg] = propVal
-					found = true
-					break getWithOrLocalLoop
-				}
+			value, found, outcome := vm.getWith(frame, ip, propName)
+			switch outcome {
+			case storeReload:
+				goto reloadFrame
+			case storeExit:
+				return InterpretRuntimeError, Undefined
 			}
 			if !found {
-				// Fall back to local variable
-				registers[destReg] = registers[localReg]
+				value = registers[localReg]
 			}
+			registers[destReg] = value
 
 		case OpSetWithOrLocal:
-			// NameIdx(16bit) ValueReg LocalReg: Set on with-object if property exists, else set local
-			nameHi := code[ip]
-			nameLo := code[ip+1]
-			valueReg := code[ip+2]
+			// NameIdx(16bit) ValueReg LocalReg: Set on with-object if property exists,
+			// else set local (LocalReg 255: the global)
+			propName := constants[int(uint16(code[ip])<<8|uint16(code[ip+1]))].AsString()
+			value := registers[code[ip+2]]
 			localReg := code[ip+3]
 			ip += 4
-			nameIdx := int(uint16(nameHi)<<8 | uint16(nameLo))
-			nameVal := constants[nameIdx]
-			propName := nameVal.AsString()
-			value := registers[valueReg]
-
-			// Check all with-object sources (current stack + closure captured)
-			withSources := [][]Value{vm.frameWithObjects()}
-			if closure != nil && len(closure.WithObjects) > 0 {
-				withSources = append(withSources, closure.WithObjects)
-			}
-
-			// Check if property exists on any with-object (not just innermost)
-			setOnWith := false
-		setWithOrLocalLoop:
-			for _, withObjects := range withSources {
-				for i := len(withObjects) - 1; i >= 0; i-- {
-					withObj := withObjects[i]
-					hasProperty := false
-
-					// Handle Proxy with has trap
-					if withObj.Type() == TypeProxy {
-						proxy := withObj.AsProxy()
-						if proxy.Revoked {
-							frame.ip = ip
-							status := vm.runtimeError("Cannot check property on a revoked Proxy")
-							return status, Undefined
-						}
-
-						if hasTrap, ok := proxyGetTrap(proxy.handler, "has"); ok && hasTrap.Type() != TypeUndefined && hasTrap.Type() != TypeNull {
-							if !hasTrap.IsCallable() {
-								frame.ip = ip
-								status := vm.runtimeError("'has' on proxy: trap is not a function")
-								return status, Undefined
-							}
-
-							trapArgs := []Value{proxy.target, NewString(propName)}
-							frame.ip = ip
-							vm.helperCallDepth++
-							result, err := vm.Call(hasTrap, proxy.handler, trapArgs)
-							vm.helperCallDepth--
-							if vm.unwinding {
-								return InterpretRuntimeError, Undefined
-							}
-							if vm.handlerFound {
-								vm.handlerFound = false
-								goto reloadFrame
-							}
-							if err != nil {
-								if ee, ok := err.(ExceptionError); ok {
-									vm.throwException(ee.GetExceptionValue())
-								} else {
-									vm.runtimeError("%s", err.Error())
-								}
-								if !vm.unwinding {
-									// Exception was caught by a handler, reload frame and continue
-									frame = &vm.frames[vm.frameCount-1]
-									closure = frame.closure
-									function = closure.Fn
-									registers = frame.registers
-									ip = frame.ip
-									goto reloadFrame
-								}
-								return InterpretRuntimeError, Undefined
-							}
-							hasProperty = result.IsTruthy()
-						} else {
-							// No has trap, check target.[[HasProperty]] -
-							// proxyHasPropertyFallback (not a bare
-							// TypeObject-only check) so a target that is itself a
-							// Proxy resolves correctly instead of being treated as
-							// "not present" outright, and so does every other
-							// target kind proxyHasPropertyFallback already covers
-							// (TypeDictObject, TypeArray, TypeMap, TypeSet,
-							// TypeRegExp, ... - see its own definition), not just
-							// TypeObject.
-							hasProperty = vm.proxyHasPropertyFallback(proxy.target, propName)
-						}
-					} else if withObj.Type() == TypeObject {
-						obj := withObj.AsPlainObject()
-						hasProperty = obj.Has(propName)
-					}
-
-					if !hasProperty {
-						continue
-					}
-
-					// Check Symbol.unscopables (triggers getter per ECMAScript spec)
-					frame.ip = ip
-					unscopable, hadError := vm.isUnscopable(withObj, propName)
-					if hadError {
-						// Check handlerFound FIRST - if a handler was found, jump to it
-						if vm.handlerFound {
-							vm.handlerFound = false
-							goto reloadFrame
-						}
-						// No handler found - propagate the error
-						if vm.unwinding {
-							return InterpretRuntimeError, Undefined
-						}
-					}
-					if unscopable {
-						continue
-					}
-
-					// Set on this with-object
-					frame.ip = ip
-					vm.helperCallDepth++
-					if ok, status, val := vm.opSetProp(ip, &withObj, propName, &value); !ok {
-						vm.helperCallDepth--
-						if status != InterpretOK {
-							return status, val
-						}
-						goto reloadFrame
-					}
-					vm.helperCallDepth--
-					setOnWith = true
-					break setWithOrLocalLoop
-				}
-			}
-			if !setOnWith {
-				// Fall back to local variable or global
-				if localReg == 255 {
-					// LocalR255 means this is a global variable, set via heap or GlobalObject
-					if globalIdx, exists := vm.heap.nameToIndex[propName]; exists {
-						if vm.heap.IsInitialized(globalIdx) {
-							_ = vm.heap.Set(globalIdx, value)
-						} else if o := vm.storeUnboundGlobal(frame, ip, globalIdx, value, function.Chunk); o == storeReload {
-							goto reloadFrame
-						} else if o == storeExit {
-							return InterpretRuntimeError, Undefined
-						}
-					} else {
-						// Set on GlobalObject directly
-						vm.GlobalObject.SetOwn(propName, value)
-					}
+			withObj, outcome := vm.resolveWith(frame, ip, propName)
+			if outcome == storeContinue {
+				if withObj.Type() != TypeUndefined {
+					outcome = vm.setWithBinding(frame, ip, withObj, propName, value)
+				} else if localReg == 255 {
+					outcome = vm.storeGlobalNamed(frame, ip, propName, value)
 				} else {
 					registers[localReg] = value
 				}
+			}
+			switch outcome {
+			case storeReload:
+				goto reloadFrame
+			case storeExit:
+				return InterpretRuntimeError, Undefined
 			}
 
 		case OpResolveWithBinding:
-			// Rx NameIdx(16bit) LocalReg: Capture binding - Rx = with-object index (or 255 for local)
-			// This captures which binding to use BEFORE RHS evaluation
-			// Encoding: 0-127 = withObjectStack index, 128-254 = closure.WithObjects index (128=closure[0])
-			// 255 = no with-object found, use local/global fallback
+			// Rx NameIdx(16bit) LocalReg: Rx = the with object that binds the name,
+			// undefined if none does. An assignment resolves its target before it
+			// evaluates the right-hand side.
 			destReg := code[ip]
-			nameHi := code[ip+1]
-			nameLo := code[ip+2]
-			_ = code[ip+3] // localReg not used here, just for symmetry
+			propName := constants[int(uint16(code[ip+1])<<8|uint16(code[ip+2]))].AsString()
 			ip += 4
-			nameIdx := int(uint16(nameHi)<<8 | uint16(nameLo))
-			nameVal := constants[nameIdx]
-			propName := nameVal.AsString()
-
-			// Helper to check property on a with-object (may call Proxy has trap)
-			checkWithObjProperty := func(withObj Value) (hasProperty bool, err bool) {
-				switch withObj.Type() {
-				case TypeObject:
-					obj := withObj.AsPlainObject()
-					return obj.Has(propName), false
-				case TypeDictObject:
-					return withObj.AsDictObject().Has(propName), false
-				case TypeProxy:
-					proxy := withObj.AsProxy()
-					if proxy.Revoked {
-						frame.ip = ip
-						vm.runtimeError("Cannot check property on a revoked Proxy")
-						return false, true
-					}
-
-					// Check if handler has a 'has' trap (per spec: GetMethod treats null/undefined as absent)
-					if hasTrap, ok := proxyGetTrap(proxy.handler, "has"); ok && hasTrap.Type() != TypeUndefined && hasTrap.Type() != TypeNull {
-						if !hasTrap.IsCallable() {
-							frame.ip = ip
-							vm.runtimeError("'has' on proxy: trap is not a function")
-							return false, true
-						}
-
-						// Call handler.has(target, propertyKey)
-						trapArgs := []Value{proxy.target, NewString(propName)}
-						frame.ip = ip
-						vm.helperCallDepth++
-						result, callErr := vm.Call(hasTrap, proxy.handler, trapArgs)
-						vm.helperCallDepth--
-						if vm.unwinding || vm.handlerFound {
-							return false, true
-						}
-						if callErr != nil {
-							if ee, ok := callErr.(ExceptionError); ok {
-								vm.throwException(ee.GetExceptionValue())
-							} else {
-								vm.runtimeError("%s", callErr.Error())
-							}
-							return false, true
-						}
-						return result.IsTruthy(), false
-					} else {
-						// No has trap, fallback to target.[[HasProperty]] -
-						// proxyHasPropertyFallback (not a bare `if
-						// target.Type() == TypeObject { ...Has... }`) so a
-						// target that is itself a Proxy (checking that inner
-						// proxy own has trap first) resolves correctly
-						// instead of being treated as "not present" outright,
-						// and so does every other target kind
-						// proxyHasPropertyFallback already covers
-						// (TypeDictObject, TypeArray, TypeMap, TypeSet,
-						// TypeRegExp, ... - see its own definition), not just
-						// TypeObject.
-						return vm.proxyHasPropertyFallback(proxy.target, propName), false
-					}
-				}
-				return false, false
+			withObj, outcome := vm.resolveWith(frame, ip, propName)
+			switch outcome {
+			case storeReload:
+				goto reloadFrame
+			case storeExit:
+				return InterpretRuntimeError, Undefined
 			}
-
-			// Find which with-object has the property (search from innermost to outermost)
-			bindingIndex := byte(255) // 255 means use local/global fallback
-
-			// First, check current withObjectStack (indices 0-127)
-			frameWiths := vm.frameWithObjects()
-		resolveWithLoopStack:
-			for i := len(frameWiths) - 1; i >= 0 && i < 128; i-- {
-				withObj := frameWiths[i]
-				hasProperty, hadError := checkWithObjProperty(withObj)
-				if hadError {
-					if vm.handlerFound {
-						vm.handlerFound = false
-						goto reloadFrame
-					}
-					return InterpretRuntimeError, Undefined
-				}
-
-				if hasProperty {
-					// Check Symbol.unscopables (triggers getter per ECMAScript spec)
-					frame.ip = ip
-					unscopable, unscopErr := vm.isUnscopable(withObj, propName)
-					if unscopErr {
-						if vm.unwinding {
-							return InterpretRuntimeError, Undefined
-						}
-						if vm.handlerFound {
-							vm.handlerFound = false
-							goto reloadFrame
-						}
-					}
-					if unscopable {
-						continue resolveWithLoopStack
-					}
-					bindingIndex = byte(i)
-					break
-				}
-			}
-
-			// If not found in stack, check closure.WithObjects (indices 128-254)
-			if bindingIndex == 255 && closure != nil && len(closure.WithObjects) > 0 {
-			resolveWithLoopClosure:
-				for i := len(closure.WithObjects) - 1; i >= 0 && i < 127; i-- {
-					withObj := closure.WithObjects[i]
-					hasProperty, hadError := checkWithObjProperty(withObj)
-					if hadError {
-						if vm.handlerFound {
-							vm.handlerFound = false
-							goto reloadFrame
-						}
-						return InterpretRuntimeError, Undefined
-					}
-
-					if hasProperty {
-						// Check Symbol.unscopables (triggers getter per ECMAScript spec)
-						frame.ip = ip
-						unscopable, unscopErr := vm.isUnscopable(withObj, propName)
-						if unscopErr {
-							if vm.unwinding {
-								return InterpretRuntimeError, Undefined
-							}
-							if vm.handlerFound {
-								vm.handlerFound = false
-								goto reloadFrame
-							}
-						}
-						if unscopable {
-							continue resolveWithLoopClosure
-						}
-						// Encode closure index with offset 128
-						bindingIndex = byte(128 + i)
-						break
-					}
-				}
-			}
-
-			registers[destReg] = NumberValue(float64(bindingIndex))
+			registers[destReg] = withObj
 
 		case OpSetWithByBinding:
 			// NameIdx(16bit) ValueReg LocalReg BindingReg: Set using pre-resolved binding
-			// Binding index encoding: 0-127 = withObjectStack, 128-254 = closure.WithObjects (128=closure[0]), 255 = fallback
-			nameHi := code[ip]
-			nameLo := code[ip+1]
-			valueReg := code[ip+2]
+			propName := constants[int(uint16(code[ip])<<8|uint16(code[ip+1]))].AsString()
+			value := registers[code[ip+2]]
 			localReg := code[ip+3]
-			bindingReg := code[ip+4]
+			withObj := registers[code[ip+4]]
 			ip += 5
-			nameIdx := int(uint16(nameHi)<<8 | uint16(nameLo))
-			nameVal := constants[nameIdx]
-			propName := nameVal.AsString()
-			value := registers[valueReg]
-			bindingIndex := int(registers[bindingReg].ToFloat())
-
-			// Decode the binding index to find the with-object
-			var withObj Value
-			foundWithObj := false
-
-			if bindingIndex == 255 {
-				// No with-object had the property at binding time
-			} else if bindingIndex >= 128 {
-				// Closure.WithObjects (128 = closure[0], 129 = closure[1], etc.)
-				closureIndex := bindingIndex - 128
-				if closure != nil && closureIndex < len(closure.WithObjects) {
-					withObj = closure.WithObjects[closureIndex]
-					foundWithObj = true
-				}
+			outcome := storeContinue
+			if withObj.Type() != TypeUndefined {
+				outcome = vm.setWithBinding(frame, ip, withObj, propName, value)
+			} else if localReg == 255 {
+				outcome = vm.storeGlobalNamed(frame, ip, propName, value)
 			} else {
-				// withObjectStack (0-127)
-				if frameWiths := vm.frameWithObjects(); bindingIndex < len(frameWiths) {
-					withObj = frameWiths[bindingIndex]
-					foundWithObj = true
-				}
+				registers[localReg] = value
 			}
-
-			if !foundWithObj {
-				// No with-object had the property at binding time, or it's no longer valid
-				if localReg == 255 {
-					// No local fallback - use global assignment
-					if globalIdx, hasGlobal := vm.heap.nameToIndex[propName]; hasGlobal {
-						if vm.heap.IsInitialized(globalIdx) {
-							_ = vm.heap.Set(globalIdx, value)
-						} else if o := vm.storeUnboundGlobal(frame, ip, globalIdx, value, function.Chunk); o == storeReload {
-							goto reloadFrame
-						} else if o == storeExit {
-							return InterpretRuntimeError, Undefined
-						}
-					} else {
-						// Undeclared variable in strict mode should throw ReferenceError
-						isStrict := function != nil && function.Chunk != nil && function.Chunk.IsStrict
-						if isStrict {
-							frame.ip = ip
-							vm.ThrowReferenceError(fmt.Sprintf("%s is not defined", propName))
-							if !vm.unwinding {
-								goto reloadFrame
-							}
-							return InterpretRuntimeError, Undefined
-						}
-						// In non-strict mode, create implicit global by adding to global object
-						if vm.GlobalObject != nil {
-							vm.GlobalObject.SetOwn(propName, value)
-						}
-					}
-				} else {
-					// Use local variable
-					registers[localReg] = value
-				}
-			} else {
-				// Set on the with-object
-
-				// Per ECMAScript 9.1.1.2.5 SetMutableBinding:
-				// Step 2: Let stillExists be ? HasProperty(bindingObject, N).
-				// For Proxy objects, this must trigger the 'has' trap
-				stillExists := false
-				switch withObj.Type() {
-				case TypeObject:
-					obj := withObj.AsPlainObject()
-					stillExists = obj.HasOwn(propName)
-					// Also check prototype chain (HasProperty, not just HasOwn)
-					if !stillExists {
-						_, stillExists = obj.Get(propName)
-					}
-				case TypeDictObject:
-					stillExists = withObj.AsDictObject().Has(propName)
-				case TypeProxy:
-					// For Proxy, call the 'has' trap per SetMutableBinding step 2
-					proxy := withObj.AsProxy()
-					if !proxy.Revoked {
-						hasTrap, hasHasTrap := proxyGetTrap(proxy.handler, "has")
-						if hasHasTrap && hasTrap.IsCallable() {
-							trapArgs := []Value{proxy.target, NewString(propName)}
-							vm.helperCallDepth++
-							result, err := vm.Call(hasTrap, proxy.handler, trapArgs)
-							vm.helperCallDepth--
-							if err != nil {
-								if vm.handlerFound {
-									vm.handlerFound = false
-									goto reloadFrame
-								}
-								return InterpretRuntimeError, Undefined
-							}
-							stillExists = result.IsTruthy()
-						} else {
-							// No has trap, check on target - a TypeProxy
-							// target gets proxyHasPropertyFallback (which
-							// itself recurses into that inner proxy's own
-							// trap or fallback) instead of falling into the
-							// same "default: true" this switch's other
-							// unhandled kinds deliberately keep, so this
-							// step 2 check isn't left assuming a
-							// nested-Proxy binding is unconditionally
-							// "still there" without ever actually asking it.
-							switch proxy.target.Type() {
-							case TypeObject:
-								stillExists = proxy.target.AsPlainObject().Has(propName)
-							case TypeDictObject:
-								stillExists = proxy.target.AsDictObject().Has(propName)
-							case TypeProxy:
-								stillExists = vm.proxyHasPropertyFallback(proxy.target, propName)
-							default:
-								stillExists = true
-							}
-						}
-					}
-				default:
-					stillExists = true
-				}
-
-				// In strict mode, if the binding was captured but property was deleted during
-				// RHS evaluation, throw ReferenceError
-				isStrict := function != nil && function.Chunk != nil && function.Chunk.IsStrict
-				if isStrict && !stillExists {
-					frame.ip = ip
-					vm.ThrowReferenceError(fmt.Sprintf("Cannot assign to deleted binding '%s' in strict mode", propName))
-					if !vm.unwinding {
-						goto reloadFrame
-					}
-					return InterpretRuntimeError, Undefined
-				}
-
-				if ok, status, val := vm.opSetProp(ip, &withObj, propName, &value); !ok {
-					if status != InterpretOK {
-						return status, val
-					}
-					goto reloadFrame
-				}
+			switch outcome {
+			case storeReload:
+				goto reloadFrame
+			case storeExit:
+				return InterpretRuntimeError, Undefined
 			}
 
 		case OpGetWithByBinding:
 			// Rx NameIdx(16bit) LocalReg BindingReg: Get using pre-resolved binding
-			// Binding index encoding: 0-127 = withObjectStack, 128-254 = closure.WithObjects (128=closure[0]), 255 = fallback
 			destReg := code[ip]
-			nameHi := code[ip+1]
-			nameLo := code[ip+2]
+			propName := constants[int(uint16(code[ip+1])<<8|uint16(code[ip+2]))].AsString()
 			localReg := code[ip+3]
-			bindingReg := code[ip+4]
+			withObj := registers[code[ip+4]]
 			ip += 5
-			nameIdx := int(uint16(nameHi)<<8 | uint16(nameLo))
-			nameVal := constants[nameIdx]
-			propName := nameVal.AsString()
-			bindingIndex := int(registers[bindingReg].ToFloat())
-
-			// Decode the binding index to find the with-object
-			var withObj Value
-			foundWithObj := false
-
-			if bindingIndex == 255 {
-				// No with-object had the property at binding time
-			} else if bindingIndex >= 128 {
-				// Closure.WithObjects (128 = closure[0], 129 = closure[1], etc.)
-				closureIndex := bindingIndex - 128
-				if closure != nil && closureIndex < len(closure.WithObjects) {
-					withObj = closure.WithObjects[closureIndex]
-					foundWithObj = true
-				}
+			value, outcome := Undefined, storeContinue
+			if withObj.Type() != TypeUndefined {
+				value, outcome = vm.getWithBinding(frame, ip, withObj, propName)
+			} else if localReg == 255 {
+				value, outcome = vm.globalNamed(frame, ip, propName, false)
 			} else {
-				// withObjectStack (0-127)
-				if frameWiths := vm.frameWithObjects(); bindingIndex < len(frameWiths) {
-					withObj = frameWiths[bindingIndex]
-					foundWithObj = true
-				}
+				value = registers[localReg]
 			}
-
-			if !foundWithObj {
-				// No with-object had the property at binding time, or it's no longer valid
-				if localReg == 255 {
-					// No local fallback - use global lookup
-					val, outcome := vm.globalNamed(frame, ip, propName, false)
-					if outcome == storeReload {
-						goto reloadFrame
-					}
-					if outcome == storeExit {
-						return InterpretRuntimeError, Undefined
-					}
-					registers[destReg] = val
-				} else {
-					// Use local variable
-					registers[destReg] = registers[localReg]
-				}
-			} else {
-				// Get from the with-object (no unscopables check - already done at binding time)
-				// But per ECMAScript 9.1.1.2.6 GetBindingValue steps 2-3:
-				// Step 2: Let value be ? HasProperty(bindingObject, N).
-				// For Proxy, this must trigger the 'has' trap
-				stillExists := false
-				switch withObj.Type() {
-				case TypeObject:
-					stillExists = withObj.AsPlainObject().Has(propName)
-				case TypeDictObject:
-					stillExists = withObj.AsDictObject().Has(propName)
-				case TypeProxy:
-					// For Proxy, call the 'has' trap per GetBindingValue step 2
-					proxy := withObj.AsProxy()
-					if !proxy.Revoked {
-						hasTrap, hasHasTrap := proxyGetTrap(proxy.handler, "has")
-						if hasHasTrap && hasTrap.IsCallable() {
-							trapArgs := []Value{proxy.target, NewString(propName)}
-							vm.helperCallDepth++
-							result, err := vm.Call(hasTrap, proxy.handler, trapArgs)
-							vm.helperCallDepth--
-							if err != nil {
-								if vm.handlerFound {
-									vm.handlerFound = false
-									goto reloadFrame
-								}
-								return InterpretRuntimeError, Undefined
-							}
-							stillExists = result.IsTruthy()
-						} else {
-							// No has trap, check on target - a TypeProxy
-							// target gets proxyHasPropertyFallback (which
-							// itself recurses into that inner proxy's own
-							// trap or fallback) instead of falling into the
-							// same "default: true" this switch's other
-							// unhandled kinds deliberately keep.
-							switch proxy.target.Type() {
-							case TypeObject:
-								stillExists = proxy.target.AsPlainObject().Has(propName)
-							case TypeDictObject:
-								stillExists = proxy.target.AsDictObject().Has(propName)
-							case TypeProxy:
-								stillExists = vm.proxyHasPropertyFallback(proxy.target, propName)
-							default:
-								stillExists = true
-							}
-						}
-					}
-				}
-				if !stillExists {
-					isStrict := function != nil && function.Chunk != nil && function.Chunk.IsStrict
-					if isStrict {
-						frame.ip = ip
-						vm.ThrowReferenceError(fmt.Sprintf("%s is not defined", propName))
-						if vm.handlerFound {
-							vm.handlerFound = false
-							goto reloadFrame
-						}
-						if !vm.unwinding {
-							// Exception was caught by a handler, reload frame and continue
-							frame = &vm.frames[vm.frameCount-1]
-							closure = frame.closure
-							function = closure.Fn
-							code = function.Chunk.Code
-							constants = function.Chunk.Constants
-							registers = frame.registers
-							ip = frame.ip
-							continue
-						}
-						return InterpretRuntimeError, Undefined
-					}
-					// Non-strict mode: return undefined
-					registers[destReg] = Undefined
-				} else {
-					frame.ip = ip
-					vm.helperCallDepth++
-					propVal, err := vm.GetProperty(withObj, propName)
-					vm.helperCallDepth--
-					if vm.handlerFound {
-						vm.handlerFound = false
-						goto reloadFrame
-					}
-					if vm.unwinding {
-						return InterpretRuntimeError, Undefined
-					}
-					if err != nil {
-						frame.ip = ip
-						status := vm.runtimeError("Error getting property: %v", err)
-						return status, Undefined
-					}
-					registers[destReg] = propVal
-				}
+			switch outcome {
+			case storeReload:
+				goto reloadFrame
+			case storeExit:
+				return InterpretRuntimeError, Undefined
 			}
+			registers[destReg] = value
 
 		case OpCallFromWithContext:
 			// Dest NameIdx(16bit) LocalReg FuncReg ArgCount
@@ -6819,53 +5700,19 @@ startExecution:
 		case OpDeleteWithProperty:
 			// Rx NameIdx(16bit) Fallback: Delete from with-object, Fallback=0:true, 1:false
 			destReg := code[ip]
-			nameHi := code[ip+1]
-			nameLo := code[ip+2]
+			propName := constants[int(uint16(code[ip+1])<<8|uint16(code[ip+2]))].AsString()
 			fallback := code[ip+3]
 			ip += 4
-			nameIdx := int(uint16(nameHi)<<8 | uint16(nameLo))
-			nameVal := constants[nameIdx]
-			propName := nameVal.AsString()
-
-			// Check all with-object sources (current stack + closure captured)
-			withSources := [][]Value{vm.frameWithObjects()}
-			if closure != nil && len(closure.WithObjects) > 0 {
-				withSources = append(withSources, closure.WithObjects)
+			deleted, found, outcome := vm.deleteWith(frame, ip, propName)
+			switch outcome {
+			case storeReload:
+				goto reloadFrame
+			case storeExit:
+				return InterpretRuntimeError, Undefined
 			}
-
-			// Walk with-object sources from most recent to oldest
-			deleted := false
-		deleteWithLoop:
-			for _, withObjects := range withSources {
-				for i := len(withObjects) - 1; i >= 0; i-- {
-					withObj := withObjects[i]
-					if withObj.Type() == TypeObject {
-						obj := withObj.AsPlainObject()
-						// Check Symbol.unscopables
-						if unscopables, found := obj.Get("@@unscopables"); found {
-							if unscopables.Type() == TypeObject {
-								if excluded, _ := unscopables.AsPlainObject().Get(propName); excluded.IsTruthy() {
-									continue // Skip this with-object
-								}
-							}
-						}
-						// Check if property exists on this with-object
-						if obj.HasOwn(propName) {
-							// Delete from this with-object
-							result := obj.DeleteOwn(propName)
-							registers[destReg] = BooleanValue(result)
-							deleted = true
-							break deleteWithLoop
-						}
-					}
-				}
-			}
-			if !deleted {
-				// Property not found on any with-object - use fallback behavior
-				// fallback=0: return true (identifier was unresolved)
-				// fallback=1: return false (identifier was a declared binding)
-				registers[destReg] = BooleanValue(fallback == 0)
-			}
+			// A name no with object has: true if it is unresolved, false if it is a
+			// declared binding.
+			registers[destReg] = BooleanValue(deleted || !found && fallback == 0)
 
 		case OpReturn:
 			srcReg := code[ip]
@@ -14298,19 +13145,16 @@ startExecution:
 					vm.helperCallDepth++
 					propVal, err := vm.GetProperty(NewValueFromPlainObject(vm.GlobalObject), varName)
 					vm.helperCallDepth--
-					if vm.unwinding {
+					switch vm.settleHelper(err) {
+					case storeReload:
+						goto reloadFrame
+					case storeExit:
 						return InterpretRuntimeError, Undefined
 					}
-					if vm.handlerFound {
-						vm.handlerFound = false
-						goto reloadFrame
-					}
-					if err == nil {
-						value = propVal
-						exists = true
-						// Track that this global was read from GlobalObject (for strict mode delete detection)
-						vm.globalsFromGlobalObject[globalIdx] = true
-					}
+					value = propVal
+					exists = true
+					// Track that this global was read from GlobalObject (for strict mode delete detection)
+					vm.globalsFromGlobalObject[globalIdx] = true
 				}
 				if !exists {
 					value, exists = vm.heap.fallbackGlobal(int(globalIdx))
@@ -18714,121 +17558,6 @@ func (vm *VM) hasFunctionPrototypeSymbolProperty(key PropertyKey) bool {
 	return false
 }
 
-// isUnscopable checks if a property is excluded by Symbol.unscopables on the with-object.
-// This properly triggers the getter for @@unscopables per ECMAScript spec.
-// Returns (unscopable, hadError) - if hadError is true, check vm.unwinding
-func (vm *VM) isUnscopable(withObj Value, propName string) (bool, bool) {
-	var unscopablesVal Value
-	hasUnscopables := false
-
-	switch withObj.Type() {
-	case TypeObject:
-		// Get @@unscopables using getter (triggers getter if present)
-		var err error
-		unscopablesVal, hasUnscopables, err = vm.GetSymbolPropertyWithGetter(withObj, vm.SymbolUnscopables)
-		if err != nil {
-			return false, true
-		}
-		if vm.unwinding {
-			return false, true
-		}
-
-	case TypeProxy:
-		// For Proxy, use the get trap to retrieve Symbol.unscopables
-		proxy := withObj.AsProxy()
-		if proxy.Revoked {
-			vm.runtimeError("Cannot get property on a revoked Proxy")
-			return false, true
-		}
-
-		// Check if handler has a 'get' trap
-		getTrap, hasGetTrap := proxyGetTrap(proxy.handler, "get")
-		if hasGetTrap && getTrap.IsCallable() {
-			// Call handler.get(target, Symbol.unscopables, receiver)
-			trapArgs := []Value{proxy.target, vm.SymbolUnscopables, withObj}
-			vm.helperCallDepth++
-			result, err := vm.Call(getTrap, proxy.handler, trapArgs)
-			vm.helperCallDepth--
-			if vm.unwinding {
-				return false, true
-			}
-			if err != nil {
-				if ee, ok := err.(ExceptionError); ok {
-					vm.throwException(ee.GetExceptionValue())
-				}
-				return false, true
-			}
-			unscopablesVal = result
-			hasUnscopables = result.Type() != TypeUndefined
-		} else {
-			// No get trap, fallback to target.[[Get]] - via
-			// getSymbolPropertyWithReceiver (pkg/vm/vm_init.go, the
-			// symbol-key twin of getPropertyWithReceiver), not
-			// GetSymbolPropertyWithGetter, which - despite its name
-			// suggesting general symbol-property support - only ever
-			// handles a TypeObject or TypeRegExp obj directly and falls
-			// to "For non-objects, just return undefined" for anything
-			// else, TypeProxy included; it was ALSO wrongly assumed
-			// (by an earlier version of this fix, based on misreading an
-			// unrelated function's switch case while grepping the whole
-			// file) to already have Proxy support, so simply dropping the
-			// old `if proxy.target.Type() == TypeObject` guard here
-			// wasn't enough on its own - it still needed a helper that
-			// actually recurses through a further-nested Proxy target,
-			// which getSymbolPropertyWithReceiver already does (mirrors
-			// getPropertyWithReceiver's own TypeProxy case).
-			result, err := vm.getSymbolPropertyWithReceiver(proxy.target, vm.SymbolUnscopables, withObj)
-			if err != nil {
-				return false, true
-			}
-			if vm.unwinding {
-				return false, true
-			}
-			unscopablesVal = result
-			hasUnscopables = result.Type() != TypeUndefined
-		}
-
-	default:
-		return false, false
-	}
-
-	if !hasUnscopables || unscopablesVal.Type() != TypeObject {
-		return false, false
-	}
-
-	// Check if propName is excluded in the unscopables object
-	// Per ECMAScript 8.1.1.2.1 step 7a: Let blocked be ToBoolean(? Get(unscopables, N))
-	// This must trigger getters on the unscopables object
-	excludeVal, err := vm.GetProperty(unscopablesVal, propName)
-	if err != nil {
-		// Error thrown during getter execution - re-throw so the exception is
-		// actually in flight, then report hadError, the same way the Proxy
-		// get-trap branch above does. Returning a bare hadError=true used to
-		// be enough only because vm.Call left vm.unwinding set after handing
-		// the exception off as a Go error, and this function's contract is
-		// "if hadError, check vm.unwinding" (see the doc comment). Once
-		// vm.Call clears that flag (#142), a throwing getter on the
-		// unscopables object was silently swallowed instead - caught by
-		// language/statements/with/unscopables-prop-get-err.js.
-		//
-		// Do NOT add the same re-throw to the two GetSymbolPropertyWithGetter
-		// error paths above: that function already puts the exception in
-		// flight itself, so re-throwing there double-throws and breaks
-		// language/statements/with/unscopables-get-err.js. Only this
-		// vm.GetProperty path needs it.
-		if ee, ok := err.(ExceptionError); ok {
-			vm.throwException(ee.GetExceptionValue())
-		}
-		return false, true
-	}
-	if vm.unwinding {
-		// Exception was thrown
-		return false, true
-	}
-
-	return excludeVal.IsTruthy(), false
-}
-
 // runtimeErrorAt is runtimeError with a real source position supplied by the
 // caller, for the cases where one is actually known.
 //
@@ -20875,7 +19604,7 @@ func (vm *VM) resumeGeneratorWithException(genObj *GeneratorObject, exception Va
 
 	// Instead of sending a value, throw an exception at the yield point
 	// This will be handled by the VM's exception handling system
-	vm.throwException(exception)
+	vm.throwIntoBody(exception)
 
 	// Check if the exception unwound all frames (uncaught exception)
 	if vm.frameCount == 0 && vm.unwinding {
@@ -21394,7 +20123,7 @@ func (vm *VM) resumeAsyncFunctionWithException(promiseObj *PromiseObject, except
 	// pendingValue, and installing the body's state afterwards wiped it, so
 	// `try { await rejected } finally {}` resolved instead of rethrowing.
 	callerPending := vm.enterAsyncBody(promiseObj)
-	vm.throwException(exception)
+	vm.throwIntoBody(exception)
 
 	// Check if the exception unwound all frames (uncaught exception), OR
 	// stopped at this frame's own direct-call boundary without finding a

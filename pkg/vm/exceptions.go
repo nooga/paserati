@@ -377,6 +377,36 @@ func (vm *VM) handleCatchBlock(handler *ExceptionHandler) {
 	}
 }
 
+// settleHelper throws the error of a helper that ran with helperCallDepth
+// raised, unless it is in flight already, and says where the run loop goes on.
+func (vm *VM) settleHelper(err error) storeOutcome {
+	switch {
+	case vm.unwinding:
+		return storeExit
+	case vm.handlerFound:
+		vm.handlerFound = false
+		return storeReload
+	case err == nil:
+		return storeContinue
+	}
+	if excErr, ok := err.(ExceptionError); ok {
+		vm.throwException(excErr.GetExceptionValue())
+	} else {
+		vm.ThrowTypeError(err.Error())
+	}
+	return vm.afterThrow()
+}
+
+// throwIntoBody throws value at the point where the generator or async body in
+// the top frame is suspended. Like run, it is not part of the helper call that
+// may have led here.
+func (vm *VM) throwIntoBody(value Value) {
+	helperCallDepth := vm.helperCallDepth
+	vm.helperCallDepth = 0
+	vm.throwException(value)
+	vm.helperCallDepth = helperCallDepth
+}
+
 // handleFinallyBlock transfers control to a finally block
 func (vm *VM) handleFinallyBlock(handler *ExceptionHandler) {
 	frame := &vm.frames[vm.frameCount-1]
@@ -392,6 +422,11 @@ func (vm *VM) handleFinallyBlock(handler *ExceptionHandler) {
 		// Temporarily clear unwinding so finally block executes normally
 		vm.unwinding = false
 		vm.clearException()
+		// As in handleCatchBlock: whoever called the helper that threw has to
+		// go on in the finally block.
+		if vm.helperCallDepth > 0 {
+			vm.handlerFound = true
+		}
 	} else {
 		// fmt.Printf("[DEBUG] handleFinallyBlock: Not unwinding, just jumping to finally\n")
 	}

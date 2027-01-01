@@ -383,23 +383,8 @@ func (vm *VM) storeUnboundGlobal(frame *CallFrame, ip, idx int, value Value, chu
 	vm.helperCallDepth++
 	handled, err := vm.setUnboundGlobal(idx, value, chunk.IsStrict)
 	vm.helperCallDepth--
-	if vm.unwinding {
-		return storeExit
-	}
-	if vm.handlerFound {
-		vm.handlerFound = false
-		return storeReload
-	}
-	if err != nil {
-		if excErr, ok := err.(ExceptionError); ok {
-			vm.throwException(excErr.GetExceptionValue())
-		} else {
-			vm.ThrowTypeError(err.Error())
-		}
-		if vm.unwinding || vm.frameCount == 0 {
-			return storeExit
-		}
-		return storeReload
+	if outcome := vm.settleHelper(err); outcome != storeContinue {
+		return outcome
 	}
 	if handled {
 		return storeContinue
@@ -456,21 +441,7 @@ func (vm *VM) globalNamed(frame *CallFrame, ip int, name string, undefinedIfMiss
 		vm.helperCallDepth++
 		v, err := vm.GetProperty(NewValueFromPlainObject(vm.GlobalObject), name)
 		vm.helperCallDepth--
-		switch {
-		case vm.unwinding:
-			return Undefined, storeExit
-		case vm.handlerFound:
-			vm.handlerFound = false
-			return Undefined, storeReload
-		case err == nil:
-			return v, storeContinue
-		}
-		if excErr, ok := err.(ExceptionError); ok {
-			vm.throwException(excErr.GetExceptionValue())
-		} else {
-			vm.ThrowTypeError(err.Error())
-		}
-		return Undefined, vm.afterThrow()
+		return v, vm.settleHelper(err)
 	}
 	if v, ok := vm.heap.fallbackNamed(name); ok || undefinedIfMissing {
 		return v, storeContinue
