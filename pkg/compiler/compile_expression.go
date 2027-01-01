@@ -1256,14 +1256,24 @@ func (c *Compiler) simpleLocalRegister(node parser.Expression) (Register, bool) 
 // isSideEffectFreeOperand reports whether evaluating node cannot mutate any
 // variable. Used to decide when reading the LEFT operand directly is safe: the
 // left value must not change between its (logical) evaluation and the operator.
-func isSideEffectFreeOperand(node parser.Expression) bool {
-	switch node.(type) {
-	case *parser.Identifier, *parser.NumberLiteral, *parser.StringLiteral,
+func (c *Compiler) isSideEffectFreeOperand(node parser.Expression) bool {
+	switch x := node.(type) {
+	case *parser.Identifier:
+		return !c.mayBeGlobalAccessor(x)
+	case *parser.NumberLiteral, *parser.StringLiteral,
 		*parser.BooleanLiteral, *parser.NullLiteral, *parser.UndefinedLiteral,
 		*parser.BigIntLiteral:
 		return true
 	}
 	return false
+}
+
+// mayBeGlobalAccessor reports whether reading id can run a getter: nothing in
+// the program declares it, so it is a property of the global object that other
+// code may have defined as an accessor.
+func (c *Compiler) mayBeGlobalAccessor(id *parser.Identifier) bool {
+	_, _, found := c.currentSymbolTable.Resolve(id.Value)
+	return !found && id.Value != "arguments"
 }
 
 // emitStandardBinaryOp emits the three-address instruction for a non-logical
@@ -1393,7 +1403,7 @@ func (c *Compiler) compileInfixChain(node *parser.InfixExpression, hint Register
 			// evaluated after it cannot mutate it before the operator reads it.
 			// The guard is on this step's right operand alone: once this step
 			// emits, the value lives in acc and later terms cannot disturb it.
-			if reg, ok := c.simpleLocalRegister(step.Left); ok && isSideEffectFreeOperand(step.Right) {
+			if reg, ok := c.simpleLocalRegister(step.Left); ok && c.isSideEffectFreeOperand(step.Right) {
 				leftReg = reg
 			} else if _, err := c.compileNode(step.Left, acc); err != nil {
 				return BadRegister, err
@@ -1671,7 +1681,7 @@ func (c *Compiler) compileInfixExpression(node *parser.InfixExpression, hint Reg
 		// cannot mutate left — i.e. when right is side-effect-free. The right
 		// operand is evaluated last, so reading it directly is always safe.
 		var leftReg Register
-		if reg, ok := c.simpleLocalRegister(node.Left); ok && isSideEffectFreeOperand(node.Right) {
+		if reg, ok := c.simpleLocalRegister(node.Left); ok && c.isSideEffectFreeOperand(node.Right) {
 			leftReg = reg
 		} else {
 			leftReg = c.regAlloc.Alloc()
@@ -2425,6 +2435,7 @@ func (c *Compiler) compileCallExpression(node *parser.CallExpression, hint Regis
 		}
 		if isGlobalEval {
 			// "eval" is the global eval (or not found, which means global)
+			c.noteDirectEval()
 			return c.compileDirectEval(node, hint, &tempRegs)
 		}
 		// Fall through to treat as a regular call (indirect eval behavior)
