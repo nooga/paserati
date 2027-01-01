@@ -3857,6 +3857,24 @@ func hasPrimitiveConstraint(constraint types.Type) bool {
 		// branch is what it extends too (`Extract<X, string>`).
 		return hasPrimitiveConstraint(t.TrueType) || hasPrimitiveConstraint(t.FalseType) ||
 			t.TrueType != nil && t.CheckType != nil && t.TrueType.Equals(t.CheckType) && hasPrimitiveConstraint(t.ExtendsType)
+	case *types.IndexedAccessType:
+		// `{ [K in keyof T]: K | `${K}.x` }[keyof T]` is what its template
+		// makes of the keys: the paths of T, as they are usually written.
+		mapped, ok := t.ObjectType.(*types.MappedType)
+		if !ok || mapped.NameType != nil || mapped.ValueType == nil {
+			return false
+		}
+		if hasPrimitiveConstraint(mapped.ValueType) {
+			return true
+		}
+		members := []types.Type{mapped.ValueType}
+		if u, ok := mapped.ValueType.(*types.UnionType); ok {
+			members = u.Types
+		}
+		return slices.ContainsFunc(members, func(m types.Type) bool {
+			tp, ok := m.(*types.TypeParameterType)
+			return ok && tp.Parameter != nil && tp.Parameter.Name == mapped.TypeParameter && hasPrimitiveConstraint(mapped.ConstraintType)
+		})
 	case *types.UnionType:
 		for _, m := range t.Types {
 			if hasPrimitiveConstraint(m) {
