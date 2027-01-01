@@ -35,3 +35,27 @@ func (c *Checker) visitChainWithContext(node parser.Expression, expected types.T
 	}
 	c.visit(node)
 }
+
+// describedPart is t, the contextual type of an object literal, without the
+// members that say nothing about its properties: object, and a type parameter
+// that no more is known of (`T & { on(e: Event): void }`, T extends object).
+func describedPart(t *types.IntersectionType) types.Type {
+	rest := make([]types.Type, 0, len(t.Types))
+	for _, m := range t.Types {
+		if tp, ok := m.(*types.TypeParameterType); ok && tp.Parameter != nil && tp.ThisOf == nil {
+			if constraint := tp.Parameter.Constraint; constraint == nil || constraint == types.NonPrimitive || constraint == types.Unknown {
+				continue
+			}
+		}
+		if m != types.NonPrimitive {
+			rest = append(rest, m)
+		}
+	}
+	switch len(rest) {
+	case len(t.Types), 0:
+		return t
+	case 1:
+		return rest[0]
+	}
+	return types.NewIntersectionType(rest...)
+}

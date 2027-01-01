@@ -558,7 +558,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 			expectedObjType = objType
 		}
 	case *types.IntersectionType:
-		expectedObjType, _ = c.structuralObject(et)
+		expectedObjType, _ = c.structuralObject(describedPart(et))
 	}
 
 	// If we couldn't get an ObjectType, fall back to regular checking
