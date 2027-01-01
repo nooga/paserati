@@ -40,7 +40,7 @@ func TestGlobalVarMirrorSurvivesRerun(t *testing.T) {
 		if len(errs) > 0 {
 			t.Fatalf("step %d: %v", i, errs)
 		}
-		got, errs := p.RunString(`var d = Object.getOwnPropertyDescriptor(globalThis, "v");
+		got, errs := p.RunString(`var d = Object.getOwnPropertyDescriptor(globalThis, "v")!;
 d.value + ":" + globalThis.f() + ":" + d.configurable;`)
 		if len(errs) > 0 {
 			t.Fatalf("check %d: %v", i, errs)
