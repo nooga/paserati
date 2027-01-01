@@ -358,8 +358,8 @@ const (
 )
 
 // storeUnboundGlobal assigns to the global at slot idx, which is empty, as an
-// identifier assignment does, or as a declaration (declares) does. It is kept out of run() so its locals don't grow
-// the dispatch loop's frame.
+// identifier assignment does, or as a declaration (declares) does. It is kept
+// out of run() so its locals don't grow the dispatch loop's frame.
 //
 //go:noinline
 func (vm *VM) storeUnboundGlobal(frame *CallFrame, ip, idx int, value Value, chunk *Chunk, declares bool) storeOutcome {

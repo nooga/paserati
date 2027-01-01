@@ -5569,7 +5569,8 @@ startExecution:
 			localReg := code[ip+3]
 			withObj := registers[code[ip+4]]
 			ip += 5
-			value, outcome := Undefined, storeContinue
+			var value Value
+			outcome := storeContinue
 			if withObj.Type() != TypeUndefined {
 				value, outcome = vm.getWithBinding(frame, ip, withObj, propName)
 			} else if localReg == 255 {
