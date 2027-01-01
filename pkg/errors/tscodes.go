@@ -102,6 +102,13 @@ const (
 	TS2347  = "TS2347"  // Untyped function calls may not accept type arguments
 	TS2348  = "TS2348"  // Value of type 'X' is not callable. Did you mean to include 'new'?
 	TS2349  = "TS2349"  // This expression is not callable
+	TS6133  = "TS6133"  // 'X' is declared but its value is never read
+	TS6138  = "TS6138"  // Property 'X' is declared but its value is never read
+	TS6192  = "TS6192"  // All imports in import declaration are unused
+	TS6196  = "TS6196"  // 'X' is declared but never used
+	TS6198  = "TS6198"  // All destructured elements are unused
+	TS6199  = "TS6199"  // All variables are unused
+	TS6205  = "TS6205"  // All type parameters are unused
 	TS6234  = "TS6234"  // This expression is not callable because it is a 'get' accessor
 	TS2351  = "TS2351"  // This expression is not constructable
 	TS2352  = "TS2352"  // Conversion of type 'X' to type 'Y' may be a mistake

@@ -187,6 +187,7 @@ func (c *Checker) checkMemberAccessible(obj *types.ObjectType, name string, node
 		return
 	}
 	meta, info := decls[0].meta, decls[0].info
+	c.notePrivateAccess(node, meta, name, info)
 	level := info.AccessLevel
 	if writing && info.HasSetterAccess {
 		level = info.SetterAccessLevel

@@ -115,6 +115,8 @@ func configureTscChecker(c *checker.Checker, opts Options) {
 func tscCheckOptions(opts Options) driver.CheckOptions {
 	skipLib, _ := opts.boolOpt("skiplibcheck")
 	experimental, _ := opts.boolOpt("experimentaldecorators")
+	unusedLocals, _ := opts.boolOpt("nounusedlocals")
+	unusedParameters, _ := opts.boolOpt("nounusedparameters")
 	return driver.CheckOptions{
 		StrictNullChecks:             strictNullChecksEnabled(opts),
 		StrictFunctionTypes:          strictFunctionTypesEnabled(opts),
@@ -124,6 +126,8 @@ func tscCheckOptions(opts Options) driver.CheckOptions {
 		NoImplicitOverride:           noImplicitOverrideEnabled(opts),
 		AlwaysStrict:                 alwaysStrictEnabled(opts),
 		AllowUnreachableCode:         allowUnreachableCodeEnabled(opts),
+		NoUnusedLocals:               unusedLocals,
+		NoUnusedParameters:           unusedParameters,
 		SkipLibCheck:                 skipLib,
 		Initializers:                 tscInitializers(),
 		Configure:                    func(c *checker.Checker) { configureTscChecker(c, opts) },

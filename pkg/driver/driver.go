@@ -221,6 +221,16 @@ func (p *Paserati) SetNoImplicitReturns(enabled bool) {
 	p.checker.SetNoImplicitReturns(enabled)
 }
 
+// SetNoUnusedLocals mirrors --noUnusedLocals (TS6133 and its relatives).
+func (p *Paserati) SetNoUnusedLocals(enabled bool) {
+	p.checker.SetNoUnusedLocals(enabled)
+}
+
+// SetNoUnusedParameters mirrors --noUnusedParameters.
+func (p *Paserati) SetNoUnusedParameters(enabled bool) {
+	p.checker.SetNoUnusedParameters(enabled)
+}
+
 // SetNoFallthroughCasesInSwitch mirrors --noFallthroughCasesInSwitch
 // (TS7029).
 func (p *Paserati) SetNoFallthroughCasesInSwitch(enabled bool) {

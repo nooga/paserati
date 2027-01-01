@@ -425,6 +425,7 @@ var supportedOptions = map[string]bool{
 	"noimplicitany": true, "noimplicitthis": true, "useunknownincatchvariables": true,
 	"noimplicitoverride": true, "allowunreachablecode": true, "nopropertyaccessfromindexsignature": true,
 	"noimplicitreturns": true, "nofallthroughcasesinswitch": true,
+	"nounusedlocals": true, "nounusedparameters": true,
 	"experimentaldecorators": true, "usedefineforclassfields": true,
 	"target": true, "module": true,
 }
@@ -439,7 +440,7 @@ var unmodeledOptions = map[string]bool{
 	"jsximportsource": true, "reactnamespace": true, "emitdecoratormetadata": true,
 	"allowjs": true, "checkjs": true, "maxnodemodulejsdepth": true,
 	"declaration": true, "isolateddeclarations": true, "isolatedmodules": true,
-	"verbatimmodulesyntax": true, "nounusedlocals": true, "nounusedparameters": true,
+	"verbatimmodulesyntax":         true,
 	"allowsyntheticdefaultimports": true,
 	"esmoduleinterop":              true, "downleveliteration": true,
 	"importhelpers": true, "noemithelpers": true, "resolvejsonmodule": true,

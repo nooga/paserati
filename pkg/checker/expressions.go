@@ -1821,6 +1821,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 		return
 	}
 	if narrowed := c.narrowedMember(node); narrowed != nil {
+		c.typeForUnusedMembers(node.Object)
 		node.SetComputedType(narrowed)
 		return
 	}

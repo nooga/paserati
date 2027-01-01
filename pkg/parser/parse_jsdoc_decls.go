@@ -198,7 +198,10 @@ func (p *Parser) jsdocTemplateParams(tags []jsdocRawTag) []*TypeParameter {
 		if t.typ != "" {
 			constraint = p.jsdocTypeAt(t.typ, t.typOff, nil)
 		}
+		off := t.restOff
 		for _, part := range strings.Split(t.rest, ",") {
+			start := off + len(part) - len(strings.TrimLeft(part, " \t"))
+			off += len(part) + len(",")
 			part = strings.TrimSpace(part)
 			var def Expression
 			if strings.HasPrefix(part, "[") {
@@ -216,7 +219,7 @@ func (p *Parser) jsdocTemplateParams(tags []jsdocRawTag) []*TypeParameter {
 			if after := strings.TrimSpace(part[len(name):]); after != "" && !strings.HasPrefix(after, "-") {
 				break // a trailing description, not another parameter
 			}
-			out = append(out, &TypeParameter{Token: &lexer.Token{Type: lexer.IDENT, Literal: name}, Name: synthIdent(name), Constraint: constraint, DefaultType: def})
+			out = append(out, &TypeParameter{Token: &lexer.Token{Type: lexer.IDENT, Literal: name}, Name: synthIdent(name), Constraint: constraint, DefaultType: def, JSDoc: &TemplateTagPosition{Tag: t.tagOff, Name: start}})
 		}
 	}
 	return out
