@@ -767,6 +767,18 @@ func (c *Compiler) emitDeclareGlobal(globalIdx uint16, name string, flags byte, 
 	c.emitByte(byte(src))
 }
 
+// emitDeclareAndSetGlobal stores the value of a declaration that is not hoisted
+// (an enum, a namespace, a named default class) in its global, which it creates
+// if need be: a binding of the module, or a var of the script.
+func (c *Compiler) emitDeclareAndSetGlobal(globalIdx uint16, name string, src Register, line int) {
+	if c.isModuleGoal() {
+		c.emitSetGlobalInit(globalIdx, src, line)
+		return
+	}
+	c.emitDeclareGlobal(globalIdx, name, 0, src, line)
+	c.emitSetGlobal(globalIdx, src, line)
+}
+
 // emitToNumber implements unary plus by converting the operand to a number
 func (c *Compiler) emitToNumber(dest, src Register, line int) {
 	c.emitOpCode(vm.OpToNumber, line)
@@ -1043,43 +1055,31 @@ func (c *Compiler) emitStrictUnresolvableReferenceError(varName string, line int
 	c.emitThrowNewError("ReferenceError", fmt.Sprintf("%s is not defined", varName), line)
 }
 
-// emitGlobalHasBinding sets dest to `name in globalThis`: the HasBinding test
-// of the global object environment record (ES 9.1.1.2.1).
-func (c *Compiler) emitGlobalHasBinding(dest Register, name string, line int) {
-	gReg := c.regAlloc.Alloc()
-	nReg := c.regAlloc.Alloc()
-	c.emitGetGlobal(gReg, c.GetOrAssignGlobalIndex("globalThis"), line)
-	c.emitLoadNewConstant(nReg, vm.String(name), line)
-	c.emitIn(dest, nReg, gReg, line)
-	c.regAlloc.Free(nReg)
-	c.regAlloc.Free(gReg)
+// emitHasGlobal sets dest to whether the global exists: HasBinding of the
+// global environment.
+func (c *Compiler) emitHasGlobal(dest Register, globalIdx uint16, line int) {
+	c.emitOpCode(vm.OpHasGlobal, line)
+	c.emitByte(byte(dest))
+	c.emitUint16(globalIdx)
 }
 
 // emitStrictCheckedSetGlobal stores to a global whose binding wasn't known when
 // this code was compiled (a strict-mode assignment to an otherwise unresolved
-// name). PutValue on an object environment record (ES 9.1.1.2.5
-// SetMutableBinding) does a HasProperty on the global object and, in strict
-// code, throws ReferenceError if the binding is gone - e.g. a getter that
-// deleted its own property while the RHS was being computed. preHas, when not
-// nilRegister, holds the result of the same test taken before the RHS ran: a
-// reference that was unresolvable then stays unresolvable, even if the RHS
-// went on to create the global (`undeclared = (this.undeclared = 5)`).
+// name). The store itself throws a ReferenceError if there is no binding.
+// preHas, when not nilRegister, holds the result of the same test taken before
+// the RHS ran: a reference that was unresolvable then stays unresolvable, even
+// if the RHS went on to create the global (`undeclared = (this.undeclared = 5)`).
 func (c *Compiler) emitStrictCheckedSetGlobal(name string, globalIdx uint16, valueReg, preHas Register, line int) {
-	hasReg := c.regAlloc.Alloc()
-	c.emitGlobalHasBinding(hasReg, name, line)
-	var toThrow []int
-	if preHas != nilRegister {
-		toThrow = append(toThrow, c.emitPlaceholderJump(vm.OpJumpIfFalse, preHas, line))
+	if preHas == nilRegister {
+		c.emitSetGlobal(globalIdx, valueReg, line)
+		return
 	}
-	toThrow = append(toThrow, c.emitPlaceholderJump(vm.OpJumpIfFalse, hasReg, line))
+	toThrow := c.emitPlaceholderJump(vm.OpJumpIfFalse, preHas, line)
 	c.emitSetGlobal(globalIdx, valueReg, line)
 	toEnd := c.emitPlaceholderJump(vm.OpJump, 0, line)
-	for _, j := range toThrow {
-		c.patchJump(j)
-	}
+	c.patchJump(toThrow)
 	c.emitStrictUnresolvableReferenceError(name, line)
 	c.patchJump(toEnd)
-	c.regAlloc.Free(hasReg)
 }
 
 // emitStrictUndeclaredAssignmentError emits code to throw a ReferenceError for assigning to
@@ -1092,7 +1092,7 @@ func (c *Compiler) emitStrictUndeclaredAssignmentError(varName string, line int)
 // emitConstAssignmentError emits code to throw a TypeError for assigning to a const variable.
 // ECMAScript spec: Assignment to const is a TypeError.
 func (c *Compiler) emitConstAssignmentError(varName string, line int) {
-	c.emitThrowNewError("TypeError", fmt.Sprintf("Assignment to constant variable '%s'", varName), line)
+	c.emitThrowNewError("TypeError", "Assignment to constant variable.", line)
 }
 
 // emitMakeRegExp emits OpMakeRegExp to create a new RegExp object from pattern and flags constants.

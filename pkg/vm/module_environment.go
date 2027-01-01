@@ -15,6 +15,7 @@ import (
 // ModuleEnvironment lists the top-level bindings of a module by heap slot.
 type ModuleEnvironment struct {
 	Uninitialized []uint16 // let, const, class and `export default <expression>`
+	Constants     []uint16 // those of Uninitialized that are consts
 	Vars          []uint16
 	Functions     []ModuleFunctionBinding
 	Namespaces    []ModuleNamespaceBinding // `export * as ns` and exported `import * as ns`
@@ -131,6 +132,11 @@ func (vm *VM) initializeModuleEnvironment(chunk *Chunk) {
 	}
 	for _, slot := range env.Uninitialized {
 		set(slot, Uninitialized)
+	}
+	if !env.Shared {
+		for _, slot := range env.Constants {
+			vm.heap.setConstant(int(slot), true)
+		}
 	}
 	for _, f := range env.Functions {
 		set(f.Slot, vm.createModuleFunction(chunk, f))

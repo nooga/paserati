@@ -73,17 +73,12 @@ func (c *Compiler) compileDestructuringTargetRef(target parser.Expression, line 
 
 		symbol, definingTable, found := c.currentSymbolTable.Resolve(targetNode.Value)
 		if !found {
-			// In strict mode an unresolvable reference is a ReferenceError; in
-			// non-strict mode it's an implicit global. A name that already has a
-			// global slot - including this module's own not-yet-compiled top-level
-			// declaration, see unresolvedGlobalKey - is resolvable either way (#192).
-			globalKey := c.unresolvedGlobalKey(targetNode.Value)
-			if c.chunk.IsStrict && !c.GlobalExists(globalKey) {
-				ref.IsGlobal = false // Will emit error at assignment time
-			} else {
-				ref.IsGlobal = true
-				ref.GlobalIdx = c.GetOrAssignGlobalIndex(globalKey)
-			}
+			// A global, which may be this module's own not-yet-compiled top-level
+			// declaration, see unresolvedGlobalKey (#192). If there is none when
+			// the value is stored, strict code throws a ReferenceError and
+			// sloppy code creates it.
+			ref.IsGlobal = true
+			ref.GlobalIdx = c.GetOrAssignGlobalIndex(c.unresolvedGlobalKey(targetNode.Value))
 		} else {
 			ref.Symbol = &symbol
 			ref.IsGlobal = symbol.IsGlobal
@@ -212,11 +207,8 @@ func (c *Compiler) assignToDestructuringTargetRef(ref *DestructuringTargetRef, v
 		} else if c.isImportBinding(ref.SymbolName) {
 			// Import bindings are immutable.
 			c.emitConstAssignmentError(ref.SymbolName, line)
-		} else if ref.IsGlobal {
-			c.emitSetGlobal(ref.GlobalIdx, valueReg, line)
 		} else {
-			// Strict mode unresolvable reference
-			c.emitStrictUnresolvableReferenceError(ref.SymbolName, line)
+			c.emitSetGlobal(ref.GlobalIdx, valueReg, line)
 		}
 		return nil
 

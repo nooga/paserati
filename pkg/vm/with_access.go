@@ -243,16 +243,12 @@ func (vm *VM) storeGlobalNamed(frame *CallFrame, ip int, name string, value Valu
 			vm.ThrowReferenceError(uninitializedBinding(name))
 			return vm.afterThrow()
 		case !vm.heap.IsWritable(idx):
-			if !chunk.IsStrict {
-				return storeContinue
-			}
-			vm.ThrowTypeError(fmt.Sprintf("Cannot assign to read only property '%s'", name))
-			return vm.afterThrow()
+			return vm.storeReadOnlyGlobal(frame, ip, idx, chunk.IsStrict)
 		case set:
 			vm.setGlobalInTable(uint16(idx), value)
 			return storeContinue
 		}
-		return vm.storeUnboundGlobal(frame, ip, idx, value, chunk)
+		return vm.storeUnboundGlobal(frame, ip, idx, value, chunk, false)
 	}
 	global := NewValueFromPlainObject(vm.GlobalObject)
 	if chunk.IsStrict {

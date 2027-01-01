@@ -40,9 +40,28 @@ func (h *Heap) PropertySlot(name string) (int, bool) {
 	return idx, ok && !h.isLexical(idx)
 }
 
+// isConstant reports whether slot index holds a const.
+func (h *Heap) isConstant(index int) bool {
+	return index >= 0 && index < len(h.constant) && h.constant[index]
+}
+
+// setConstant records whether slot index holds a const. OpSetGlobalInit, which
+// initializes one, makes the slot read-only.
+func (h *Heap) setConstant(index int, constant bool) {
+	if index >= len(h.constant) {
+		if !constant {
+			return
+		}
+		grown := make([]bool, max(len(h.values), index+1))
+		copy(grown, h.constant)
+		h.constant = grown
+	}
+	h.constant[index] = constant
+}
+
 // declareLexical makes slot index a new lexical binding, undefined for now. A
 // property of the global object that had its value there keeps it.
-func (vm *VM) declareLexical(index int) {
+func (vm *VM) declareLexical(index int, constant bool) {
 	h := vm.heap
 	if index >= h.size {
 		h.Resize(index + 1)
@@ -67,6 +86,7 @@ func (vm *VM) declareLexical(index int) {
 		h.lexical[index] = true
 	}
 	h.writable[index] = true
+	h.setConstant(index, constant)
 	_ = h.Set(index, Undefined)
 }
 

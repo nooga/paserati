@@ -37,6 +37,8 @@ type Heap struct {
 	lexical  []bool
 	follows  *PlainObject
 	fallback []Value
+	// constant marks the slots of consts. Such a slot is not writable either.
+	constant []bool
 }
 
 // fillEmpty sets every slot in s to the empty-slot marker. Called when a values
@@ -237,6 +239,7 @@ func (h *Heap) Delete(index int) bool {
 	}
 	// Mark the slot empty (we keep the array entry to preserve indices)
 	h.values[index] = heapEmptySlot
+	h.writable[index] = true // that was the property's attribute
 	return true
 }
 
@@ -393,4 +396,10 @@ func (h *Heap) ClearUserGlobals() {
 	h.size = h.builtinCount
 	h.watch = nil
 	h.lexical = nil
+	for i := range h.constant {
+		if h.constant[i] {
+			h.writable[i] = true
+		}
+	}
+	h.constant = nil
 }

@@ -103,7 +103,11 @@ func (c *Compiler) compileEnumDeclaration(node *parser.EnumDeclaration, hint Reg
 	c.emitLoadConstant(hint, enumConstIndex, node.Token.Line)
 	globalIdx := c.enumGlobalIndex(enumName)
 	c.currentSymbolTable.DefineGlobal(enumName, globalIdx)
-	c.emitSetGlobal(globalIdx, hint, node.Token.Line)
+	if c.enclosing == nil && c.currentSymbolTable.Outer == nil {
+		c.emitDeclareAndSetGlobal(globalIdx, enumName, hint, node.Token.Line)
+	} else {
+		c.emitSetGlobal(globalIdx, hint, node.Token.Line) // a slot of its own
+	}
 
 	nextValue := 0.0
 	autoValid := true // false after a computed or string member

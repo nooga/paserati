@@ -392,10 +392,10 @@ func (c *Compiler) compileForOfStatementLabeled(node *parser.ForOfStatement, lab
 				// A name that already has a global slot - including this module's own
 				// not-yet-compiled top-level declaration, see unresolvedGlobalKey - is
 				// resolvable and is assigned in place rather than shadowed (#192).
-				if key := c.unresolvedGlobalKey(target.Value); c.GlobalExists(key) {
+				// So is any name in strict code, where the store throws if there is
+				// no such global.
+				if key := c.unresolvedGlobalKey(target.Value); c.chunk.IsStrict || c.GlobalExists(key) {
 					c.emitSetGlobal(c.GetOrAssignGlobalIndex(key), valueReg, node.Token.Line)
-				} else if c.chunk.IsStrict {
-					c.emitStrictUnresolvableReferenceError(target.Value, node.Token.Line)
 				} else {
 					// In non-strict mode, define a function/global-scoped binding (var semantics)
 					scope := c.currentSymbolTable
