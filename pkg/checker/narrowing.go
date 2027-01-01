@@ -516,6 +516,12 @@ func (c *Checker) detectReferenceGuard(condition parser.Expression) *TypeGuard {
 		// o.headers instanceof Headers)
 		if infix.Operator == "instanceof" {
 			if key := expressionToNarrowingKey(infix.Left); key != "" {
+				if access, ok := infix.Right.(*parser.MemberExpression); ok {
+					// (A class of a namespace: `o instanceof THREE.Mesh`.)
+					if instance := c.instanceOfConstructor(access.GetComputedType()); instance != nil {
+						return &TypeGuard{VariableName: key, NarrowedType: instance, Instanceof: true}
+					}
+				}
 				if constructorIdent, ok := infix.Right.(*parser.Identifier); ok {
 					// Special cases for built-in types
 					switch constructorIdent.Value {
@@ -541,28 +547,10 @@ func (c *Checker) detectReferenceGuard(condition parser.Expression) *TypeGuard {
 						// Generic constructor lookup: resolve the constructor from the environment
 						// and use its call/construct signature return type as the narrowed type
 						if ctorType, _, found := c.env.Resolve(constructorIdent.Value); found {
-							// A generic class narrows to its instance type with
-							// every type argument any (tsc's prototype type, C<any>).
-							if gt, isGeneric := ctorType.(*types.GenericType); isGeneric && len(gt.TypeParameters) > 0 {
-								args := make([]types.Type, len(gt.TypeParameters))
-								for i := range args {
-									args[i] = types.Any
-								}
-								ctorType = c.instantiateGenericType(gt, args, nil)
+							if instance := c.instanceOfConstructor(ctorType); instance != nil {
+								return &TypeGuard{VariableName: key, NarrowedType: instance, Instanceof: true}
 							}
 							if objType, ok := ctorType.(*types.ObjectType); ok {
-								// Prefer ConstructSignatures, fall back to CallSignatures
-								if len(objType.ConstructSigs()) > 0 {
-									instanceType := c.anyInstanceOf(objType.ConstructSigs()[0])
-									if instanceType != nil {
-										return &TypeGuard{
-											VariableName: key,
-											NarrowedType: instanceType,
-											IsNegated:    false,
-											Instanceof:   true,
-										}
-									}
-								}
 								if len(objType.CallSigs()) > 0 {
 									instanceType := objType.CallSigs()[0].ReturnType
 									// Don't narrow to void (ES5 constructor functions return void)
@@ -677,6 +665,23 @@ func (c *Checker) typeofFunctionNarrowed(t types.Type) types.Type {
 		return nil
 	}
 	return walk(t)
+}
+
+// instanceOfConstructor is the type of what ctor, the type of a class,
+// constructs, with any for its type arguments (tsc's prototype type, C<any>);
+// nil if it is not one.
+func (c *Checker) instanceOfConstructor(ctor types.Type) types.Type {
+	if gt, ok := ctor.(*types.GenericType); ok && len(gt.TypeParameters) > 0 {
+		args := make([]types.Type, len(gt.TypeParameters))
+		for i := range args {
+			args[i] = types.Any
+		}
+		ctor = c.instantiateGenericType(gt, args, nil)
+	}
+	if obj, ok := ctor.(*types.ObjectType); ok && len(obj.ConstructSigs()) > 0 {
+		return c.anyInstanceOf(obj.ConstructSigs()[0])
+	}
+	return nil
 }
 
 // literalToType converts a literal expression to its corresponding literal type
