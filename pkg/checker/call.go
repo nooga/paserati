@@ -2591,15 +2591,16 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 				pSig := pair[0][0]
 				aSig := pair[1][0]
 
-				// Collect constraints from parameter types (contravariant)
-				minParams := len(pSig.ParameterTypes)
-				if len(aSig.ParameterTypes) < minParams {
-					minParams = len(aSig.ParameterTypes)
-				}
+				// Collect constraints from parameter types (contravariant).
+				// Those past the function's own are its rest parameter's.
+				expanded := withTupleRestExpanded(aSig)
 				c.inferContra = !c.inferContra
-				for i := 0; i < minParams; i++ {
-					paramConstraints := c.collectConstraintsFromTypeSeen(pSig.ParameterTypes[i], aSig.ParameterTypes[i], seen)
-					constraints = append(constraints, paramConstraints...)
+				for i, p := range pSig.ParameterTypes {
+					a := parameterTypeAt(expanded, i)
+					if a == nil {
+						break
+					}
+					constraints = append(constraints, c.collectConstraintsFromTypeSeen(p, a, seen)...)
 				}
 				c.inferContra = !c.inferContra
 				// `(...a: A) => R` against `(x: number, y: string) => R`: A is

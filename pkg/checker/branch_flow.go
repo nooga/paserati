@@ -710,7 +710,13 @@ func writesOnlyByAssignment(node parser.Node, key string) bool {
 					ok = false
 				}
 			}
-		case *parser.ArrayDestructuringAssignment, *parser.ObjectDestructuringAssignment, *parser.ForOfStatement, *parser.ForInStatement:
+		case *parser.ForOfStatement, *parser.ForInStatement: // what its head writes
+			set := map[string]bool{}
+			markSyntacticWrite(set)(n)
+			if set[key] {
+				ok = false
+			}
+		case *parser.ArrayDestructuringAssignment, *parser.ObjectDestructuringAssignment:
 			set := map[string]bool{}
 			unionSyntacticWrites(set, n)
 			if set[key] {

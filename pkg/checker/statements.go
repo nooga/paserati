@@ -1626,9 +1626,7 @@ func (c *Checker) checkForOfStatement(node *parser.ForOfStatement) {
 
 		// Visit the body
 		if node.Body != nil {
-			c.loopDepth++
-			c.visit(node.Body)
-			c.loopDepth--
+			c.visitLoopBody(node.Body)
 		}
 	} else {
 		c.addError(node, "for...of statement missing iterable expression")
@@ -1767,9 +1765,7 @@ func (c *Checker) checkForInStatement(node *parser.ForInStatement) {
 
 		// Visit the body
 		if node.Body != nil {
-			c.loopDepth++
-			c.visit(node.Body)
-			c.loopDepth--
+			c.visitLoopBody(node.Body)
 		}
 	} else {
 		c.addError(node, "for...in statement missing object expression")

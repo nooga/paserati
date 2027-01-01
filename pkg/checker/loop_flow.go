@@ -240,6 +240,18 @@ func (c *Checker) currentTypeOfRef(key string) types.Type {
 	return c.declaredTypeOfRef(key)
 }
 
+// visitLoopBody checks the body of a for-of or for-in statement, whose end and
+// every continue go back to its head.
+func (c *Checker) visitLoopBody(body *parser.BlockStatement) {
+	target, headEnv := c.loopTarget(), c.env
+	c.loopDepth++
+	c.visit(body)
+	c.loopDepth--
+	c.env = c.afterBody(target, headEnv)
+	target.back = c.flowPointIn(target, false)
+	c.env = headEnv
+}
+
 // afterBody is the scope in which what follows a loop body is checked, the
 // update of a for statement or the condition of a do statement: head, with
 // what the end of the body and every continue leave.
