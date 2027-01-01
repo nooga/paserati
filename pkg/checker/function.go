@@ -484,23 +484,20 @@ func (c *Checker) contextualParameterTypes(expected types.Type, params []*parser
 		if arr, ok := sig.RestParameterType.(*types.ArrayType); ok {
 			restElem = arr.ElementType
 		}
+		if _, ok := sig.RestParameterType.(*types.TypeParameterType); ok && slices.ContainsFunc(params, func(p *parser.Parameter) bool { return defaultedParameter(p) && p.SourcePattern != nil }) {
+			// What a `...args: Args` still to be inferred gives.
+			restElem = types.Unknown
+		}
 	}
 	if n > len(sig.ParameterTypes) && restElem == nil {
 		return nil
-	}
-	declared := make([]*parser.Parameter, 0, n)
-	for _, p := range params {
-		if p != nil && !p.IsThis {
-			declared = append(declared, p)
-		}
 	}
 	out := make([]types.Type, 0, n)
 	for i := 0; i < n; i++ {
 		if i < len(sig.ParameterTypes) {
 			pt := sig.ParameterTypes[i]
-			// An optional parameter may be missing, unless this function
-			// gives it a default.
-			if c.rel.StrictNullChecks && i < len(sig.OptionalParams) && sig.OptionalParams[i] && pt != nil && declared[i].DefaultValue == nil {
+			// An optional parameter may be missing.
+			if c.rel.StrictNullChecks && i < len(sig.OptionalParams) && sig.OptionalParams[i] && pt != nil {
 				pt = types.NewUnionType(pt, types.Undefined)
 			}
 			out = append(out, pt)

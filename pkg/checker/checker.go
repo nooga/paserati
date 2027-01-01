@@ -725,7 +725,7 @@ type Checker struct {
 	// parameterProperties marks the properties synthesized from constructor
 	// parameter properties; overrideParamProperty is set while one is
 	// validated for its override modifier.
-	parameterProperties   map[*parser.PropertyDefinition]bool
+	parameterProperties   map[*parser.PropertyDefinition]*parser.Parameter
 	overrideParamProperty bool
 	selfImportValues      map[string]string  // local import name -> the file's own binding it reads
 	classNameNode         *parser.Identifier // class being declared, for diagnostics reported on its name
@@ -954,6 +954,15 @@ type Checker struct {
 	// runningReturns those whose is being inferred (see late_returns.go).
 	lateReturns    map[*types.Signature]*lateReturn
 	runningReturns []*lateReturn
+	// lateDefaults are the parameter lists with types still to be taken from
+	// defaults (see param_defaults.go), by their first type; lateDefaultOrder
+	// has those of the declarations being collected, and memberDefaults those
+	// of class members. memberSignature tells that the next function checked
+	// is a class member of which only the signature is wanted.
+	lateDefaults     map[*types.Type]*lateDefaults
+	lateDefaultOrder []*lateDefaults
+	memberDefaults   map[*parser.FunctionLiteral]*memberParameters
+	memberSignature  bool
 	// inferredEarly are the signatures whose return type was, and lateCallee
 	// the callee of the call being checked.
 	inferredEarly map[*types.Signature]bool
@@ -1626,7 +1635,7 @@ func (c *Checker) hoistVarLikeDeclarationsPass2(declarations []*parser.VarDeclar
 		// contextually typed by the annotation.
 		if funcLitInitializer, ok := initializer.(*parser.FunctionLiteral); ok && declaredType == nil {
 			debugPrintf("// [Checker Pass 2] Variable '%s' initialized with FunctionLiteral\n", varName.Value)
-			initialFuncSignature := c.resolveFunctionLiteralSignature(funcLitInitializer, globalEnv)
+			initialFuncSignature := c.resolveFunctionLiteralSignature(funcLitInitializer, globalEnv, true)
 			if initialFuncSignature == nil { // Handle resolution error
 				initialFuncSignature = &types.Signature{ // Default to Any signature on error
 					ParameterTypes: make([]types.Type, len(funcLitInitializer.Parameters)),
@@ -2494,6 +2503,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	// that were deferred during Pass 1. This ensures type predicate functions and
 	// other hoisted functions are available for narrowing in class methods.
 	c.deferMethodBodies = false
+	c.settleAllDefaults()
 	if len(c.lateReturns) > 0 {
 		// Queries of functions whose return types are inferred.
 		c.resolveDeferredTypeofMembers(false)
@@ -2714,7 +2724,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		// --- END NEW ---
 
 		// Check parameter default values against the declared types.
-		c.checkParameterDefaults(&FunctionCheckContext{Parameters: funcLit.Parameters}, funcSignature.ParameterTypes)
+		c.checkParameterDefaults(&FunctionCheckContext{Parameters: funcLit.Parameters, Body: funcLit.Body}, funcSignature.ParameterTypes)
 
 		// Define function itself within its scope for recursion (using initial signature)
 		if funcLit.Name != nil {
@@ -3341,7 +3351,7 @@ func (c *Checker) visit(node parser.Node) {
 			// Determine a preliminary type for the initializer if it's a function literal.
 			var preliminaryInitializerType types.Type = nil
 			if funcLit, ok := declarator.Value.(*parser.FunctionLiteral); ok {
-				prelimSig := c.resolveFunctionLiteralSignature(funcLit, c.env)
+				prelimSig := c.resolveFunctionLiteralSignature(funcLit, c.env, false)
 				if prelimSig == nil {
 					prelimSig = &types.Signature{
 						ParameterTypes: make([]types.Type, len(funcLit.Parameters)),
@@ -3520,7 +3530,7 @@ func (c *Checker) visit(node parser.Node) {
 			// declarations have no such pre-pass, so it must happen here too. ---
 			var preliminaryInitializerType types.Type = nil
 			if funcLit, ok := declarator.Value.(*parser.FunctionLiteral); ok {
-				prelimSig := c.resolveFunctionLiteralSignature(funcLit, c.env)
+				prelimSig := c.resolveFunctionLiteralSignature(funcLit, c.env, false)
 				if prelimSig == nil {
 					prelimSig = &types.Signature{
 						ParameterTypes: make([]types.Type, len(funcLit.Parameters)),
@@ -3670,7 +3680,7 @@ func (c *Checker) visit(node parser.Node) {
 			// Determine a preliminary type for the initializer if it's a function literal.
 			var preliminaryInitializerType types.Type = nil
 			if funcLit, ok := declarator.Value.(*parser.FunctionLiteral); ok {
-				prelimSig := c.resolveFunctionLiteralSignature(funcLit, c.env)
+				prelimSig := c.resolveFunctionLiteralSignature(funcLit, c.env, false)
 				if prelimSig == nil {
 					prelimSig = &types.Signature{
 						ParameterTypes: make([]types.Type, len(funcLit.Parameters)),
@@ -3987,7 +3997,7 @@ func (c *Checker) visit(node parser.Node) {
 				c.markVoidOnly(funcLit)
 
 				// Resolve the function type signature using the *current* (block) environment
-				funcSig := c.resolveFunctionLiteralSignature(funcLit, c.env)
+				funcSig := c.resolveFunctionLiteralSignature(funcLit, c.env, true)
 				if funcSig == nil {
 					debugPrintf("// [Checker Block Hoisting] WARNING: Failed to resolve signature for hoisted func '%s'. Defining as Any.\n", name)
 					if !c.env.Define(name, types.Any, false) {
@@ -4377,6 +4387,7 @@ func (c *Checker) visit(node parser.Node) {
 			typ = c.dependentType(node.Value, typ)
 			typ = c.resolveDeferredTypeofIndex(typ, true)
 
+			c.settleDefaults(typ)
 			typ = c.settleReturn(typ, c.lateCallee == parser.Expression(node))
 
 			// node is guaranteed non-nil here
@@ -4912,6 +4923,7 @@ func (c *Checker) visit(node parser.Node) {
 	case *parser.MemberExpression:
 		c.checkMemberExpression(node)
 		readAliases(node)
+		c.settleDefaults(node.GetComputedType())
 		if t := node.GetComputedType(); len(c.lateReturns) > 0 {
 			if settled := c.settleReturn(t, c.lateCallee == parser.Expression(node)); settled != t {
 				node.SetComputedType(settled)
@@ -5049,70 +5061,20 @@ func (c *Checker) visit(node parser.Node) {
 		paramTypes := make([]types.Type, len(node.Parameters))
 		optionalParams := make([]bool, len(node.Parameters))
 
-		// Create a temporary environment that will progressively accumulate parameters
-		// This allows later parameters to reference earlier ones in their default values
-		tempEnv := NewEnclosedEnvironment(c.env) // Create child environment
 		scope := c.functionSignatureScope(c.env, node.Parameters, node.RestParameter, node.ReturnTypeAnnotation)
-
+		defaults := c.newDefaultScope(c.env, node.Parameters, false)
 		for i, param := range node.Parameters {
-			var resolvedParamType types.Type
 			if param.TypeAnnotation != nil {
-				resolvedParamType = scope.resolve(param.TypeAnnotation)
+				paramTypes[i] = scope.resolve(param.TypeAnnotation)
+			} else if defaultedParameter(param) {
+				paramTypes[i] = defaults.typeOf(param)
 			}
-
-			// NEW: If no type annotation but has default value, infer type from default value
-			if resolvedParamType == nil && param.DefaultValue != nil {
-				// Use the temporary environment that includes previously defined parameters
-				originalEnv := c.env
-				c.env = tempEnv             // Use progressive environment that includes earlier parameters
-				c.visit(param.DefaultValue) // This will set the computed type
-				c.env = originalEnv         // Restore original environment
-
-				defaultValueType := param.DefaultValue.GetComputedType()
-				if defaultValueType != nil {
-					// Widen literal types for parameter inference (like let/const inference)
-					resolvedParamType = c.rel.GetWidenedType(defaultValueType)
-					if checkerDebug {
-						debugPrintf("// [Checker ShorthandMethod] Inferred parameter '%s' type from default value: %s -> %s\n",
-							param.Name.Value, defaultValueType.String(), resolvedParamType.String())
-					}
-				}
+			if paramTypes[i] == nil {
+				paramTypes[i] = types.Any // Default to Any if no annotation or resolution failed
 			}
-
-			if resolvedParamType == nil {
-				resolvedParamType = types.Any // Default to Any if no annotation or resolution failed
-			}
-			paramTypes[i] = resolvedParamType
-			scope.defineParam(param, resolvedParamType)
-
-			// Add this parameter to the temporary environment BEFORE checking its default value
-			// This way, the next parameter's default value can reference this parameter
-			tempEnv.Define(param.Name.Value, resolvedParamType, false) // false = not const
-
-			// Validate default value if present (skip if we already visited it for inference)
-			if param.DefaultValue != nil && param.TypeAnnotation != nil {
-				// Only validate if we had an explicit annotation (inference case already visited above)
-				// Use the temporary environment that includes previously defined parameters
-				originalEnv := c.env
-				c.env = tempEnv // Use progressive environment that includes earlier parameters
-				// The declared type is the default's contextual type: `path:
-				// readonly string[] = []` is not an unknown[].
-				c.visitWithContext(param.DefaultValue, &ContextualType{ExpectedType: resolvedParamType, IsContextual: true})
-				c.env = originalEnv // Restore original environment
-
-				defaultValueType := param.DefaultValue.GetComputedType()
-				if defaultValueType != nil && !c.assignableToFresh(param.DefaultValue, defaultValueType, resolvedParamType) {
-					var errNode parser.Node = param.DefaultValue
-					if param.Name != nil {
-						errNode = param.Name
-					}
-					c.reportNotAssignable(errNode, param.DefaultValue, defaultValueType, resolvedParamType, headAssign)
-				}
-			}
-
-			// Parameter is optional if explicitly marked OR has a default value
-			isOptional := param.Optional || (param.DefaultValue != nil)
-			optionalParams[i] = isOptional
+			scope.defineParam(param, paramTypes[i])
+			defaults.define(param, paramTypes[i])
+			optionalParams[i] = param.Optional || param.DefaultValue != nil
 		}
 
 		// Resolve return type annotation if present
@@ -5199,6 +5161,7 @@ func (c *Checker) visit(node parser.Node) {
 			}
 		}
 		// --- END NEW ---
+		c.checkParameterDefaults(&FunctionCheckContext{Parameters: node.Parameters, Body: node.Body}, paramTypes)
 
 		// 5. Visit method body
 		outerImplicitThis := c.implicitAnyThis

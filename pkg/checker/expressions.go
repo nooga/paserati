@@ -1140,7 +1140,7 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 
 		// Create preliminary function signatures for function properties
 		if funcLit, isFunctionLiteral := prop.Value.(*parser.FunctionLiteral); isFunctionLiteral {
-			preliminaryFuncSig := c.resolveFunctionLiteralSignature(funcLit, c.env)
+			preliminaryFuncSig := c.resolveFunctionLiteralSignature(funcLit, c.env, false)
 			if preliminaryFuncSig == nil {
 				preliminaryFuncSig = &types.Signature{
 					ParameterTypes: make([]types.Type, len(funcLit.Parameters)),
@@ -1161,18 +1161,18 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 			// Create preliminary function signature for shorthand methods
 			paramTypes := make([]types.Type, len(shorthandMethod.Parameters))
 			scope := c.functionSignatureScope(c.env, shorthandMethod.Parameters, nil, shorthandMethod.ReturnTypeAnnotation)
+			defaults := c.newDefaultScope(c.env, shorthandMethod.Parameters, false)
 			for i, param := range shorthandMethod.Parameters {
 				if param.TypeAnnotation != nil {
-					paramType := scope.resolve(param.TypeAnnotation)
-					scope.defineParam(param, paramType)
-					if paramType != nil {
-						paramTypes[i] = paramType
-					} else {
-						paramTypes[i] = types.Any
-					}
-				} else {
+					paramTypes[i] = scope.resolve(param.TypeAnnotation)
+					scope.defineParam(param, paramTypes[i])
+				} else if defaultedParameter(param) {
+					paramTypes[i] = defaults.typeOf(param)
+				}
+				if paramTypes[i] == nil {
 					paramTypes[i] = types.Any
 				}
+				defaults.define(param, paramTypes[i])
 			}
 
 			var returnType types.Type
@@ -1192,7 +1192,7 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 			// Create preliminary function signature for method definitions (getters/setters)
 			if methodDef.Value != nil {
 				funcLit := methodDef.Value // Already a *parser.FunctionLiteral
-				preliminaryFuncSig := c.resolveFunctionLiteralSignature(funcLit, c.env)
+				preliminaryFuncSig := c.resolveFunctionLiteralSignature(funcLit, c.env, false)
 				if preliminaryFuncSig == nil {
 					preliminaryFuncSig = &types.Signature{
 						ParameterTypes: make([]types.Type, len(funcLit.Parameters)),

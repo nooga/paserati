@@ -185,7 +185,10 @@ func (s *querySettler) object(obj *types.ObjectType, depth int) {
 					tp.Default = s.settle(tp.Default, depth+1)
 				}
 			}
-			sig.ParameterTypes, _ = s.all(sig.ParameterTypes, depth)
+			// In place: a default typed later is written to this very list.
+			if settled, changed := s.all(sig.ParameterTypes, depth); changed {
+				copy(sig.ParameterTypes, settled)
+			}
 			sig.ReturnType = s.settle(sig.ReturnType, depth+1)
 			sig.RestParameterType = s.settle(sig.RestParameterType, depth+1)
 		}

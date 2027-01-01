@@ -75,7 +75,7 @@ func (c *Checker) reportMembersNotAssignable(className, baseName string, body *p
 	}
 
 	for _, prop := range body.Properties {
-		check(prop.Key, prop.IsStatic, prop.IsPrivate, prop.Optional, c.parameterProperties[prop])
+		check(prop.Key, prop.IsStatic, prop.IsPrivate, prop.Optional, c.parameterProperties[prop] != nil)
 	}
 	for _, method := range body.Methods {
 		if method.Kind == "constructor" {
