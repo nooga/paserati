@@ -78,7 +78,7 @@ func TestRealmFollowsGlobalObject(t *testing.T) {
 			{in, `(() => { "use strict"; try { ro = 2 } catch (e) { return e.name } })()`, "TypeError"}}},
 		{"not extensible", []step{
 			{out, `Object.preventExtensions(sandbox); 0`, "0"}, {in, `y = 1; typeof y + "," + ("y" in globalThis)`, "undefined,false"},
-			{in, `(() => { "use strict"; try { y = 2 } catch (e) { return e.name } })()`, "TypeError"},
+			{in, `(() => { "use strict"; try { y = 2 } catch (e) { return e.name } })()`, "ReferenceError"},
 			{in, `seen = 4; seen`, "4"}, {in, `let z = 1; z`, "1"}}},
 		{"builtins", []step{
 			{in, `[typeof Array, typeof globalThis.Array, "Array" in globalThis, [] instanceof Array].join()`, "function,function,true,true"},

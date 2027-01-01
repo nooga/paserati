@@ -5,8 +5,7 @@ interface Config<T extends Types> { $types: T }
 function shape<TRoot extends Types>(o: { config: Config<TRoot>; ctx: TRoot["ctx"] | undefined }): number {
   return 1;
 }
-declare let anyConfig: Config<any>;
-anyConfig = { $types: { ctx: {} } };
+const anyConfig: Config<any> = { $types: { ctx: {} } };
 function f<C>(ctx: C | undefined) {
   return shape({ config: anyConfig, ctx });
 }

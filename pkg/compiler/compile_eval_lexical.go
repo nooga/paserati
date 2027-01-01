@@ -15,7 +15,7 @@ import (
 // lexicalDeclNames lists the let/const/class names a statement list declares
 // directly (not inside nested blocks).
 func lexicalDeclNames(stmts []parser.Statement) []string {
-	names := collectLetConstDeclarations(stmts)
+	names, _ := collectLetConstDeclarations(stmts)
 	return append(names, collectClassDeclarations(stmts)...)
 }
 

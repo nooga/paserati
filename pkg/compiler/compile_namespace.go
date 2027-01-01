@@ -51,7 +51,7 @@ func (c *Compiler) compileNamespaceDeclaration(node *parser.NamespaceDeclaration
 			// the global first because OpGetGlobal throws ReferenceError for an
 			// unbound name.
 			c.emitMakeEmptyObject(tempReg, line)
-			c.emitSetGlobal(globalIdx, tempReg, line)
+			c.emitDeclareAndSetGlobal(globalIdx, nsName, tempReg, line)
 		} else {
 			// Merging an existing namespace declaration: keep the existing
 			// object if truthy, otherwise replace with {}.

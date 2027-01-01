@@ -13223,28 +13223,14 @@ startExecution:
 				goto reloadFrame
 			}
 
-			// Writable check: assignment to a non-writable global (e.g. NaN,
-			// Infinity, undefined) throws TypeError in strict mode and is a
-			// silent no-op in sloppy mode, per ECMAScript Set/PutValue
-			// semantics (real Node: `NaN = 1` leaves NaN unchanged in
-			// sloppy mode but throws under "use strict" - #440 follow-up).
-			isStrictForWritable := function != nil && function.Chunk != nil && function.Chunk.IsStrict
+			// A const, and NaN, Infinity and undefined.
 			if !vm.heap.IsWritable(int(globalIdx)) {
-				if isStrictForWritable {
-					frame.ip = ip
-					varName := vm.heap.GetNameByIndex(int(globalIdx))
-					if varName == "" {
-						varName = fmt.Sprintf("<index %d>", globalIdx)
-					}
-					vm.ThrowTypeError(fmt.Sprintf("Cannot assign to read only property '%s'", varName))
-					if vm.unwinding {
-						return InterpretRuntimeError, Undefined
-					}
+				switch vm.storeReadOnlyGlobal(frame, ip, int(globalIdx), function.Chunk.IsStrict) {
+				case storeReload:
 					goto reloadFrame
+				case storeExit:
+					return InterpretRuntimeError, Undefined
 				}
-				// Sloppy mode: the RHS (register srcReg) has already been
-				// evaluated, so any side effects already happened - the
-				// store itself is simply discarded.
 				continue
 			}
 
@@ -13254,7 +13240,7 @@ startExecution:
 			// An empty slot: the name may still be a property of the global
 			// object, or have to become one.
 			if !heapExists {
-				switch vm.storeUnboundGlobal(frame, ip, int(globalIdx), value, function.Chunk) {
+				switch vm.storeUnboundGlobal(frame, ip, int(globalIdx), value, function.Chunk, false) {
 				case storeReload:
 					goto reloadFrame
 				case storeExit:
@@ -13290,7 +13276,7 @@ startExecution:
 			// NO TDZ check - this is the declaration initializing the variable
 			value := registers[srcReg]
 			if vm.heap.follows != nil && !vm.heap.isLexical(int(globalIdx)) && !function.Chunk.IsModule {
-				switch vm.storeUnboundGlobal(frame, ip, int(globalIdx), value, function.Chunk) {
+				switch vm.storeUnboundGlobal(frame, ip, int(globalIdx), value, function.Chunk, true) {
 				case storeReload:
 					goto reloadFrame
 				case storeExit:
@@ -13304,8 +13290,8 @@ startExecution:
 			// a top-level `let undefined = 42` shadowing the real, normally
 			// non-writable `undefined`, see #440 follow-up). Reset writability
 			// so later plain assignments to this slot aren't still governed by
-			// the shadowed binding's read-only flag.
-			_ = vm.heap.SetWritable(int(globalIdx), true) // globalIdx is always in range here
+			// the shadowed binding's read-only flag - but by its own, if it is a const.
+			_ = vm.heap.SetWritable(int(globalIdx), !vm.heap.isConstant(int(globalIdx))) // globalIdx is always in range here
 			vm.setGlobalInTable(globalIdx, value)
 
 		// --- Register Spilling Support ---
@@ -16546,8 +16532,25 @@ startExecution:
 			vm.popPrivateEnv()
 
 		case OpDeclareLexical:
-			vm.declareLexical(int(uint16(code[ip])<<8 | uint16(code[ip+1])))
+			vm.declareLexical(int(uint16(code[ip])<<8|uint16(code[ip+1])), false)
 			ip += 2
+
+		case OpDeclareConst:
+			vm.declareLexical(int(uint16(code[ip])<<8|uint16(code[ip+1])), true)
+			ip += 2
+
+		case OpHasGlobal:
+			destReg := code[ip]
+			globalIdx := int(uint16(code[ip+1])<<8 | uint16(code[ip+2]))
+			ip += 3
+			has, outcome := vm.hasGlobal(frame, ip, globalIdx)
+			switch outcome {
+			case storeReload:
+				goto reloadFrame
+			case storeExit:
+				return InterpretRuntimeError, Undefined
+			}
+			registers[destReg] = BooleanValue(has)
 
 		case OpDeclareGlobal:
 			globalIdx := int(uint16(code[ip])<<8 | uint16(code[ip+1]))

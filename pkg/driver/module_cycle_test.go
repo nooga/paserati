@@ -19,8 +19,6 @@ func TestModuleCycleBindings(t *testing.T) {
 	// The errors are the same, but not all are worded the same.
 	want := regexp.MustCompile(`(ns .*ReferenceError: )(\w+) is not defined`).ReplaceAllString(string(node), "${1}Cannot access '${2}' before initialization")
 	want = strings.NewReplacer(
-		"assign => TypeError: Assignment to constant variable.", "assign => TypeError: Assignment to constant variable 'a'",
-		"assign var => TypeError: Assignment to constant variable.", "assign var => TypeError: Assignment to constant variable 'v'",
 		"Cannot assign to property 'a' of [object Module]", "Cannot assign to read only property 'a' of object '[object Module]'",
 	).Replace(want)
 

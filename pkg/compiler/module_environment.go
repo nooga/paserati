@@ -38,14 +38,22 @@ func (c *Compiler) declareModuleNamespace(slot int, module string) {
 
 // declareUninitializedGlobal puts a top-level let, const or class in its
 // temporal dead zone.
-func (c *Compiler) declareUninitializedGlobal(slot uint16) {
+func (c *Compiler) declareUninitializedGlobal(slot uint16, constant bool) {
 	if env := c.chunk.ModuleEnv; env != nil {
 		env.Uninitialized = append(env.Uninitialized, slot)
+		if constant {
+			env.Constants = append(env.Constants, slot)
+		}
 		if !env.Shared {
 			return
 		}
 	}
-	c.declareLexicalGlobal(slot)
+	if constant {
+		c.emitOpCode(vm.OpDeclareConst, 0)
+		c.emitUint16(slot)
+	} else {
+		c.declareLexicalGlobal(slot)
+	}
 	reg := c.regAlloc.Alloc()
 	c.emitLoadUninitialized(reg, 0)
 	c.emitSetGlobalInit(slot, reg, 0)

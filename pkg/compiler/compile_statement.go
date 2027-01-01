@@ -2576,8 +2576,9 @@ func (c *Compiler) compileForInStatementLabeled(node *parser.ForInStatement, lab
 				// Define a function/global-scoped binding (var semantics)
 				// - unless the name already has a global slot, including this module's
 				// own not-yet-compiled top-level declaration (see unresolvedGlobalKey),
-				// which is assigned in place rather than shadowed (#192).
-				if key := c.unresolvedGlobalKey(target.Value); c.enclosing != nil && c.GlobalExists(key) {
+				// which is assigned in place rather than shadowed (#192). Strict
+				// code defines nothing: the store throws if there is no such global.
+				if key := c.unresolvedGlobalKey(target.Value); c.chunk.IsStrict || c.enclosing != nil && c.GlobalExists(key) {
 					c.emitSetGlobal(c.GetOrAssignGlobalIndex(key), currentKeyReg, node.Token.Line)
 				} else if c.enclosing == nil {
 					idx := c.GetOrAssignGlobalIndex(c.moduleGlobalKey(target.Value))

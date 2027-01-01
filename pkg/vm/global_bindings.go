@@ -358,26 +358,26 @@ const (
 )
 
 // storeUnboundGlobal assigns to the global at slot idx, which is empty, as an
-// identifier assignment does. It is kept out of run() so its locals don't grow
+// identifier assignment does, or as a declaration (declares) does. It is kept out of run() so its locals don't grow
 // the dispatch loop's frame.
 //
 //go:noinline
-func (vm *VM) storeUnboundGlobal(frame *CallFrame, ip, idx int, value Value, chunk *Chunk) storeOutcome {
+func (vm *VM) storeUnboundGlobal(frame *CallFrame, ip, idx int, value Value, chunk *Chunk, declares bool) storeOutcome {
 	frame.ip = ip
 	g := vm.GlobalObject
 	readFromObject := vm.globalsFromGlobalObject[uint16(idx)]
-	// ECMA-262 9.1.1.2.5 SetMutableBinding: in strict code a binding that was
-	// there when it was read and is gone now (its getter deleted it) is a
-	// ReferenceError. HasBinding of the global object is [[HasProperty]], so
-	// an inherited property (bare hasOwnProperty, #246) counts.
-	if chunk.IsStrict && readFromObject && g != nil {
-		_, fallback := vm.heap.fallbackGlobal(idx)
-		if name := vm.heap.GetNameByIndex(idx); name != "" && !fallback && !g.Has(name) {
-			vm.ThrowReferenceError("Cannot assign to deleted binding '" + name + "' in strict mode")
-			if vm.unwinding {
-				return storeExit
-			}
-			return storeReload
+	// Strict code cannot make a global by assigning to it, nor assign to one
+	// that is gone since it was read (ECMA-262 9.1.1.2.5 SetMutableBinding).
+	// The slot says nothing: any mention of the name in an earlier script has
+	// reserved it.
+	if chunk.IsStrict && !declares {
+		has, outcome := vm.hasGlobal(frame, ip, idx)
+		if outcome == storeContinue && !has {
+			vm.ThrowReferenceError(bareGlobalName(vm.heap.GetNameByIndex(idx)) + " is not defined")
+			return vm.afterThrow()
+		}
+		if outcome != storeContinue {
+			return outcome
 		}
 	}
 	vm.helperCallDepth++
@@ -413,6 +413,51 @@ func (vm *VM) storeUnboundGlobal(frame *CallFrame, ip, idx int, value Value, chu
 		vm.mirrorGlobalVar(idx, vm.heap.GetNameByIndex(idx), true)
 	}
 	return storeContinue
+}
+
+// hasGlobal reports whether the global at slot idx exists: HasBinding of the
+// global environment. HasBinding of the global object is [[HasProperty]], so an
+// inherited property (bare hasOwnProperty, #246) counts. The slot of a module's
+// own binding is that binding, whether or not it is in use yet.
+//
+//go:noinline
+func (vm *VM) hasGlobal(frame *CallFrame, ip, idx int) (bool, storeOutcome) {
+	if vm.heap.IsInitialized(idx) {
+		return true, storeContinue
+	}
+	name := vm.heap.GetNameByIndex(idx)
+	if name == "" || strings.Contains(name, "\x00") || vm.GlobalObject == nil {
+		return true, storeContinue
+	}
+	if _, ok := vm.heap.fallbackGlobal(idx); ok {
+		return true, storeContinue
+	}
+	frame.ip = ip
+	vm.helperCallDepth++
+	has, err := vm.hasPropertyNamed(NewValueFromPlainObject(vm.GlobalObject), name)
+	vm.helperCallDepth--
+	return has, vm.settleHelper(err)
+}
+
+// storeReadOnlyGlobal is an assignment to the global at slot idx, which is not
+// writable: a const always refuses it, a property only in strict code.
+//
+//go:noinline
+func (vm *VM) storeReadOnlyGlobal(frame *CallFrame, ip, idx int, strict bool) storeOutcome {
+	frame.ip = ip
+	switch {
+	case vm.heap.isConstant(idx):
+		vm.ThrowTypeError("Assignment to constant variable.")
+	case strict:
+		name := vm.heap.GetNameByIndex(idx)
+		if name == "" {
+			name = fmt.Sprintf("<index %d>", idx)
+		}
+		vm.ThrowTypeError(fmt.Sprintf("Cannot assign to read only property '%s'", name))
+	default:
+		return storeContinue
+	}
+	return vm.afterThrow()
 }
 
 // bareGlobalName is the name the program uses for the heap name of a global,

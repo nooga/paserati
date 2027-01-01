@@ -122,7 +122,7 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 		isUpvalue        bool
 		upvalueIndex     uint16   // 16-bit to support large closures (up to 65535 upvalues)
 		isGlobal         bool     // Track if this is a global variable
-		strictPreHas     Register // `name in globalThis` taken before the RHS (plain `=` only)
+		strictPreHas     Register // whether the global existed before the RHS (plain `=` only)
 		strictCheckedSet string   // non-empty: strict store to a global unknown at compile time; check it still exists
 		globalIdx        uint16   // Direct global index instead of name constant index
 		isCallerLocal    bool     // Track if this is a caller's local (for direct eval)
@@ -356,7 +356,7 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 							if node.Operator == "=" {
 								identInfo.strictPreHas = c.regAlloc.Alloc()
 								tempRegs = append(tempRegs, identInfo.strictPreHas)
-								c.emitGlobalHasBinding(identInfo.strictPreHas, lhsNode.Value, line)
+								c.emitHasGlobal(identInfo.strictPreHas, c.GetOrAssignGlobalIndex(globalKey), line)
 							}
 						}
 						// Either non-strict mode or existing global: treat as global assignment
@@ -386,7 +386,7 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 						if node.Operator == "=" {
 							identInfo.strictPreHas = c.regAlloc.Alloc()
 							tempRegs = append(tempRegs, identInfo.strictPreHas)
-							c.emitGlobalHasBinding(identInfo.strictPreHas, lhsNode.Value, line)
+							c.emitHasGlobal(identInfo.strictPreHas, c.GetOrAssignGlobalIndex(globalKey), line)
 						}
 					}
 					// Either non-strict mode or existing global: treat as global assignment
@@ -1626,13 +1626,12 @@ func (c *Compiler) compileArrayDestructuringAssignment(node *parser.ArrayDestruc
 						}
 					} else if c.isImportBinding(targetNode.Value) {
 						c.emitConstAssignmentError(targetNode.Value, line)
-					} else if key := c.unresolvedGlobalKey(targetNode.Value); c.chunk.IsStrict && !c.GlobalExists(key) {
-						c.emitStrictUnresolvableReferenceError(targetNode.Value, line)
 					} else {
-						// Implicit global in non-strict, or an existing global slot -
+						// Implicit global in non-strict, or an existing global -
 						// including this module's own not-yet-compiled top-level
-						// declaration (see unresolvedGlobalKey, #192).
-						globalIdx := c.GetOrAssignGlobalIndex(key)
+						// declaration (see unresolvedGlobalKey, #192). The store
+						// throws in strict code if there is none.
+						globalIdx := c.GetOrAssignGlobalIndex(c.unresolvedGlobalKey(targetNode.Value))
 						c.emitSetGlobal(globalIdx, restArrayReg, line)
 					}
 
@@ -1893,12 +1892,8 @@ func (c *Compiler) compileIdentifierAssignment(identTarget *parser.Identifier, v
 		// has a global slot (including this module's own not-yet-compiled
 		// top-level declaration, see unresolvedGlobalKey) is resolvable and is
 		// assigned like compileAssignmentExpression does for `x = v` (#192).
+		// In strict code the store throws if there is no such global.
 		globalKey := c.unresolvedGlobalKey(identTarget.Value)
-		if c.chunk.IsStrict && !c.GlobalExists(globalKey) {
-			c.emitStrictUnresolvableReferenceError(identTarget.Value, line)
-			return nil
-		}
-		// Non-strict mode or existing global: treat as global assignment
 		globalIdx := c.GetOrAssignGlobalIndex(globalKey)
 		c.emitSetGlobal(globalIdx, valueReg, line)
 		return nil

@@ -263,6 +263,14 @@ const (
 	// OpDeclareLexical makes a global slot a new binding of the declarative
 	// record: not a property of the global object. Its value is undefined.
 	OpDeclareLexical OpCode = 223 // GlobalIdx(16bit)
+
+	// OpDeclareConst is OpDeclareLexical for a const, which only its own
+	// declaration (OpSetGlobalInit) can set.
+	OpDeclareConst OpCode = 224 // GlobalIdx(16bit)
+
+	// OpHasGlobal is HasBinding of the global environment, for a name that
+	// strict code is about to assign to.
+	OpHasGlobal OpCode = 225 // Rx GlobalIdx(16bit): Rx = the global exists
 	// --- END NEW ---
 
 	// --- NEW: Array Slice Support for Rest Elements ---
@@ -707,6 +715,10 @@ func (op OpCode) String() string {
 		return "OpDeclareGlobal"
 	case OpDeclareLexical:
 		return "OpDeclareLexical"
+	case OpDeclareConst:
+		return "OpDeclareConst"
+	case OpHasGlobal:
+		return "OpHasGlobal"
 	case OpPushPrivateEnv:
 		return "OpPushPrivateEnv"
 	case OpPopPrivateEnv:
@@ -1605,13 +1617,20 @@ func (c *Chunk) disassembleInstruction(builder *strings.Builder, offset int) int
 		return offset + 3
 	case OpPopPrivateEnv:
 		return c.simpleInstruction(builder, "OpPopPrivateEnv", offset)
-	case OpDeclareLexical:
+	case OpDeclareLexical, OpDeclareConst:
 		if offset+2 >= len(c.Code) {
-			builder.WriteString("OpDeclareLexical (missing operand)\n")
+			builder.WriteString(instruction.String() + " (missing operand)\n")
 			return offset + 1
 		}
-		builder.WriteString(fmt.Sprintf("%-16s G%d\n", "OpDeclareLexical", uint16(c.Code[offset+1])<<8|uint16(c.Code[offset+2])))
+		builder.WriteString(fmt.Sprintf("%-16s G%d\n", instruction.String(), uint16(c.Code[offset+1])<<8|uint16(c.Code[offset+2])))
 		return offset + 3
+	case OpHasGlobal:
+		if offset+3 >= len(c.Code) {
+			builder.WriteString("OpHasGlobal (missing operands)\n")
+			return offset + 1
+		}
+		builder.WriteString(fmt.Sprintf("%-16s R%d, G%d\n", "OpHasGlobal", c.Code[offset+1], uint16(c.Code[offset+2])<<8|uint16(c.Code[offset+3])))
+		return offset + 4
 	case OpDeclareGlobal:
 		if offset+6 >= len(c.Code) {
 			builder.WriteString("OpDeclareGlobal (missing operands)\n")

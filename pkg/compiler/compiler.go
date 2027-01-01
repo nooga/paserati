@@ -226,15 +226,21 @@ func collectVarDeclarations(stmts []parser.Statement) []string {
 // This is used for TDZ (Temporal Dead Zone) - let/const must be initialized with the
 // Uninitialized marker at script start, and only get their actual value when the declaration
 // line is executed. Accessing them before declaration triggers a ReferenceError.
-func collectLetConstDeclarations(stmts []parser.Statement) []string {
-	var names []string
+func collectLetConstDeclarations(stmts []parser.Statement) (names []string, consts map[string]bool) {
+	consts = make(map[string]bool)
 	seen := make(map[string]bool)
 
+	markConsts := func(from int) {
+		for _, name := range names[from:] {
+			consts[name] = true
+		}
+	}
 	var visit func(stmt parser.Statement)
 	visit = func(stmt parser.Statement) {
 		if stmt == nil {
 			return
 		}
+		n := len(names)
 		switch s := stmt.(type) {
 		case *parser.LetStatement:
 			// EVERY declarator, not just the first. s.Name is the legacy
@@ -248,16 +254,23 @@ func collectLetConstDeclarations(stmts []parser.Statement) []string {
 		case *parser.ConstStatement:
 			if !s.Declare {
 				parser.CollectDeclaredNames(s, seen, &names)
+				markConsts(n)
 			}
 		case *parser.ObjectDestructuringDeclaration:
 			// let/const destructuring
 			if s.Token.Literal == "let" || s.Token.Literal == "const" {
 				collectDestructuringNames(s.Properties, s.RestProperty, seen, &names)
+				if s.Token.Literal == "const" {
+					markConsts(n)
+				}
 			}
 		case *parser.ArrayDestructuringDeclaration:
 			// let/const destructuring
 			if s.Token.Literal == "let" || s.Token.Literal == "const" {
 				collectArrayDestructuringNames(s.Elements, seen, &names)
+				if s.Token.Literal == "const" {
+					markConsts(n)
+				}
 			}
 		case *parser.DeclarationGroup:
 			for _, inner := range s.Declarations {
@@ -277,7 +290,7 @@ func collectLetConstDeclarations(stmts []parser.Statement) []string {
 	for _, stmt := range stmts {
 		visit(stmt)
 	}
-	return names
+	return names, consts
 }
 
 // collectClassDeclarations collects the names of this module's own top-level
@@ -1332,7 +1345,7 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 		}
 		// Pre-register let/const declarations (except for eval which has different scoping)
 		if !c.isIndirectEval && c.callerScopeDesc == nil {
-			letConstNames := collectLetConstDeclarations(program.Statements)
+			letConstNames, _ := collectLetConstDeclarations(program.Statements)
 			for _, name := range letConstNames {
 				c.GetOrAssignGlobalIndex(c.moduleGlobalKey(name))
 			}
@@ -1549,7 +1562,7 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 			} else if !moduleGoal {
 				c.emitDeclareGlobal(globalIdx, name, vm.DeclareGlobalFunction, closureReg, funcLit.Token.Line)
 			} else {
-				c.emitSetGlobal(globalIdx, closureReg, funcLit.Token.Line)
+				c.emitSetGlobalInit(globalIdx, closureReg, funcLit.Token.Line)
 			}
 
 			// 6. Mark as non-configurable (DontDelete) only for true top-level function declarations,
@@ -1633,7 +1646,7 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 	if c.enclosing == nil {
 		isEvalTopLevel := c.isIndirectEval || c.callerScopeDesc != nil
 		if !isEvalTopLevel {
-			letConstNames := collectLetConstDeclarations(program.Statements)
+			letConstNames, consts := collectLetConstDeclarations(program.Statements)
 			debugPrintf("[Compile] TDZ hoisting %d top-level let/const declarations\n", len(letConstNames))
 			for _, name := range letConstNames {
 				// Skip if already defined (e.g., by a hoisted function with the same name - error in strict mode but allowed in sloppy)
@@ -1652,13 +1665,13 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 				// `let undefined = 42`, #440 follow-up). The TDZ guard itself
 				// keys off the Uninitialized sentinel value, not the
 				// writable flag, so resetting writability here is harmless.
-				c.declareUninitializedGlobal(globalIdx)
+				c.declareUninitializedGlobal(globalIdx, consts[name])
 				debugPrintf("[Compile TDZHoist] TDZ hoisted let/const '%s' at global index %d\n", name, globalIdx)
 			}
 			// Classes too. Their names stay out of the symbol table until the
 			// declaration is compiled (see the pre-registration above).
 			for _, name := range collectClassDeclarations(program.Statements) {
-				c.declareUninitializedGlobal(c.GetOrAssignGlobalIndex(c.moduleGlobalKey(name)))
+				c.declareUninitializedGlobal(c.GetOrAssignGlobalIndex(c.moduleGlobalKey(name)), false)
 			}
 		} else {
 			// Eval code creates its own fresh lexical Environment Record for let/const
@@ -5369,7 +5382,7 @@ func (c *Compiler) compileExportNamedDeclaration(node *parser.ExportNamedDeclara
 						nsReg := c.regAlloc.Alloc()
 						c.emitEvalModule(importRef.SourceModule, node.Token)
 						c.emitCreateNamespace(nsReg, importRef.SourceModule, node.Token.Line)
-						c.emitSetGlobal(uint16(globalIdx), nsReg, node.Token.Line)
+						c.emitSetGlobalInit(uint16(globalIdx), nsReg, node.Token.Line)
 						c.regAlloc.Free(nsReg)
 
 						debugPrintf("// [Compiler] Exported namespace import: %s as %s from %s\n", localName, exportName, importRef.SourceModule)
@@ -5527,7 +5540,7 @@ func (c *Compiler) compileExportAllDeclaration(node *parser.ExportAllDeclaration
 		nsReg := c.regAlloc.Alloc()
 		c.emitEvalModule(sourceModule, node.Token)
 		c.emitCreateNamespace(nsReg, sourceModule, node.Token.Line)
-		c.emitSetGlobal(uint16(globalIdx), nsReg, node.Token.Line)
+		c.emitSetGlobalInit(uint16(globalIdx), nsReg, node.Token.Line)
 		c.regAlloc.Free(nsReg)
 
 		debugPrintf("// [Compiler] Bound namespace export '%s' from '%s'\n", nsName, sourceModule)
@@ -5878,7 +5891,7 @@ func (c *Compiler) emitImportResolve(destReg Register, importName string, line i
 			c.emitCreateNamespace(destReg, importRef.SourceModule, line)
 			// Also store it in the global for future access
 			if importRef.GlobalIndex != -1 {
-				c.emitSetGlobal(uint16(importRef.GlobalIndex), destReg, line)
+				c.emitSetGlobalInit(uint16(importRef.GlobalIndex), destReg, line)
 			}
 		} else {
 			// Named and default imports always read the per-module export
@@ -6435,7 +6448,7 @@ func (c *Compiler) compileClassExpression(node *parser.ClassDeclaration, hint Re
 			// instead of a plain `class Named {}` declaration.
 			globalIdx := c.GetOrAssignGlobalIndex(c.moduleGlobalKey(node.Name.Value))
 			c.currentSymbolTable.DefineGlobal(node.Name.Value, globalIdx)
-			c.emitSetGlobal(globalIdx, constructorReg, node.Token.Line)
+			c.emitDeclareAndSetGlobal(globalIdx, node.Name.Value, constructorReg, node.Token.Line)
 			debugPrintf("// DEBUG compileClassExpression: Defined global class '%s' at index %d\n", node.Name.Value, globalIdx)
 		} else {
 			// Local class - define in local scope
