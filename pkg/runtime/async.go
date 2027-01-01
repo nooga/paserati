@@ -54,7 +54,7 @@ type AsyncRuntime interface {
 	RunMacrotasks() bool
 
 	// ScheduleTimer schedules a timer callback after delay. delay < 0 is treated as 0.
-	// Timer expiry goroutines only mark the timer due; callbacks run on the drain thread.
+	// Expiry only marks the timer due; callbacks run on the drain thread.
 	ScheduleTimer(delay time.Duration, callback func()) (id uint64)
 
 	// ScheduleUnrefTimer is ScheduleTimer's "doesn't keep the process alive"
@@ -67,7 +67,8 @@ type AsyncRuntime interface {
 	// justify waiting.
 	ScheduleUnrefTimer(delay time.Duration, callback func()) (id uint64)
 
-	// CancelTimer cancels a scheduled timer before it fires.
+	// CancelTimer cancels a scheduled timer before it fires, and releases
+	// what was waiting for its deadline.
 	CancelTimer(id uint64)
 
 	// RunDueTimers runs callbacks for timers that have expired.
@@ -90,6 +91,9 @@ type timerEntry struct {
 	id       uint64
 	deadline time.Time
 	callback func()
+	// expiry marks the entry due at its deadline. It needs no goroutine while
+	// it waits, and whoever takes the entry out of rt.timers stops it.
+	expiry *time.Timer
 	// unref: see ScheduleUnrefTimer. Only affects whether this entry counts
 	// toward hasPendingWorkLocked/HasPendingTimers while still pending -
 	// once it's due, it runs like any other timer regardless of this flag.
@@ -166,7 +170,9 @@ func (rt *DefaultAsyncRuntime) Reset() {
 	rt.nextTicks = make([]func(), 0, 16)
 	rt.macrotasks = make([]func(), 0, 16)
 	rt.dueTimers = make([]*timerEntry, 0, 8)
-	rt.timers = make(map[uint64]*timerEntry)
+	for id := range rt.timers {
+		rt.takeTimerLocked(id)
+	}
 	rt.nextTimerID = 0
 	rt.pendingExternal = 0
 	rt.signalWaitersLocked()
@@ -289,35 +295,41 @@ func (rt *DefaultAsyncRuntime) scheduleTimer(delay time.Duration, callback func(
 	rt.mu.Lock()
 	rt.nextTimerID++
 	id := rt.nextTimerID
-	deadline := time.Now().Add(delay)
-	rt.timers[id] = &timerEntry{
+	entry := &timerEntry{
 		id:       id,
-		deadline: deadline,
+		deadline: time.Now().Add(delay),
 		callback: callback,
 		unref:    unref,
 	}
+	entry.expiry = time.AfterFunc(delay, func() { rt.timerExpired(entry) })
+	rt.timers[id] = entry
 	rt.signalWaitersLocked()
 	rt.mu.Unlock()
-
-	go rt.timerExpiryGoroutine(id, delay)
 	return id
 }
 
-func (rt *DefaultAsyncRuntime) timerExpiryGoroutine(id uint64, delay time.Duration) {
-	if delay > 0 {
-		time.Sleep(delay)
-	}
-
+// timerExpired marks a timer due, unless it was taken out of rt.timers after
+// its expiry had already started. The entry is compared, not just its id: ids
+// start over after Reset.
+func (rt *DefaultAsyncRuntime) timerExpired(entry *timerEntry) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-
-	entry, ok := rt.timers[id]
-	if !ok {
+	if rt.timers[entry.id] != entry {
 		return
 	}
-	delete(rt.timers, id)
-	rt.dueTimers = append(rt.dueTimers, entry)
+	rt.dueTimers = append(rt.dueTimers, rt.takeTimerLocked(entry.id))
 	rt.signalWaitersLocked()
+}
+
+// takeTimerLocked removes a waiting timer and stops its expiry. It returns
+// nil if no timer with that id is waiting.
+func (rt *DefaultAsyncRuntime) takeTimerLocked(id uint64) *timerEntry {
+	entry := rt.timers[id]
+	if entry != nil {
+		delete(rt.timers, id)
+		entry.expiry.Stop()
+	}
+	return entry
 }
 
 // CancelTimer cancels a scheduled timer before it fires, including timers
@@ -325,7 +337,7 @@ func (rt *DefaultAsyncRuntime) timerExpiryGoroutine(id uint64, delay time.Durati
 func (rt *DefaultAsyncRuntime) CancelTimer(id uint64) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	delete(rt.timers, id)
+	rt.takeTimerLocked(id)
 	if len(rt.dueTimers) > 0 {
 		kept := rt.dueTimers[:0]
 		for _, e := range rt.dueTimers {
@@ -346,16 +358,14 @@ func (rt *DefaultAsyncRuntime) CancelTimer(id uint64) {
 // RunDueTimers runs callbacks for timers that have expired.
 //
 // Timers run in deadline order, FIFO among equal deadlines, like Node and
-// browsers (#564). Expiry goroutines wake in arbitrary order, so timers
-// already past their deadline are swept in here too rather than waiting
-// for their goroutine to append them.
+// browsers (#564). Their expiries run in arbitrary order, so timers already
+// past their deadline are swept in here too rather than waiting for theirs.
 func (rt *DefaultAsyncRuntime) RunDueTimers() bool {
 	rt.mu.Lock()
 	now := time.Now()
 	for id, entry := range rt.timers {
 		if !entry.deadline.After(now) {
-			delete(rt.timers, id)
-			rt.dueTimers = append(rt.dueTimers, entry)
+			rt.dueTimers = append(rt.dueTimers, rt.takeTimerLocked(id))
 		}
 	}
 	entries := rt.dueTimers
@@ -458,8 +468,7 @@ func (rt *DefaultAsyncRuntime) promoteDueTimersLocked() bool {
 	promoted := false
 	for id, entry := range rt.timers {
 		if !entry.deadline.After(now) {
-			delete(rt.timers, id)
-			rt.dueTimers = append(rt.dueTimers, entry)
+			rt.dueTimers = append(rt.dueTimers, rt.takeTimerLocked(id))
 			promoted = true
 		}
 	}
