@@ -394,6 +394,7 @@ func (c *Compiler) emitDynamicImport(dest Register, specifierReg Register, optio
 
 // emitGetArguments emits OpGetArguments to create arguments object from current function arguments
 func (c *Compiler) emitGetArguments(dest Register, line int) {
+	c.noteArguments()
 	c.emitOpCode(vm.OpGetArguments, line)
 	c.emitByte(byte(dest))
 }

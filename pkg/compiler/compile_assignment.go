@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/nooga/paserati/pkg/errors"
 	"github.com/nooga/paserati/pkg/lexer"
@@ -110,6 +111,7 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 	// --- Refactored LHS Handling ---
 	var currentValueReg Register // Register holding the value BEFORE the assignment/operation
 	var needsStore bool = true   // Assume we need to store back by default
+	var inPlace bool             // currentValueReg is the variable's own register
 	type lhsInfoType int
 	const (
 		lhsIsIdentifier lhsInfoType = iota
@@ -134,6 +136,7 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 		withNameConstIdx uint16   // Name constant index for with-property
 		withLocalReg     Register // Local register to fall back to
 		withBindingReg   Register // Register holding captured binding (for simple assignments)
+		ignoreStore      bool     // Sloppy store to a function expression's own name: no effect
 		tdz              bool     // let/const that may still be uninitialized: the store must check
 	}
 	var indexInfo struct { // Info needed to store back to index expr
@@ -261,37 +264,13 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 			// An import binding is immutable: assigning to it is a TypeError
 			// (after the right-hand side is evaluated).
 			if !found && c.isImportBinding(lhsNode.Value) {
-				if node.Operator != "=" {
-					if _, err := c.compileNode(lhsNode, hint); err != nil {
-						return BadRegister, err
-					}
-				}
-				if _, err := c.compileNode(node.Value, hint); err != nil {
-					return BadRegister, err
-				}
-				c.emitConstAssignmentError(lhsNode.Value, line)
-				return hint, nil
+				return c.compileImmutableAssignment(node, lhsNode, false, hint)
 			}
 
-			// Check for const assignment - emit TypeError at runtime
-			if found && symbolRef.IsConst {
-				c.emitConstAssignmentError(lhsNode.Value, line)
-				// Still need to evaluate RHS for side effects, but return after
-				if _, err := c.compileNode(node.Value, hint); err != nil {
-					return BadRegister, err
-				}
-				return hint, nil
-			}
-
-			// Check for strict immutable binding (class name inner binding)
-			// Per ECMAScript CreateImmutableBinding(name, true): always throws TypeError
-			if found && symbolRef.IsStrictImmutable {
-				c.emitConstAssignmentError(lhsNode.Value, line)
-				// Still need to evaluate RHS for side effects, but return after
-				if _, err := c.compileNode(node.Value, hint); err != nil {
-					return BadRegister, err
-				}
-				return hint, nil
+			// So are a const and, per CreateImmutableBinding(name, true), the
+			// name of a class inside the class.
+			if found && (symbolRef.IsConst || symbolRef.IsStrictImmutable) {
+				return c.compileImmutableAssignment(node, lhsNode, symbolRef.IsTDZ, hint)
 			}
 
 			// Check for immutable binding (NFE name binding)
@@ -299,21 +278,18 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 			// In non-strict mode, assignment is silently ignored
 			if found && symbolRef.IsImmutable {
 				if c.chunk.IsStrict {
-					c.emitConstAssignmentError(lhsNode.Value, line)
-					// Still need to evaluate RHS for side effects
-					if _, err := c.compileNode(node.Value, hint); err != nil {
-						return BadRegister, err
-					}
-					return hint, nil
+					return c.compileImmutableAssignment(node, lhsNode, false, hint)
 				}
 				// For immutable bindings in non-strict mode, skip the store
 				// RHS is still evaluated for side effects
-				needsStore = false
-				// Still set up identInfo so the code flow continues properly
-				identInfo.targetReg = symbolRef.Register
-				identInfo.isUpvalue = false
-				identInfo.isGlobal = false
-				currentValueReg = identInfo.targetReg
+				identInfo.ignoreStore = true
+				if node.Operator != "=" {
+					currentValueReg = c.regAlloc.Alloc()
+					tempRegs = append(tempRegs, currentValueReg)
+					if _, err := c.compileNode(lhsNode, currentValueReg); err != nil {
+						return BadRegister, err
+					}
+				}
 			} else if !found {
 				// Check caller scope first (for direct eval with scope access)
 				if c.callerScopeDesc != nil {
@@ -454,11 +430,20 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 						identInfo.isUpvalue = false
 						identInfo.isGlobal = false
 						currentValueReg = identInfo.targetReg // Current value is already in targetReg
+						inPlace = true
 						if symbolRef.IsTDZ {
 							identInfo.tdz = true
 							if node.Operator != "=" {
 								c.emitCheckUninitialized(identInfo.targetReg, line)
 							}
+						}
+						if node.Operator != "=" && !isLogicalAssignment(node.Operator) &&
+							c.rhsMayChangeLocal(lhsNode.Value, identInfo.targetReg, node.Value) {
+							// The operator takes the value from before the right side runs.
+							inPlace = false
+							currentValueReg = c.regAlloc.Alloc()
+							tempRegs = append(tempRegs, currentValueReg)
+							c.emitMove(currentValueReg, identInfo.targetReg, line)
 						}
 					}
 				} else if c.enclosing != nil && c.isDefinedInEnclosingCompiler(definingTable) {
@@ -495,11 +480,20 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 						identInfo.isUpvalue = false
 						identInfo.isGlobal = false
 						currentValueReg = identInfo.targetReg // Current value is already in targetReg
+						inPlace = true
 						if symbolRef.IsTDZ {
 							identInfo.tdz = true
 							if node.Operator != "=" {
 								c.emitCheckUninitialized(identInfo.targetReg, line)
 							}
+						}
+						if node.Operator != "=" && !isLogicalAssignment(node.Operator) &&
+							c.rhsMayChangeLocal(lhsNode.Value, identInfo.targetReg, node.Value) {
+							// The operator takes the value from before the right side runs.
+							inPlace = false
+							currentValueReg = c.regAlloc.Alloc()
+							tempRegs = append(tempRegs, currentValueReg)
+							c.emitMove(currentValueReg, identInfo.targetReg, line)
 						}
 					}
 				}
@@ -559,32 +553,7 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 
 			if isCompound {
 				// Arithmetic/bitwise compound assignment
-				switch node.Operator {
-				case "+=":
-					c.emitAdd(valueReg, currentValueReg, rhsReg, line)
-				case "-=":
-					c.emitSubtract(valueReg, currentValueReg, rhsReg, line)
-				case "*=":
-					c.emitMultiply(valueReg, currentValueReg, rhsReg, line)
-				case "/=":
-					c.emitDivide(valueReg, currentValueReg, rhsReg, line)
-				case "%=":
-					c.emitRemainder(valueReg, currentValueReg, rhsReg, line)
-				case "**=":
-					c.emitExponent(valueReg, currentValueReg, rhsReg, line)
-				case "&=":
-					c.emitBitwiseAnd(valueReg, currentValueReg, rhsReg, line)
-				case "|=":
-					c.emitBitwiseOr(valueReg, currentValueReg, rhsReg, line)
-				case "^=":
-					c.emitBitwiseXor(valueReg, currentValueReg, rhsReg, line)
-				case "<<=":
-					c.emitShiftLeft(valueReg, currentValueReg, rhsReg, line)
-				case ">>=":
-					c.emitShiftRight(valueReg, currentValueReg, rhsReg, line)
-				case ">>>=":
-					c.emitUnsignedShiftRight(valueReg, currentValueReg, rhsReg, line)
-				default:
+				if !c.emitStandardBinaryOp(strings.TrimSuffix(node.Operator, "="), valueReg, currentValueReg, rhsReg, line) {
 					return BadRegister, NewCompileError(node, fmt.Sprintf("unsupported compound operator for super: %s", node.Operator))
 				}
 			} else {
@@ -692,32 +661,7 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 
 				if isCompound {
 					// Arithmetic/bitwise compound assignment
-					switch node.Operator {
-					case "+=":
-						c.emitAdd(valueReg, currentValueReg, rhsReg, line)
-					case "-=":
-						c.emitSubtract(valueReg, currentValueReg, rhsReg, line)
-					case "*=":
-						c.emitMultiply(valueReg, currentValueReg, rhsReg, line)
-					case "/=":
-						c.emitDivide(valueReg, currentValueReg, rhsReg, line)
-					case "%=":
-						c.emitRemainder(valueReg, currentValueReg, rhsReg, line)
-					case "**=":
-						c.emitExponent(valueReg, currentValueReg, rhsReg, line)
-					case "&=":
-						c.emitBitwiseAnd(valueReg, currentValueReg, rhsReg, line)
-					case "|=":
-						c.emitBitwiseOr(valueReg, currentValueReg, rhsReg, line)
-					case "^=":
-						c.emitBitwiseXor(valueReg, currentValueReg, rhsReg, line)
-					case "<<=":
-						c.emitShiftLeft(valueReg, currentValueReg, rhsReg, line)
-					case ">>=":
-						c.emitShiftRight(valueReg, currentValueReg, rhsReg, line)
-					case ">>>=":
-						c.emitUnsignedShiftRight(valueReg, currentValueReg, rhsReg, line)
-					default:
+					if !c.emitStandardBinaryOp(strings.TrimSuffix(node.Operator, "="), valueReg, currentValueReg, rhsReg, line) {
 						return BadRegister, NewCompileError(node, fmt.Sprintf("unsupported compound operator for super: %s", node.Operator))
 					}
 				} else {
@@ -765,32 +709,7 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 
 				if isCompound {
 					// Arithmetic/bitwise compound assignment
-					switch node.Operator {
-					case "+=":
-						c.emitAdd(valueReg, currentValueReg, rhsReg, line)
-					case "-=":
-						c.emitSubtract(valueReg, currentValueReg, rhsReg, line)
-					case "*=":
-						c.emitMultiply(valueReg, currentValueReg, rhsReg, line)
-					case "/=":
-						c.emitDivide(valueReg, currentValueReg, rhsReg, line)
-					case "%=":
-						c.emitRemainder(valueReg, currentValueReg, rhsReg, line)
-					case "**=":
-						c.emitExponent(valueReg, currentValueReg, rhsReg, line)
-					case "&=":
-						c.emitBitwiseAnd(valueReg, currentValueReg, rhsReg, line)
-					case "|=":
-						c.emitBitwiseOr(valueReg, currentValueReg, rhsReg, line)
-					case "^=":
-						c.emitBitwiseXor(valueReg, currentValueReg, rhsReg, line)
-					case "<<=":
-						c.emitShiftLeft(valueReg, currentValueReg, rhsReg, line)
-					case ">>=":
-						c.emitShiftRight(valueReg, currentValueReg, rhsReg, line)
-					case ">>>=":
-						c.emitUnsignedShiftRight(valueReg, currentValueReg, rhsReg, line)
-					default:
+					if !c.emitStandardBinaryOp(strings.TrimSuffix(node.Operator, "="), valueReg, currentValueReg, rhsReg, line) {
 						return BadRegister, NewCompileError(node, fmt.Sprintf("unsupported compound operator for super: %s", node.Operator))
 					}
 				} else {
@@ -1049,7 +968,9 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 		// Store hint to LHS (inline the store logic for RHS path)
 		switch lhsType {
 		case lhsIsIdentifier:
-			if identInfo.isWithOrLocal {
+			if identInfo.ignoreStore {
+				// Nothing to store.
+			} else if identInfo.isWithOrLocal {
 				// Use pre-captured binding to ensure correct semantics
 				c.emitSetWithByBinding(int(identInfo.withNameConstIdx), hint, identInfo.withLocalReg, identInfo.withBindingReg, line)
 			} else if identInfo.isGlobal {
@@ -1116,8 +1037,12 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 		// need a temp distinct from currentValueReg, so keep allocating one there.
 		// (hint must NOT be added to operationTempRegs: it belongs to the caller.)
 		var rhsValueReg Register
+		var rhsInPlace bool
 		if node.Operator == "=" {
 			rhsValueReg = hint
+		} else if reg, ok := c.simpleLocalRegister(node.Value); ok {
+			rhsValueReg = reg // a plain local is read where it is
+			rhsInPlace = true
 		} else {
 			rhsValueReg = c.regAlloc.Alloc()
 			operationTempRegs = append(operationTempRegs, rhsValueReg)
@@ -1169,168 +1094,25 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 			} else {
 				_, err = c.compileNode(node.Value, rhsValueReg)
 			}
-		} else {
+		} else if !rhsInPlace {
 			_, err = c.compileNode(node.Value, rhsValueReg)
 		}
 		if err != nil {
 			return BadRegister, NewCompileError(node, "error compiling RHS").CausedBy(err)
 		}
 
-		// Check if we can do in-place operation on local variable
-		canDoInPlace := lhsType == lhsIsIdentifier && !identInfo.isUpvalue && !identInfo.isGlobal && currentValueReg == identInfo.targetReg
-
-		switch node.Operator {
-		// --- Compound Arithmetic ---
-		case "+=":
-			if canDoInPlace {
-				c.emitAdd(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false // Already stored in targetReg
-			} else {
-				c.emitAdd(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
-			}
-		case "-=":
-			if canDoInPlace {
-				c.emitSubtract(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
+		if node.Operator != "=" { // for "=", hint already holds the value
+			dest := hint
+			if inPlace {
+				dest = currentValueReg
 				needsStore = false
-			} else {
-				c.emitSubtract(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
 			}
-		case "*=":
-			if canDoInPlace {
-				c.emitMultiply(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false
-			} else {
-				c.emitMultiply(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
+			if !c.emitStandardBinaryOp(strings.TrimSuffix(node.Operator, "="), dest, currentValueReg, rhsValueReg, line) {
+				return BadRegister, NewCompileError(node, fmt.Sprintf("unsupported assignment operator '%s'", node.Operator))
 			}
-		case "/=":
-			if canDoInPlace {
-				c.emitDivide(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false
-			} else {
-				c.emitDivide(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
+			if dest != hint {
+				c.emitMove(hint, dest, line)
 			}
-		case "%=":
-			if canDoInPlace {
-				c.emitRemainder(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false
-			} else {
-				c.emitRemainder(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
-			}
-		case "**=":
-			if canDoInPlace {
-				c.emitExponent(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false
-			} else {
-				c.emitExponent(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
-			}
-
-		// --- Compound Bitwise / Shift ---
-		case "&=":
-			if canDoInPlace {
-				c.emitBitwiseAnd(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false
-			} else {
-				c.emitBitwiseAnd(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
-			}
-		case "|=":
-			if canDoInPlace {
-				c.emitBitwiseOr(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false
-			} else {
-				c.emitBitwiseOr(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
-			}
-		case "^=":
-			if canDoInPlace {
-				c.emitBitwiseXor(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false
-			} else {
-				c.emitBitwiseXor(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
-			}
-		case "<<=":
-			if canDoInPlace {
-				c.emitShiftLeft(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false
-			} else {
-				c.emitShiftLeft(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
-			}
-		case ">>=":
-			if canDoInPlace {
-				c.emitShiftRight(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false
-			} else {
-				c.emitShiftRight(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
-			}
-		case ">>>=":
-			if canDoInPlace {
-				c.emitUnsignedShiftRight(currentValueReg, currentValueReg, rhsValueReg, line) // In-place
-				if currentValueReg != hint {
-					c.emitMove(hint, currentValueReg, line)
-				}
-				needsStore = false
-			} else {
-				c.emitUnsignedShiftRight(hint, currentValueReg, rhsValueReg, line)
-				needsStore = true
-			}
-
-		// --- Simple Assignment ---
-		case "=":
-			// Simple assignment: result is just the RHS value moved to hint
-			if rhsValueReg != hint {
-				c.emitMove(hint, rhsValueReg, line)
-			}
-			// Only set needsStore = true if not already set to false (e.g., for immutable bindings)
-			if needsStore {
-				needsStore = true // Keep as true (no-op, just for clarity)
-			}
-			// Note: if needsStore was set to false earlier (e.g., for NFE bindings),
-			// we preserve that and skip the actual store
-
-		default:
-			return BadRegister, NewCompileError(node, fmt.Sprintf("unsupported assignment operator '%s'", node.Operator))
 		}
 	}
 
@@ -1369,7 +1151,7 @@ func (c *Compiler) compileAssignmentExpression(node *parser.AssignmentExpression
 	}
 
 	// --- Store Result Back to LHS ---
-	if needsStore {
+	if needsStore && !identInfo.ignoreStore {
 		switch lhsType {
 		case lhsIsIdentifier:
 			if identInfo.isWithOrLocal {

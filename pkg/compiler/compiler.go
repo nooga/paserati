@@ -573,6 +573,12 @@ type Compiler struct {
 	// --- Register Spilling Support ---
 	nextSpillSlot uint16 // Next available spill slot index (0-65534)
 
+	// --- Reach of other code into this function's variables (compile_compound.go) ---
+	seenArguments         bool             // this function or an arrow in it has used its arguments object
+	seenDirectEval        bool             // a direct eval in or inside this function has been compiled
+	outermostLoop         parser.Node      // outermost loop being compiled, nil outside of loops
+	outermostLoopCaptures *loopCaptureInfo // what functions in it can reach, once asked for
+
 	// --- Scope Boundary Tracking ---
 	// scopeBoundary marks the first symbol table that belongs to an enclosing compiler.
 	// When walking the Outer chain, we stop at this table to avoid crossing compiler boundaries.
@@ -2564,15 +2570,19 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 		return c.compileReturnStatement(node, hint) // TODO: Fix this
 
 	case *parser.WhileStatement:
+		defer c.enterLoop(node)()
 		return c.compileWhileStatement(node, hint) // TODO: Fix this
 
 	case *parser.ForStatement:
+		defer c.enterLoop(node)()
 		return c.compileForStatement(node, hint) // TODO: Fix this
 
 	case *parser.ForOfStatement:
+		defer c.enterLoop(node)()
 		return c.compileForOfStatement(node, hint) // TODO: Fix this
 
 	case *parser.ForInStatement:
+		defer c.enterLoop(node)()
 		return c.compileForInStatement(node, hint)
 
 	case *parser.BreakStatement:
@@ -2587,6 +2597,7 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 		return c.compileLabeledStatement(node, hint)
 
 	case *parser.DoWhileStatement:
+		defer c.enterLoop(node)()
 		return c.compileDoWhileStatement(node, hint) // TODO: Fix this
 
 	case *parser.SwitchStatement: // Added
