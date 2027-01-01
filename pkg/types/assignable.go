@@ -444,7 +444,7 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 
 	// Basic rules:
 	if target == Any || source == Any {
-		return true
+		return target != Never // nothing but never is assignable to never
 	}
 	// A conditional type or indexed access that waited for something known by
 	// now (fastify's reply type, written over an interface that had no members
