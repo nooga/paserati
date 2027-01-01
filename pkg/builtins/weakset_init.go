@@ -18,7 +18,7 @@ func (w *WeakSetInitializer) Priority() int {
 func (w *WeakSetInitializer) InitTypes(ctx *TypeContext) error {
 	// Create generic type parameter T for WeakSet methods
 	// T is constrained to object (non-primitive)
-	objectConstraint := types.NewObjectType()
+	objectConstraint := weakKey
 	tParam := &types.TypeParameter{Name: "T", Constraint: objectConstraint, Index: 0}
 	tType := &types.TypeParameterType{Parameter: tParam}
 
@@ -51,11 +51,7 @@ func (w *WeakSetInitializer) InitTypes(ctx *TypeContext) error {
 	ctx.SetPrimitivePrototype("weakset", weakSetProtoType)
 
 	// Create WeakSet constructor type - use a generic constructor
-	weakSetCtorType := &types.GenericType{
-		Name:           "WeakSet",
-		TypeParameters: []*types.TypeParameter{tParam},
-		Body:           types.NewSimpleFunction([]types.Type{}, weakSetType),
-	}
+	weakSetCtorType := collectionConstructor(weakSetType, true, objectConstraint).WithProperty("prototype", anyInstance(weakSetType))
 
 	// Define WeakSet constructor in global environment
 	err := ctx.DefineGlobal("WeakSet", weakSetCtorType)

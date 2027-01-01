@@ -45,6 +45,8 @@ type TypeContext struct {
 	// RegExpExecArray (see defineMatchTypes).
 	arrayPrototype        *types.ObjectType
 	objectPrototype       *types.ObjectType // the members of Object.prototype
+	objectConstructor     *types.ObjectType
+	functionInterface     *types.ObjectType
 	matchArray, execArray types.Type
 
 	streamAliasesDefined bool

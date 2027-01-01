@@ -35,10 +35,14 @@ func (f *FunctionInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("arguments", types.Any).
 		WithProperty("prototype", types.Any).
 		WithReadOnlyProperty("name", types.String) // lib.es2015.core
+	ctx.functionInterface = functionProtoType
 	// caller: Function
 	functionProtoType.WithProperty("caller", functionProtoType)
 	if ctx.objectPrototype != nil {
 		ctx.objectPrototype.WithProperty("constructor", functionProtoType)
+	}
+	if ctx.objectConstructor != nil {
+		ctx.objectConstructor.WithProperty("freeze", freezeType(functionProtoType))
 	}
 
 	// Create Function constructor type using fluent API

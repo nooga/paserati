@@ -75,8 +75,7 @@ func (a *ArrayInitializer) InitTypes(ctx *TypeContext) error {
 			types.NewVariadicFunction([]types.Type{}, types.Number, tArrayType))).
 		WithProperty("slice", a.createGenericMethod("slice", tParam,
 			types.NewOptionalFunction([]types.Type{types.Number, types.Number}, tArrayType, []bool{true, true}))).
-		// Keep concat non-generic for flexibility with different array types
-		WithVariadicProperty("concat", []types.Type{}, &types.ArrayType{ElementType: types.Any}, &types.ArrayType{ElementType: types.Any}).
+		WithProperty("concat", a.createGenericMethod("concat", tParam, concatType(tType))).
 		WithProperty("join", types.NewOptionalFunction([]types.Type{types.String}, types.String, []bool{true})).
 		WithProperty("toLocaleString", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, types.String, []bool{true, true})).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String)).
@@ -132,11 +131,8 @@ func (a *ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		// fill: (value: T, start?: number, end?: number) => T[]
 		WithProperty("fill", a.createGenericMethod("fill", tParam,
 			types.NewOptionalFunction([]types.Type{tType, types.Number, types.Number}, tArrayType, []bool{false, true, true}))).
-		// flat: (depth?: number) => any[]
-		WithProperty("flat", types.NewOptionalFunction([]types.Type{types.Number}, &types.ArrayType{ElementType: types.Any}, []bool{true})).
-		// flatMap: (callback: (value: T, index: number, array: T[]) => any) => any[]
-		WithProperty("flatMap", a.createGenericMethod("flatMap", tParam,
-			callbackMethod(types.Any, &types.ArrayType{ElementType: types.Any}))).
+		WithProperty("flat", flatType()).
+		WithProperty("flatMap", a.createGenericMethod("flatMap", tParam, flatMapType(tType))).
 		// toSorted: (comparefn?: (a: T, b: T) => number) => T[]
 		WithProperty("toSorted", a.createGenericMethod("toSorted", tParam,
 			types.NewOptionalFunction([]types.Type{
@@ -170,11 +166,6 @@ func (a *ArrayInitializer) InitTypes(ctx *TypeContext) error {
 	ctx.SetPrimitivePrototype("array", arrayProtoType)
 	ctx.arrayPrototype = arrayProtoType
 
-	fromAsyncReturnType := &types.InstantiatedType{
-		Generic:       types.PromiseGeneric,
-		TypeArguments: []types.Type{&types.ArrayType{ElementType: types.Any}},
-	}
-
 	// Create Array constructor type
 	// tsc's ArrayConstructor: (arrayLength?: number): any[],
 	// <T>(arrayLength: number): T[] and <T>(...items: T[]): T[], each both
@@ -195,8 +186,8 @@ func (a *ArrayInitializer) InitTypes(ctx *TypeContext) error {
 		WithCallSignature(lengthOnly).WithCallSignature(typedLength).WithCallSignature(items).
 		WithConstructSignature(lengthOnly).WithConstructSignature(typedLength).WithConstructSignature(items).
 		WithProperty("isArray", types.NewSimpleFunction([]types.Type{types.Any}, &types.TypePredicateType{ParameterName: "arg", Type: &types.ArrayType{ElementType: types.Any}})).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.NewSimpleFunction([]types.Type{types.Any, types.Number}, types.Any), types.Any}, &types.ArrayType{ElementType: types.Any}, []bool{false, true, true})).
-		WithProperty("fromAsync", types.NewOptionalFunction([]types.Type{types.Any, types.NewSimpleFunction([]types.Type{types.Any, types.Number}, types.Any), types.Any}, fromAsyncReturnType, []bool{false, true, true})).
+		WithProperty("from", fromType()).
+		WithProperty("fromAsync", fromAsyncType(asyncIterableGeneric)).
 		WithProperty("of", types.NewObjectType().WithCallSignature(ofSig)).
 		WithProperty("prototype", arrayProtoType)
 

@@ -44,7 +44,7 @@ Object.defineProperty(o, "x", {
 });
 Object.defineProperty(o, "x", kEnumerableProperty);
 checks.push(o.x === 42);
-checks.push(Object.getOwnPropertyDescriptor(o, "x").enumerable === true);
+checks.push(Object.getOwnPropertyDescriptor(o, "x")!.enumerable === true);
 
 // --- Both getter and setter must survive a generic descriptor. ---
 let backing = 1;
@@ -60,7 +60,7 @@ Object.defineProperty(o, "y", {
 Object.defineProperty(o, "y", { configurable: false });
 o.y = 99;
 checks.push(backing === 99 && o.y === 99);
-checks.push(Object.getOwnPropertyDescriptor(o, "y").configurable === false);
+checks.push(Object.getOwnPropertyDescriptor(o, "y")!.configurable === false);
 
 // --- A generic descriptor on a non-configurable accessor is still a
 // no-op success when it doesn't actually change anything ... ---
@@ -94,7 +94,7 @@ Object.defineProperty(p, "z", {
 Object.defineProperty(p, "z", { value: 5, writable: true, configurable: true });
 checks.push(p.z === 5);
 checks.push(
-  typeof Object.getOwnPropertyDescriptor(p, "z").get === "undefined"
+  typeof Object.getOwnPropertyDescriptor(p, "z")!.get === "undefined"
 );
 
 // --- A generic descriptor that merely restates the current attributes of a
@@ -111,7 +111,7 @@ Object.defineProperty(q, "w", {
 });
 Object.defineProperty(q, "w", { enumerable: false });
 checks.push(q.w === 7);
-checks.push(Object.getOwnPropertyDescriptor(q, "w").enumerable === false);
+checks.push(Object.getOwnPropertyDescriptor(q, "w")!.enumerable === false);
 
 // --- Same generic-descriptor merge, through a symbol key. ---
 const sym = Symbol("k");
@@ -124,7 +124,7 @@ Object.defineProperty(r, sym, {
 });
 Object.defineProperty(r, sym, { enumerable: true });
 checks.push(r[sym] === 55);
-checks.push(Object.getOwnPropertyDescriptor(r, sym).enumerable === true);
-checks.push(typeof Object.getOwnPropertyDescriptor(r, sym).get === "function");
+checks.push(Object.getOwnPropertyDescriptor(r, sym)!.enumerable === true);
+checks.push(typeof Object.getOwnPropertyDescriptor(r, sym)!.get === "function");
 
 checks.every((c) => c === true);

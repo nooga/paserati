@@ -1,0 +1,21 @@
+interface P { name: string; age?: number }
+declare const ps: P[]; 
+const a: ConcatArray<P> = { nme: 1 };
+const b: ArrayLike<P> = { nme: 1 };
+declare function f(...items: ConcatArray<P>[]): void;
+f({ nme: 1 });
+declare function g(...items: (P | ConcatArray<P>)[]): void;
+g({ nme: 1 });
+declare function h(...items: ConcatArray<P>[]): void; declare function h(...items: (P | ConcatArray<P>)[]): void;
+h({ nme: 1 });
+declare function k<U>(f: () => U | readonly U[]): U[];
+declare const n: number | undefined; declare const q: number | string[];
+const k1: never = k(() => n ?? []);
+const k2: never = k(() => q);
+const k3: never = k(() => [] as never[]);
+const k4: never = k(() => n ? [n] : "x");
+declare function m<U>(v: U | readonly U[]): U;
+const m1: never = m(n ?? []); const m2: never = m(q); const m3: never = m([]); const m4: never = m([[1]]);
+const pd: PropertyDescriptor & ThisType<any> = { writble: true };
+const pe: { a?: number } & {} = { b: true };
+const pf: { a?: number } & { c?: string } = { b: true };

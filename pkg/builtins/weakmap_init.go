@@ -16,9 +16,12 @@ func (w *WeakMapInitializer) Priority() int {
 }
 
 func (w *WeakMapInitializer) InitTypes(ctx *TypeContext) error {
+	if err := ctx.DefineTypeAlias("WeakKey", weakKey); err != nil {
+		return err
+	}
 	// Create generic type parameters K, V for WeakMap methods
 	// K is constrained to object (non-primitive)
-	objectConstraint := types.NewObjectType()
+	objectConstraint := weakKey
 	kParam := &types.TypeParameter{Name: "K", Constraint: objectConstraint, Index: 0}
 	vParam := &types.TypeParameter{Name: "V", Constraint: nil, Index: 1}
 	kType := &types.TypeParameterType{Parameter: kParam}
@@ -60,11 +63,7 @@ func (w *WeakMapInitializer) InitTypes(ctx *TypeContext) error {
 	ctx.SetPrimitivePrototype("weakmap", weakMapProtoType)
 
 	// Create WeakMap constructor type - use a generic constructor
-	weakMapCtorType := &types.GenericType{
-		Name:           "WeakMap",
-		TypeParameters: []*types.TypeParameter{kParam, vParam},
-		Body:           types.NewSimpleFunction([]types.Type{}, weakMapType),
-	}
+	weakMapCtorType := collectionConstructor(weakMapType, true, objectConstraint, types.Any).WithProperty("prototype", anyInstance(weakMapType))
 
 	// Define WeakMap constructor in global environment
 	err := ctx.DefineGlobal("WeakMap", weakMapCtorType)

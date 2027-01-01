@@ -50,7 +50,6 @@ var ambientValueGlobals = []string{
 // ambientTypeGlobals are interface/alias names from lib.dom and lib.es5 that
 // have no Paserati type; they resolve to any.
 var ambientTypeGlobals = []string{
-	"PropertyDescriptorMap",
 	"ArrayBufferLike", "ArrayBufferView", "CallableFunction", "NewableFunction",
 	"PromiseConstructorLike", "CloseEvent", "MessageEvent",
 	"EventListener", "EventListenerObject", "EventListenerOrEventListenerObject",
@@ -86,21 +85,6 @@ func declareAmbientLibGlobals(env *Environment) {
 	// lib.es5: type PropertyKey = string | number | symbol
 	if _, found := env.ResolveType("PropertyKey"); !found {
 		env.DefineTypeAlias("PropertyKey", types.NewUnionType(types.String, types.Number, types.Symbol))
-	}
-	// lib.es5: interface PropertyDescriptor
-	if _, found := env.ResolveType("PropertyDescriptor"); !found {
-		pd := types.NewObjectType()
-		for _, name := range []string{"configurable", "enumerable", "writable"} {
-			pd.SetProperty(name, types.Boolean)
-			pd.OptionalProps()[name] = true
-		}
-		pd.SetProperty("value", types.Any)
-		pd.OptionalProps()["value"] = true
-		pd.SetProperty("get", types.Any)
-		pd.OptionalProps()["get"] = true
-		pd.SetProperty("set", types.Any)
-		pd.OptionalProps()["set"] = true
-		env.DefineTypeAlias("PropertyDescriptor", pd)
 	}
 }
 

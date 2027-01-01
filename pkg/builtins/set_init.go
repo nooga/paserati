@@ -78,11 +78,7 @@ func (s *SetInitializer) InitTypes(ctx *TypeContext) error {
 	ctx.SetPrimitivePrototype("set", setProtoType)
 
 	// Create Set constructor type - use a generic constructor
-	setCtorType := &types.GenericType{
-		Name:           "Set",
-		TypeParameters: []*types.TypeParameter{tParam},
-		Body:           types.NewSimpleFunction([]types.Type{}, setType),
-	}
+	setCtorType := collectionConstructor(setType, false, types.Any).WithProperty("prototype", anyInstance(setType))
 
 	// Define Set constructor in global environment
 	err := ctx.DefineGlobal("Set", setCtorType)

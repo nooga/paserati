@@ -63,3 +63,59 @@ func groupBy(key types.Type, result func(k, t types.Type) types.Type) types.Type
 	return types.NewFunctionType(generic(types.Sig([]types.Type{iterable, selector}, result(k, t)),
 		[]string{"items", "keySelector"}, keyP, itemP))
 }
+
+// collectionConstructor is the constructor of the collection of, which makes
+// it from an iterable of elements or an array of them:
+//
+//	new <K, V>(iterable?: Iterable<readonly [K, V]> | null): Map<K, V>
+//	new <K, V>(entries?: readonly (readonly [K, V])[] | null): Map<K, V>
+//
+// required says that the iterable may not be left out (WeakMap, WeakSet), and
+// defaults are those of the type parameters of the second signature.
+func collectionConstructor(of *types.GenericType, required bool, defaults ...types.Type) *types.ObjectType {
+	signature := func(name string, required bool, defaults []types.Type, list func(element types.Type) types.Type) *types.Signature {
+		params := make([]*types.TypeParameter, len(of.TypeParameters))
+		args := make([]types.Type, len(params))
+		for i, p := range of.TypeParameters {
+			params[i], args[i] = constrainedParam(p.Name, i, p.Constraint)
+			if i < len(defaults) {
+				params[i].Default = defaults[i]
+			}
+		}
+		element := args[0]
+		if len(args) == 2 {
+			element = &types.ReadonlyType{InnerType: &types.TupleType{ElementTypes: args}}
+		}
+		param := list(element)
+		if !required {
+			param = types.NewUnionType(param, types.Null)
+		}
+		return generic(types.SigOptional([]types.Type{param}, types.NewInstantiatedType(of, args), []bool{!required}), []string{name}, params...)
+	}
+	iterable := signature("iterable", required, nil, func(element types.Type) types.Type {
+		return types.NewInstantiatedType(types.IterableGeneric, []types.Type{element, types.Any, types.Any})
+	})
+	array := signature("values", false, defaults, func(element types.Type) types.Type {
+		return &types.ReadonlyType{InnerType: &types.ArrayType{ElementType: element}}
+	})
+	return types.NewObjectType().WithConstructSignature(iterable).WithConstructSignature(array)
+}
+
+// anyInstance is an instance of g with any for its type parameters.
+func anyInstance(g *types.GenericType) types.Type {
+	args := make([]types.Type, len(g.TypeParameters))
+	for i := range args {
+		args[i] = types.Any
+	}
+	return types.NewInstantiatedType(g, args)
+}
+
+// targetConstructor is the constructor new <T>(name: param(T)): of<T>.
+func targetConstructor(of *types.GenericType, name string, param func(t types.Type) types.Type) *types.ObjectType {
+	p, t := constrainedParam("T", 0, of.TypeParameters[0].Constraint)
+	return types.NewObjectType().WithConstructSignature(
+		generic(types.Sig([]types.Type{param(t)}, types.NewInstantiatedType(of, []types.Type{t})), []string{name}, p))
+}
+
+// weakKey is the lib's WeakKey, what a weak collection can hold.
+var weakKey = types.NewUnionType(types.NonPrimitive, types.Symbol)

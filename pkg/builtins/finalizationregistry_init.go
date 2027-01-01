@@ -28,23 +28,18 @@ func (f *FinalizationRegistryInitializer) InitTypes(ctx *TypeContext) error {
 
 	instanceType := types.NewObjectType().
 		WithProperty("register", types.NewOptionalFunction(
-			[]types.Type{types.NewObjectType(), tType, types.Any},
-			types.Undefined,
+			[]types.Type{weakKey, tType, weakKey},
+			types.Void,
 			[]bool{false, false, true},
 		)).
-		WithProperty("unregister", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean))
+		WithProperty("unregister", types.NewSimpleFunction([]types.Type{weakKey}, types.Boolean))
 
 	finalizationRegistryType.Body = instanceType
 	ctx.SetPrimitivePrototype("finalizationregistry", instanceType)
 
-	ctorType := &types.GenericType{
-		Name:           "FinalizationRegistry",
-		TypeParameters: []*types.TypeParameter{tParam},
-		Body: types.NewSimpleFunction(
-			[]types.Type{types.NewSimpleFunction([]types.Type{tType}, types.Undefined)},
-			finalizationRegistryType,
-		),
-	}
+	ctorType := targetConstructor(finalizationRegistryType, "cleanupCallback", func(t types.Type) types.Type {
+		return types.NewSimpleFunction([]types.Type{t}, types.Void)
+	}).WithProperty("prototype", anyInstance(finalizationRegistryType))
 
 	if err := ctx.DefineGlobal("FinalizationRegistry", ctorType); err != nil {
 		return err

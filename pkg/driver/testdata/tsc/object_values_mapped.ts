@@ -1,0 +1,14 @@
+const sym: unique symbol = Symbol();
+type DP<T> = { [sym]?: true } & { [K in keyof T]: T[K] | DP<T[K]> | Promise<DP<T[K]>> };
+declare function fun<T>(p: DP<T>): T;
+declare const a: {};
+declare const b: DP<{}>;
+const r2: 5 = fun(b);
+declare const c: {} | DP<{}>;
+const r3: 5 = fun(c);
+declare const d: {} | ({ [sym]?: true } & {});
+const r4: 5 = fun(d);
+declare const e: {x: 1} | {x: string};
+const r5: 5 = fun(e);
+declare const f: {[s: string]: number};
+const r6: 5 = fun(f);

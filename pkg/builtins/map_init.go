@@ -80,9 +80,13 @@ func (m *MapInitializer) InitTypes(ctx *TypeContext) error {
 	// Register map primitive prototype
 	ctx.SetPrimitivePrototype("map", mapProtoType)
 
-	// Create Map constructor type - use an ObjectType with call signature and static methods
-	mapCtorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{}, mapType). // new Map()
+	// new (): Map<any, any>, from an iterable or an array of entries, and the static methods
+	mapCtorType := types.NewObjectType().WithSimpleConstructSignature(nil, anyInstance(mapType))
+	for _, sig := range collectionConstructor(mapType, false).ConstructSigs() {
+		mapCtorType.WithConstructSignature(sig)
+	}
+	mapCtorType.
+		WithProperty("prototype", anyInstance(mapType)).
 		// groupBy<K, T>(items: Iterable<T>, keySelector: (item: T, index: number) => K): Map<K, T[]>
 		WithProperty("groupBy", groupBy(nil, func(k, t types.Type) types.Type {
 			return types.NewInstantiatedType(mapType, []types.Type{k, &types.ArrayType{ElementType: t}})

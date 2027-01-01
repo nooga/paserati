@@ -35,38 +35,17 @@ func (o *ObjectInitializer) InitTypes(ctx *TypeContext) error {
 		// Constructor is callable with optional parameter
 		WithSimpleCallSignature([]types.Type{}, types.Any).
 		WithSimpleCallSignature([]types.Type{types.Any}, types.Any).
-		// Static methods
-		WithProperty("create", types.NewOptionalFunction(
-			[]types.Type{types.Any, types.Any},
-			types.Any,
-			[]bool{false, true}, // First param required, second optional
-		)).
-		WithProperty("keys", types.NewSimpleFunction([]types.Type{types.Any}, &types.ArrayType{ElementType: types.String})).
-		WithProperty("values", types.NewSimpleFunction([]types.Type{types.Any}, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("entries", types.NewSimpleFunction([]types.Type{types.Any}, &types.ArrayType{ElementType: &types.TupleType{ElementTypes: []types.Type{types.String, types.Any}}})).
-		WithProperty("getOwnPropertyNames", types.NewSimpleFunction([]types.Type{types.Any}, &types.ArrayType{ElementType: types.String})).
-		WithProperty("getOwnPropertySymbols", types.NewSimpleFunction([]types.Type{types.Any}, &types.ArrayType{ElementType: types.Symbol})).
-		WithProperty("assign", types.NewVariadicFunction([]types.Type{types.Any}, types.Any, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("hasOwn", types.NewSimpleFunction([]types.Type{types.Any, propertyKey}, types.Boolean)).
-		WithProperty("fromEntries", types.NewSimpleFunction([]types.Type{types.Any}, types.Any)).
-		WithProperty("getPrototypeOf", types.NewSimpleFunction([]types.Type{types.Any}, types.Any)).
-		WithProperty("setPrototypeOf", types.NewSimpleFunction([]types.Type{types.Any, types.Any}, types.Any)).
-		WithProperty("defineProperty", types.NewSimpleFunction([]types.Type{types.Any, propertyKey, types.Any}, types.Any)).
-		WithProperty("defineProperties", types.NewSimpleFunction([]types.Type{types.Any, types.Any}, types.Any)).
-		WithProperty("getOwnPropertyDescriptor", types.NewSimpleFunction([]types.Type{types.Any, propertyKey}, types.Any)).
-		WithProperty("getOwnPropertyDescriptors", types.NewSimpleFunction([]types.Type{types.Any}, types.Any)).
-		WithProperty("isExtensible", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
-		WithProperty("preventExtensions", types.NewSimpleFunction([]types.Type{types.Any}, types.Any)).
-		WithProperty("freeze", types.NewSimpleFunction([]types.Type{types.Any}, types.Any)).
-		WithProperty("seal", types.NewSimpleFunction([]types.Type{types.Any}, types.Any)).
-		WithProperty("isFrozen", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
-		WithProperty("isSealed", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
-		WithProperty("is", types.NewSimpleFunction([]types.Type{types.Any, types.Any}, types.Boolean)).
+		// Static methods, with those addObjectStatics adds
 		// groupBy<K extends PropertyKey, T>(items: Iterable<T>, keySelector: (item: T, index: number) => K): Partial<Record<K, T[]>>
 		WithProperty("groupBy", groupBy(types.NewUnionType(types.String, types.Number, types.Symbol), func(k, t types.Type) types.Type {
 			return &types.MappedType{TypeParameter: "P", ConstraintType: k, ValueType: &types.ArrayType{ElementType: t}, OptionalModifier: "+"}
 		})).
 		WithProperty("prototype", objectProtoType)
+	addObjectStatics(objectCtorType, propertyKey)
+	ctx.objectConstructor = objectCtorType
+	object := types.NewObjectType()
+	object.LibName = "Object"
+	objectCtorType.WithConstructSignature(wrapperSignature(object))
 
 	// Define the constructor globally
 	if err := ctx.DefineGlobal("Object", objectCtorType); err != nil {

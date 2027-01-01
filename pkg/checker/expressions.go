@@ -3426,8 +3426,8 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 
 		// Check arguments to get their types
 		var argTypes []types.Type
-		c.visitCollectionArguments(node, constructorType, explicitTypeArgs)
 		for _, arg := range node.Arguments {
+			c.visit(arg)
 			argType := arg.GetComputedType()
 			if argType == nil {
 				argType = types.Any
@@ -3628,7 +3628,9 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 			}
 		} else {
 			// No constructor signature - just visit args
-			c.visitCollectionArguments(node, constructorType, explicitTypeArgs)
+			for _, arg := range node.Arguments {
+				c.visit(arg)
+			}
 		}
 	}
 
@@ -3636,7 +3638,7 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 
 	// Determine the result type based on the constructor type (unified ObjectType system)
 	var resultType types.Type
-	if inst := c.builtinGenericCtorResult(constructorType, explicitTypeArgs, node.Arguments); inst != nil {
+	if inst := c.builtinGenericCtorResult(constructorType, explicitTypeArgs); inst != nil {
 		resultType = inst
 	} else if objType, ok := constructorType.(*types.ObjectType); ok {
 		// For unified ObjectType constructors, check if they have constructor signatures
@@ -4738,12 +4740,12 @@ func (c *Checker) checkOptionalContinuation(cont parser.Expression, head types.T
 	return whole(cont.GetComputedType())
 }
 
-// builtinGenericCtorResult types `new Map<K, V>()` and its siblings. Built-in
-// collection constructors are declared as callable (not constructable) types
-// whose return type is the generic instance type, so the construct result is
-// that type instantiated with the written type arguments; type parameters
-// without an argument are any. It returns nil for any other constructor.
-func (c *Checker) builtinGenericCtorResult(ctor types.Type, typeArgs []types.Type, callArgs []parser.Expression) types.Type {
+// builtinGenericCtorResult types `new Array<T>()` and the built-in
+// constructors declared as callable (not constructable) types whose return
+// type is the generic instance type: the construct result is that type
+// instantiated with the written type arguments; type parameters without an
+// argument are any. It returns nil for any other constructor.
+func (c *Checker) builtinGenericCtorResult(ctor types.Type, typeArgs []types.Type) types.Type {
 	obj, ok := ctor.(*types.ObjectType)
 	if g, isGeneric := ctor.(*types.GenericType); isGeneric {
 		obj, ok = g.Body.(*types.ObjectType)
@@ -4759,18 +4761,10 @@ func (c *Checker) builtinGenericCtorResult(ctor types.Type, typeArgs []types.Typ
 		return nil
 	}
 	args := make([]types.Type, len(instance.TypeParameters))
-	var inferred []types.Type
-	if len(typeArgs) == 0 && (instance.Name == "Map" || instance.Name == "Set") {
-		inferred = c.inferCollectionTypeArgs(len(args), callArgs)
-	}
 	for i := range args {
-		switch {
-		case i < len(typeArgs):
+		args[i] = types.Any
+		if i < len(typeArgs) {
 			args[i] = typeArgs[i]
-		case i < len(inferred) && inferred[i] != nil:
-			args[i] = inferred[i]
-		default:
-			args[i] = types.Any
 		}
 	}
 	return c.instantiateGenericType(instance, args, nil)
@@ -4786,67 +4780,6 @@ func stringIndexValueType(obj *types.ObjectType) types.Type {
 			}
 			return sig.ValueType
 		}
-	}
-	return nil
-}
-
-// inferCollectionTypeArgs infers the type arguments of `new Map(entries)` and
-// `new Set(items)` from the iterable written as the argument: the union of the
-// (widened) key and value types of the entries, or of the items. It returns nil
-// when the argument says nothing (`new Map()`, a non-literal iterable).
-func (c *Checker) inferCollectionTypeArgs(paramCount int, callArgs []parser.Expression) []types.Type {
-	if len(callArgs) == 0 {
-		return nil
-	}
-	widen := func(e parser.Expression) types.Type {
-		t := e.GetComputedType()
-		if t == nil {
-			return nil
-		}
-		return c.widenKept(t)
-	}
-	union := func(ts []types.Type) types.Type {
-		if len(ts) == 0 {
-			return nil
-		}
-		return types.NewUnionType(ts...)
-	}
-	lit, isLit := callArgs[0].(*parser.ArrayLiteral)
-	switch paramCount {
-	case 1:
-		if isLit {
-			var items []types.Type
-			for _, el := range lit.Elements {
-				if _, spread := el.(*parser.SpreadElement); spread {
-					return nil
-				}
-				if t := widen(el); t != nil {
-					items = append(items, t)
-				}
-			}
-			return []types.Type{union(items)}
-		}
-		if arr, ok := callArgs[0].GetComputedType().(*types.ArrayType); ok {
-			return []types.Type{arr.ElementType}
-		}
-	case 2:
-		if !isLit {
-			return nil
-		}
-		var keys, values []types.Type
-		for _, el := range lit.Elements {
-			pair, ok := el.(*parser.ArrayLiteral)
-			if !ok || len(pair.Elements) != 2 {
-				return nil
-			}
-			if k := widen(pair.Elements[0]); k != nil {
-				keys = append(keys, k)
-			}
-			if v := widen(pair.Elements[1]); v != nil {
-				values = append(values, v)
-			}
-		}
-		return []types.Type{union(keys), union(values)}
 	}
 	return nil
 }
