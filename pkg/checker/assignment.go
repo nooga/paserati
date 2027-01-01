@@ -477,7 +477,7 @@ func (c *Checker) checkArrayDestructuringWithTuple(node *parser.ArrayDestructuri
 		var finalTargetType types.Type = targetType
 		if element.Default != nil {
 			// Type-check the default value
-			c.visit(element.Default)
+			c.visitAssignedDefault(element.Default, element.Target, targetType)
 			defaultType := element.Default.GetComputedType()
 			if defaultType == nil {
 				defaultType = types.Any
@@ -586,7 +586,7 @@ func (c *Checker) checkObjectDestructuringAssignment(node *parser.ObjectDestruct
 		var finalPropType types.Type = propType
 		if prop.Default != nil {
 			// Type-check the default value
-			c.visit(prop.Default)
+			c.visitAssignedDefault(prop.Default, prop.Target, propType)
 			defaultType := prop.Default.GetComputedType()
 			if defaultType == nil {
 				defaultType = types.Any
@@ -640,6 +640,20 @@ func (c *Checker) checkObjectDestructuringAssignment(node *parser.ObjectDestruct
 
 	// Set computed type for the overall expression (evaluates to RHS value)
 	node.SetComputedType(rhsType)
+}
+
+// visitAssignedDefault checks the default def of a member of type t in an
+// assignment pattern, contextually typed by what target is declared with, or
+// else by the member.
+func (c *Checker) visitAssignedDefault(def, target parser.Expression, t types.Type) {
+	if declared := c.declaredAssignmentTarget(target); declared != nil {
+		t = declared
+	}
+	if t == nil || t == types.Any || t == types.Undefined || t == types.Unknown {
+		c.visit(def)
+		return
+	}
+	c.visitWithContext(def, &ContextualType{ExpectedType: t, IsContextual: true, OfParameter: true})
 }
 
 // assignmentReducedType is the declared union narrowed by an assignment: the
