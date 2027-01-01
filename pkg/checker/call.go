@@ -2665,6 +2665,14 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		}
 
 	case *types.MappedType:
+		if union, ok := argType.(*types.UnionType); ok && mappedOverParameter(pType) != nil {
+			for _, m := range union.Types {
+				if con, ok := c.reverseMappedConstraint(pType, m); ok {
+					constraints = append(constraints, con)
+				}
+			}
+			break
+		}
 		// `{ [K in keyof T]: X }` infers T itself (see reverseMappedConstraint).
 		if con, ok := c.reverseMappedConstraint(pType, argType); ok {
 			constraints = append(constraints, con)
@@ -3284,7 +3292,7 @@ func (c *Checker) substituteTypeParameters(sig *types.Signature, solution map[*t
 			if mapped := c.mapHomomorphicOverArray(typ, byName, map[types.Type]types.Type{}); mapped != nil {
 				return mapped
 			}
-			if mapped := c.distributeHomomorphicMapped(typ, byName, map[types.Type]types.Type{}); mapped != nil {
+			if mapped := c.distributeHomomorphicMapped(typ, byName); mapped != nil {
 				return mapped
 			}
 			// Substitute type parameters in the constraint and value types

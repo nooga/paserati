@@ -1,6 +1,7 @@
 package checker
 
 import (
+	"maps"
 	"strconv"
 
 	"github.com/nooga/paserati/pkg/types"
@@ -439,7 +440,7 @@ func (c *Checker) mapHomomorphicOverArray(mt *types.MappedType, substitution map
 // (Partial<Socket | TLSSocket> is Partial<Socket> | Partial<TLSSocket>, not
 // a mapping over their common keys); a primitive member maps to itself. nil
 // when T is not substituted by a union.
-func (c *Checker) distributeHomomorphicMapped(mt *types.MappedType, substitution map[string]types.Type, visited map[types.Type]types.Type) types.Type {
+func (c *Checker) distributeHomomorphicMapped(mt *types.MappedType, substitution map[string]types.Type) types.Type {
 	keyof, ok := mt.ConstraintType.(*types.KeyofType)
 	if !ok {
 		return nil
@@ -457,28 +458,74 @@ func (c *Checker) distributeHomomorphicMapped(mt *types.MappedType, substitution
 			repl = computed
 		}
 	}
+	repl = c.declaredAlias(repl)
+	over := func(t types.Type) types.Type {
+		sub := maps.Clone(substitution)
+		sub[tp.Parameter.Name] = t
+		return c.substituteTypes(mt, sub)
+	}
+	if ref, ok := repl.(*types.TypeAliasForwardReference); ok {
+		if c.mappedOver == ref {
+			return nil
+		}
+		saved := c.mappedOver
+		c.mappedOver = ref
+		t := over(ref)
+		c.mappedOver = saved
+		if mapped, ok := t.(*types.MappedType); ok {
+			mapped.Distribute = func() types.Type {
+				if resolved := c.declaredAlias(ref); resolved != ref {
+					if !isMappable(resolved) {
+						return resolved
+					}
+					return over(resolved)
+				}
+				return nil
+			}
+		}
+		return t
+	}
 	u, ok := repl.(*types.UnionType)
 	if !ok {
 		return nil
 	}
 	members := make([]types.Type, len(u.Types))
 	for i, m := range u.Types {
-		switch types.GetEffectiveType(m).(type) {
-		case *types.ObjectType, *types.IntersectionType, *types.InstantiatedType, *types.ArrayType, *types.TupleType, *types.ReadonlyType, *types.MappedType, *types.TypeParameterType:
-		default:
-			if m != types.Any && m != types.Unknown {
-				members[i] = m
-				continue
-			}
+		if members[i] = c.declaredAlias(m); isMappable(members[i]) {
+			members[i] = over(members[i])
 		}
-		sub := make(map[string]types.Type, len(substitution))
-		for k, v := range substitution {
-			sub[k] = v
-		}
-		sub[tp.Parameter.Name] = m
-		members[i] = c.substituteTypesWithVisited(mt, sub, make(map[types.Type]types.Type))
 	}
 	return types.NewUnionType(members...)
+}
+
+// isMappable reports whether a homomorphic mapped type maps t, a member of a
+// union, rather than being t itself as for a primitive.
+func isMappable(t types.Type) bool {
+	switch types.GetEffectiveType(t).(type) {
+	case *types.ObjectType, *types.IntersectionType, *types.InstantiatedType, *types.ArrayType, *types.TupleType, *types.ReadonlyType, *types.MappedType, *types.TypeParameterType, *types.UnionType,
+		*types.TypeAliasForwardReference, *types.ForwardReferenceType, *types.ParameterizedForwardReferenceType:
+		return true
+	}
+	return t == types.Any || t == types.Unknown
+}
+
+// declaredAlias is the type that a reference to an alias written before its
+// declaration (`type U = A | B; type A = ...`) stands for, or the reference
+// while the alias is not resolved.
+func (c *Checker) declaredAlias(t types.Type) types.Type {
+	switch ref := t.(type) {
+	case *types.TypeAliasForwardReference:
+		if ref.Resolve != nil {
+			if r := ref.Resolve(); r != nil {
+				return r
+			}
+		}
+	case *types.GenericTypeAliasForwardReference:
+		if r := c.instantiateAliasReference(ref); r != nil {
+			return r
+		}
+	}
+	return t
 }
 
 // everyMemberIsArrayLike reports whether t is an array or tuple type, readonly

@@ -196,6 +196,12 @@ func (c *Checker) settleTypeDepth(t types.Type, depth int) types.Type {
 			return &types.KeyofType{OperandType: operand}
 		}
 	case *types.MappedType:
+		if tt.Distribute != nil {
+			if distributed := tt.Distribute(); distributed != nil {
+				return c.settleTypeDepth(distributed, depth+1)
+			}
+			return t
+		}
 		// The key set may be a deferred `{ ... }[keyof T]` (zod's requiredKeys).
 		if keyof, ok := tt.ConstraintType.(*types.KeyofType); ok {
 			if _, isObj := keyof.OperandType.(*types.ObjectType); isObj {
@@ -441,6 +447,8 @@ func isDeferredComputation(t types.Type) bool {
 	switch tt := t.(type) {
 	case *types.IndexedAccessType, *types.ConditionalType:
 		return true
+	case *types.MappedType:
+		return tt.Distribute != nil
 	case *types.UnionType:
 		for _, m := range tt.Types {
 			if isDeferredComputation(m) {
@@ -2502,7 +2510,7 @@ func (c *Checker) substituteIn(t types.Type, substitution map[string]types.Type,
 		if mapped := c.mapHomomorphicOverArray(typ, substitution, visited); mapped != nil {
 			return mapped
 		}
-		if mapped := c.distributeHomomorphicMapped(typ, substitution, visited); mapped != nil {
+		if mapped := c.distributeHomomorphicMapped(typ, substitution); mapped != nil {
 			return mapped
 		}
 		// Recursively substitute types in mapped type

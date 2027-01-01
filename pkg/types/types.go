@@ -204,6 +204,11 @@ type MappedType struct {
 
 	// Alias is the type alias this mapped type was made by.
 	Alias *AliasRef
+
+	// Distribute, when set, gives the mapped type over a type alias that was
+	// not resolved when this one was made, nil until it is: a union's members
+	// are mapped one by one and a primitive is left as it is.
+	Distribute func() Type
 }
 
 func (mt *MappedType) String() string {
