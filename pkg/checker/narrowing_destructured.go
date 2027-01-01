@@ -63,6 +63,14 @@ func arrayPatternBindings(node *parser.ArrayDestructuringDeclaration) []patternB
 // that are patterns; the function's body destructures them.
 const destructuredParameterPrefix = "__destructured_param_"
 
+// isParameterPattern reports whether value is the source of a parameter that
+// is a pattern. Its type is the parameter's inside the function: without the
+// undefined its default stands in for.
+func isParameterPattern(value parser.Expression) bool {
+	ident, ok := value.(*parser.Identifier)
+	return ok && strings.HasPrefix(ident.Value, destructuredParameterPrefix)
+}
+
 // recordPattern notes the bindings of a pattern that destructures source, of
 // type t. Only constants narrow, and parameters nothing assigns to; a binding
 // with a default does not have the property's type.
