@@ -479,25 +479,33 @@ func (c *Checker) contextualParameterTypes(expected types.Type, params []*parser
 		return nil
 	}
 	sig = withTupleRestExpanded(sig)
+	given := sig // sig with a `...args: Args` still to be inferred as its constraint
+	if rest, ok := sig.RestParameterType.(*types.TypeParameterType); ok {
+		cp := *sig
+		cp.RestParameterType = &types.ArrayType{ElementType: types.Unknown}
+		if rest.Parameter != nil && rest.Parameter.Constraint != nil {
+			cp.RestParameterType = types.ResolveBaseType(rest.Parameter.Constraint)
+		}
+		given = withTupleRestExpanded(&cp)
+	}
 	var restElem types.Type
-	if sig.RestParameterType != nil {
-		if arr, ok := sig.RestParameterType.(*types.ArrayType); ok {
+	switch rest := given.RestParameterType.(type) {
+	case *types.ArrayType:
+		restElem = rest.ElementType
+	case *types.ReadonlyType:
+		if arr, ok := rest.InnerType.(*types.ArrayType); ok {
 			restElem = arr.ElementType
 		}
-		if _, ok := sig.RestParameterType.(*types.TypeParameterType); ok && slices.ContainsFunc(params, func(p *parser.Parameter) bool { return defaultedParameter(p) && p.SourcePattern != nil }) {
-			// What a `...args: Args` still to be inferred gives.
-			restElem = types.Unknown
-		}
 	}
-	if n > len(sig.ParameterTypes) && restElem == nil {
+	if n > len(given.ParameterTypes) && restElem == nil {
 		return nil
 	}
 	out := make([]types.Type, 0, n)
 	for i := 0; i < n; i++ {
-		if i < len(sig.ParameterTypes) {
-			pt := sig.ParameterTypes[i]
+		if i < len(given.ParameterTypes) {
+			pt := given.ParameterTypes[i]
 			// An optional parameter may be missing.
-			if c.rel.StrictNullChecks && i < len(sig.OptionalParams) && sig.OptionalParams[i] && pt != nil {
+			if c.rel.StrictNullChecks && i < len(given.OptionalParams) && given.OptionalParams[i] && pt != nil {
 				pt = types.NewUnionType(pt, types.Undefined)
 			}
 			out = append(out, pt)

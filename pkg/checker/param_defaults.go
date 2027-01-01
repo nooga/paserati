@@ -73,6 +73,13 @@ func (s *defaultScope) contextualTypeOf(p *parser.Parameter, expected types.Type
 	if expected == types.Any {
 		return expected
 	}
+	if mentionsOneOf(expected, c.inferringParams) {
+		// The call has yet to infer it, and not from the default.
+		if pattern, ok := p.SourcePattern.(*parser.ObjectParameterPattern); ok {
+			return s.patternType(pattern)
+		}
+		return expected
+	}
 	if expected == types.Unknown {
 		if pattern, ok := p.SourcePattern.(*parser.ObjectParameterPattern); ok {
 			return s.patternType(pattern)
@@ -492,6 +499,9 @@ func (c *Checker) checkParameterDefault(param *parser.Parameter, expected types.
 	}
 	c.visitParameterDefault(param, expected)
 	given := param.DefaultValue.GetComputedType()
+	if param.TypeAnnotation == nil && mentionsOneOf(expected, c.inferringParams) {
+		return
+	}
 	if expected == nil || given == nil || c.assignableToFresh(param.DefaultValue, given, expected) {
 		return
 	}

@@ -574,6 +574,9 @@ type Checker struct {
 	// any of its type parameters is inferred: a contextual return type that
 	// names them types the body but is not checked against it.
 	inferenceArrows map[*parser.ArrowFunctionLiteral]bool
+	// inferringParams are the type parameters of the calls whose arguments are
+	// being checked to infer them.
+	inferringParams []*types.TypeParameter
 	// uncheckedReturns: the current function's returns are contextually
 	// typed but not checked (FunctionCheckContext.InferUnderContext).
 	uncheckedReturns bool

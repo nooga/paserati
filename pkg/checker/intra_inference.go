@@ -36,7 +36,10 @@ func (c *Checker) visitInferredArgument(arg parser.Expression, paramType types.T
 	} else {
 		paramType = c.argumentContext(inf, arg, paramType)
 	}
+	outer := c.inferringParams
+	c.inferringParams = append(slices.Clip(outer), sig.TypeParameters...)
 	c.visitWithContext(arg, &ContextualType{ExpectedType: paramType, IsContextual: true, Optional: optional, OfParameter: isArrayLiteralNode(arg)})
+	c.inferringParams = outer
 	return paramType
 }
 
