@@ -406,8 +406,8 @@ func (c *Checker) typeWithThis(owner *types.ObjectType, e parser.Expression, esc
 		}
 	case *parser.NewExpression:
 		if _, named := e.Constructor.(*parser.Identifier); named {
-			made, ok := computed.(*types.ObjectType)
-			if !ok || made.Instantiates == nil || made.Instantiates == c.instCache.genericOf(owner) || !c.thisEscapes(owner, e) {
+			made := genericOfInstance(computed)
+			if made == nil || made == c.instCache.genericOf(owner) || !c.thisEscapes(owner, e) {
 				return computed
 			}
 		}
@@ -417,6 +417,17 @@ func (c *Checker) typeWithThis(owner *types.ObjectType, e parser.Expression, esc
 	}
 	// What a call made of `this` it was given: this.ready.then(() => this).
 	return c.withPolymorphicThis(computed, owner, 0)
+}
+
+// genericOfInstance is the generic that t instantiates, or nil.
+func genericOfInstance(t types.Type) *types.GenericType {
+	switch t := t.(type) {
+	case *types.InstantiatedType:
+		return t.Generic
+	case *types.ObjectType:
+		return t.Instantiates
+	}
+	return nil
 }
 
 // withPolymorphicThis is t with `this` for each owner in it, or nil if t is
@@ -593,7 +604,7 @@ func (c *Checker) mentionsClass(t types.Type, owner *types.ObjectType, depth int
 			return true
 		}
 		if tt.IsClassInstance() {
-			return c.rel.IsAssignable(owner, tt)
+			return some(tt.GenericArgs) || c.rel.IsAssignable(owner, tt)
 		}
 		if len(tt.GenericArgs) > 0 {
 			return some(tt.GenericArgs)
