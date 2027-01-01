@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"math"
+	"sync/atomic"
 
 	"github.com/nooga/paserati/pkg/errors"
 	"github.com/nooga/paserati/pkg/parser"
@@ -21,6 +22,50 @@ type compiledEnum struct {
 type enumRegistryKey struct {
 	scope *SymbolTable
 	name  string
+}
+
+// nestedEnumCount numbers the enums declared below the top level, whose global
+// slots are theirs alone.
+var nestedEnumCount atomic.Int64
+
+// enumGlobalIndex is the global slot of the enum name in the current scope. An
+// enum declared in a function, a block or a namespace body has a slot of its
+// own, so that enums of one name in different scopes stay apart.
+func (c *Compiler) enumGlobalIndex(name string) uint16 {
+	if c.enclosing == nil && c.currentSymbolTable.Outer == nil {
+		// The same heap key as a top-level class, function or var
+		// (moduleGlobalKey, #103/#106).
+		return c.GetOrAssignGlobalIndex(c.moduleGlobalKey(name))
+	}
+	key := enumRegistryKey{scope: c.currentSymbolTable, name: name}
+	if idx, ok := c.nestedEnums[key]; ok {
+		return idx
+	}
+	if c.nestedEnums == nil {
+		c.nestedEnums = make(map[enumRegistryKey]uint16)
+	}
+	idx := c.GetOrAssignGlobalIndex(fmt.Sprintf("enum %d\x00%s", nestedEnumCount.Add(1), name))
+	c.nestedEnums[key] = idx
+	return idx
+}
+
+// predeclareEnums binds the enums declared directly in stmts, before the
+// functions around them that may mention them are compiled. It leaves a name
+// that the scope already has alone.
+func (c *Compiler) predeclareEnums(stmts []parser.Statement) {
+	for _, stmt := range stmts {
+		expr, ok := stmt.(*parser.ExpressionStatement)
+		if !ok {
+			continue
+		}
+		enum, ok := expr.Expression.(*parser.EnumDeclaration)
+		if !ok || enum.Name == nil || isAmbientEnum(enum) {
+			continue
+		}
+		if _, bound := c.currentSymbolTable.store[enum.Name.Value]; !bound {
+			c.currentSymbolTable.DefineGlobal(enum.Name.Value, c.enumGlobalIndex(enum.Name.Value))
+		}
+	}
 }
 
 // isAmbientEnum reports whether node only says that an enum exists elsewhere.
@@ -56,11 +101,7 @@ func (c *Compiler) compileEnumDeclaration(node *parser.EnumDeclaration, hint Reg
 	// Install the enum object first so run-time initializers can see it.
 	enumConstIndex := c.chunk.AddConstant(ce.obj)
 	c.emitLoadConstant(hint, enumConstIndex, node.Token.Line)
-	// Namespace the heap key the same way top-level classes/functions/vars do
-	// (see moduleGlobalKey, #103/#106): an enum always installs a global here
-	// regardless of nesting, so an un-namespaced key would leak across
-	// modules exactly like the class case #103 first found.
-	globalIdx := c.GetOrAssignGlobalIndex(c.moduleGlobalKey(enumName))
+	globalIdx := c.enumGlobalIndex(enumName)
 	c.currentSymbolTable.DefineGlobal(enumName, globalIdx)
 	c.emitSetGlobal(globalIdx, hint, node.Token.Line)
 

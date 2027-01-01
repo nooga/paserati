@@ -343,8 +343,11 @@ func collectTypeScriptDeclaredNames(stmt parser.Statement, declared map[string]b
 		mark(s.Name)
 	case *parser.TypeAliasStatement:
 		mark(s.Name)
-	case *parser.EnumDeclaration:
-		mark(s.Name)
+	case *parser.ExpressionStatement:
+		// An enum declaration is an expression to the parser.
+		if enum, ok := s.Expression.(*parser.EnumDeclaration); ok {
+			mark(enum.Name)
+		}
 	case *parser.NamespaceDeclaration:
 		mark(s.Name)
 	case *parser.FunctionSignature:

@@ -316,6 +316,34 @@ func collectClassDeclarations(stmts []parser.Statement) []string {
 	return names
 }
 
+// collectEnumAndNamespaceDeclarations collects the names of the top-level enums
+// and namespaces that stmts create at run time.
+func collectEnumAndNamespaceDeclarations(stmts []parser.Statement) []string {
+	var names []string
+	for _, stmt := range stmts {
+		if exp, ok := stmt.(*parser.ExportNamedDeclaration); ok && exp != nil {
+			stmt = exp.Declaration
+		}
+		switch d := stmt.(type) {
+		case *parser.NamespaceDeclaration:
+			if createsNamespaceObject(d) {
+				names = append(names, d.Name.Value)
+			}
+		case *parser.ExpressionStatement:
+			if enum, ok := d.Expression.(*parser.EnumDeclaration); ok && enum.Name != nil && !isAmbientEnum(enum) {
+				names = append(names, enum.Name.Value)
+			}
+		}
+	}
+	return names
+}
+
+// createsNamespaceObject reports whether a namespace exists at run time: one
+// with only types in it does not.
+func createsNamespaceObject(d *parser.NamespaceDeclaration) bool {
+	return d != nil && d.Name != nil && d.Body != nil && !d.Declare && !d.AmbientModule && parser.IsInstantiatedNamespace(d.Body)
+}
+
 // --- New: Loop Context for Break/Continue ---
 type LoopContext struct {
 	// Optional label for this loop/statement
@@ -402,6 +430,7 @@ type CompilerStats struct {
 type Compiler struct {
 	// Enum objects under construction, for merged declarations (compile_enum.go).
 	enumRegistry map[enumRegistryKey]*compiledEnum
+	nestedEnums  map[enumRegistryKey]uint16 // global slots of enums below the top level
 
 	chunk              *vm.Chunk
 	regAlloc           *RegisterAllocator
@@ -1363,6 +1392,18 @@ func (c *Compiler) Compile(node parser.Node) (resultChunk *vm.Chunk, resultErrs 
 			}
 		}
 
+		// And its enum and namespace names, for the same reason: both write a
+		// namespaced slot when their declaration runs, and a hoisted function
+		// that mentions one is compiled before that.
+		if !c.isIndirectEval && c.callerScopeDesc == nil && c.moduleBindings != nil {
+			for _, name := range collectEnumAndNamespaceDeclarations(program.Statements) {
+				if c.moduleBindings.TopLevelDeclNames == nil {
+					c.moduleBindings.TopLevelDeclNames = make(map[string]bool)
+				}
+				c.moduleBindings.TopLevelDeclNames[name] = true
+			}
+		}
+
 		// Pre-register hoisted function names as full global symbol-table
 		// bindings (not just heap indices, unlike var/let/const above) so a
 		// hoisted function's body can forward-reference a sibling hoisted
@@ -2307,6 +2348,10 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 					debugPrintf("// [ClassHoist] Pre-defined local class '%s' in SPILL SLOT %d (TDZ-seeded) for early-closure forward reference\n", name, spillIdx)
 				}
 			}
+		}
+
+		if c.enclosing != nil || c.currentSymbolTable.Outer != nil {
+			c.predeclareEnums(node.Statements)
 		}
 
 		// 1) Hoist function declarations within this block (function-scoped hoisting)
@@ -5789,6 +5834,15 @@ func (c *Compiler) processExportDeclaration(decl parser.Statement) {
 				c.moduleBindings.DefineExport(expr.Name.Value, expr.Name.Value, vm.Undefined, d, globalIdx)
 				debugPrintf("// [Compiler] Exported class expression: %s at global[%d]\n", expr.Name.Value, globalIdx)
 			}
+		} else if expr, ok := d.Expression.(*parser.EnumDeclaration); ok && expr.Name != nil && !isAmbientEnum(expr) {
+			if c.IsModuleMode() {
+				c.moduleBindings.DefineExport(expr.Name.Value, expr.Name.Value, vm.Undefined, d, c.resolveExportGlobalIndex(expr.Name.Value))
+			}
+		}
+
+	case *parser.NamespaceDeclaration:
+		if c.IsModuleMode() && createsNamespaceObject(d) {
+			c.moduleBindings.DefineExport(d.Name.Value, d.Name.Value, vm.Undefined, d, c.resolveExportGlobalIndex(d.Name.Value))
 		}
 
 	case *parser.ClassDeclaration:

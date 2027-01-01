@@ -119,6 +119,7 @@ func (c *Compiler) compileNamespaceDeclaration(node *parser.NamespaceDeclaration
 		c.predeclareNamespaceExports(other, accessExpr, namespaceLocalNames(node.Body))
 	}
 	c.predeclareNamespaceExports(node.Body, accessExpr, nil)
+	c.predeclareEnums(node.Body.Statements)
 
 	// Hoist function declarations: emit their property assignments before any
 	// other body statements so forward references like `const r = f(3)` see f.
