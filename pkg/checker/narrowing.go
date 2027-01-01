@@ -3436,17 +3436,19 @@ func (c *Checker) memberRefType(key string) types.Type {
 
 // instanceofDerivedMembers keeps the members of a union an instanceof guard
 // for a class instance type is derived from (B<T> for `instanceof B` with B
-// generic, whose guard type is B<any>); nil when none is.
+// generic, whose guard type is B<any>), or for one of the types a construct
+// signature can return; nil when none is.
 func (c *Checker) instanceofDerivedMembers(u *types.UnionType, guard *TypeGuard) types.Type {
 	if !guard.Instanceof {
 		return nil
 	}
-	if to, ok := guard.NarrowedType.(*types.ObjectType); !ok || !to.IsClassInstance() {
+	instances := unionMembers(guard.NarrowedType)
+	if to, ok := guard.NarrowedType.(*types.ObjectType); len(instances) < 2 && (!ok || !to.IsClassInstance()) {
 		return nil
 	}
 	var kept []types.Type
 	for _, m := range u.Types {
-		if c.isDerivedFrom(m, guard.NarrowedType) {
+		if slices.ContainsFunc(instances, func(to types.Type) bool { return c.isDerivedFrom(m, to) }) {
 			kept = append(kept, m)
 		}
 	}

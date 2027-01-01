@@ -2357,8 +2357,18 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 							memberResultType = types.NewUnionType(fieldType, types.Undefined)
 						}
 					} else {
-						// Check index signatures as fallback
+						// Object.prototype's members come before an index
+						// signature, as above.
+						if len(member.IndexSigs()) > 0 {
+							if methodType := c.env.GetPrimitivePrototypeMethodType("object", propertyName); methodType != nil {
+								memberHasProperty = true
+								memberResultType = methodType
+							}
+						}
 						for _, sig := range member.IndexSigs() {
+							if memberHasProperty {
+								break
+							}
 							if sig.KeyType == types.String || sig.KeyType == types.Any {
 								memberHasProperty = true
 								memberResultType = sig.ValueType

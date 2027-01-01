@@ -77,6 +77,9 @@ type Environment struct {
 	// once it is declared, like that of a generic declared later at the top
 	// level.
 	laterInterfaces map[string]bool
+
+	// laterTypes are the types a block declares, in scope for all of it.
+	laterTypes map[string]bool
 	// classPositions is where the namespace body declares its classes, but for
 	// ambient ones, which may be used anywhere.
 	classPositions map[string]int
@@ -488,7 +491,7 @@ func (e *Environment) Resolve(name string) (typ types.Type, isConst bool, found 
 			}
 		}
 
-		return info.Type, info.IsConst, true // Return type, const status, and found=true
+		return readAlias(info.Type), info.IsConst, true // Return type, const status, and found=true
 	}
 
 	if e.settlePending(name) {
@@ -605,6 +608,10 @@ func (e *Environment) ResolveType(name string) (types.Type, bool) {
 	}
 	if t, ok := e.exportedType(name); ok {
 		return t, true
+	}
+	if e.declaresLater(name) {
+		// Hides an outer type or value of the name.
+		return e.referenceTo(name), true
 	}
 
 	// 2. If not found in current aliases, check outer scopes recursively

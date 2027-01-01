@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -149,6 +150,30 @@ func (c *Checker) checkInterfaceExtends(node *parser.InterfaceDeclaration, own *
 	if own == nil || node.Name == nil || c.skipValidation() {
 		return
 	}
+	if slices.ContainsFunc(extended, hasUnsettledMember) {
+		// `type: Node["type"]`, where Node is a union of this interface and
+		// others declared below it.
+		c.deferRelationCheck(func() { c.checkExtendedInterfaces(node, own, extended) })
+		return
+	}
+	c.checkExtendedInterfaces(node, own, extended)
+}
+
+// hasUnsettledMember reports whether a member of t is an indexed access that
+// could not be looked up yet.
+func hasUnsettledMember(t *types.ObjectType) bool {
+	if t == nil {
+		return false
+	}
+	for _, m := range t.Props() {
+		if _, ok := m.(*types.IndexedAccessType); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Checker) checkExtendedInterfaces(node *parser.InterfaceDeclaration, own *types.ObjectType, extended []*types.ObjectType) {
 	// `this` is a type parameter on both sides (tsc instantiates the base with
 	// the interface's thisType): `me(): Derived` is no `me(): this`.
 	this := &types.TypeParameterType{Parameter: &types.TypeParameter{Name: "this", Constraint: own}}

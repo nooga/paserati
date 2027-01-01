@@ -98,6 +98,18 @@ func (p *PropertyExistenceMarker) Equals(other Type) bool {
 }
 func (p *PropertyExistenceMarker) typeNode() {}
 
+// standsFor is the aliased type, or nil before the alias has one.
+func (tafr *TypeAliasForwardReference) standsFor() Type {
+	if tafr.Resolve == nil {
+		return nil
+	}
+	t := tafr.Resolve()
+	if _, still := t.(*TypeAliasForwardReference); still {
+		return nil
+	}
+	return t
+}
+
 func (tafr *TypeAliasForwardReference) String() string {
 	return tafr.AliasName
 }
