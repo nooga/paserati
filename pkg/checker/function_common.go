@@ -798,8 +798,8 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 			if inferred = c.keepContextLiterals(lit, expectedReturnType, 0); !inferred.(*types.LiteralType).Regular && !literalKeptByContext(lit, expectedReturnType) {
 				inferred = c.rel.GetWidenedType(lit)
 			}
-		} else if !ctx.KeepBodyType && inferred != types.Any && !c.typeContainsTypeParameter(expectedReturnType) && c.rel.IsAssignable(inferred, expectedReturnType) {
-			inferred = regularLiteral(expectedReturnType)
+		} else if !ctx.KeepBodyType && inferred != types.Any && !c.typeContainsTypeParameter(expectedReturnType) && !mentionsParameter(expectedReturnType) && c.rel.IsAssignable(inferred, expectedReturnType) {
+			inferred = regularLiteral(c.returnedPart(expectedReturnType, inferred))
 		}
 		finalReturnType = inferred
 	}
