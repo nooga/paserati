@@ -164,7 +164,7 @@ const (
 	OpGetWithOrLocal  OpCode = 156 // Rx NameIdx(16bit) LocalReg: Try with-object, fallback to LocalReg (for shadowed locals)
 	OpSetWithOrLocal  OpCode = 157 // NameIdx(16bit) ValueReg LocalReg: Set on with-object if exists, else set LocalReg
 	// Reference binding capture (for correct assignment semantics - binding captured BEFORE RHS evaluation)
-	OpResolveWithBinding OpCode = 158 // Rx NameIdx(16bit) LocalReg: Capture binding - Rx = with-object index (or 255 for local)
+	OpResolveWithBinding OpCode = 158 // Rx NameIdx(16bit) LocalReg: Capture binding - Rx = the with object that has the name, or undefined
 	OpSetWithByBinding   OpCode = 159 // NameIdx(16bit) ValueReg LocalReg BindingReg: Set using pre-resolved binding
 	OpGetWithByBinding   OpCode = 162 // Rx NameIdx(16bit) LocalReg BindingReg: Get using pre-resolved binding
 	OpDeleteWithProperty OpCode = 160 // Rx NameIdx(16bit) Fallback: Delete from with-object, Fallback=0:true, 1:false

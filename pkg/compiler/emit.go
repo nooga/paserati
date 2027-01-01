@@ -909,7 +909,7 @@ func (c *Compiler) emitSetWithOrLocal(nameIdx int, valueReg Register, localReg R
 	c.emitByte(byte(localReg))
 }
 
-// emitResolveWithBinding captures which binding to use (with-object index or 255 for local)
+// emitResolveWithBinding captures which binding to use (the with object, or undefined for the local or global)
 // before RHS evaluation, per ECMAScript reference binding semantics
 func (c *Compiler) emitResolveWithBinding(destReg Register, nameIdx int, localReg Register, line int) {
 	c.emitOpCode(vm.OpResolveWithBinding, line)
@@ -919,7 +919,7 @@ func (c *Compiler) emitResolveWithBinding(destReg Register, nameIdx int, localRe
 }
 
 // emitSetWithByBinding sets a value using a pre-captured binding
-// BindingReg contains the with-object index (or 255 for local) from OpResolveWithBinding
+// BindingReg contains what OpResolveWithBinding resolved the name to
 func (c *Compiler) emitSetWithByBinding(nameIdx int, valueReg Register, localReg Register, bindingReg Register, line int) {
 	c.emitOpCode(vm.OpSetWithByBinding, line)
 	c.emitUint16(uint16(nameIdx))
@@ -929,7 +929,7 @@ func (c *Compiler) emitSetWithByBinding(nameIdx int, valueReg Register, localReg
 }
 
 // emitGetWithByBinding gets a value using a pre-captured binding
-// BindingReg contains the with-object index (or 255 for local) from OpResolveWithBinding
+// BindingReg contains what OpResolveWithBinding resolved the name to
 // This avoids re-checking unscopables (already done at binding time)
 func (c *Compiler) emitGetWithByBinding(destReg Register, nameIdx int, localReg Register, bindingReg Register, line int) {
 	c.emitOpCode(vm.OpGetWithByBinding, line)
