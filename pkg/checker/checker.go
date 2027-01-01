@@ -4835,6 +4835,10 @@ func (c *Checker) visit(node parser.Node) {
 
 		// 4. Check Alternative expression - potentially with inverted type narrowing
 		invertedEnv := c.applyInvertedTypeNarrowing(typeGuard)
+		if lg, ok := node.Condition.(*parser.InfixExpression); ok && typeGuard == nil && (lg.Operator == "||" || lg.Operator == "&&") {
+			invertedEnv = c.invertedConditionEnv(node.Condition)
+			c.env = originalEnv
+		}
 		if invertedEnv == nil {
 			invertedEnv = c.memberDiscriminantElse(node.Condition)
 		}
