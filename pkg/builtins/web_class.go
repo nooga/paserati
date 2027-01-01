@@ -192,11 +192,12 @@ func (c *webClass[S]) iterable(list func(s S) pairList) {
 	})
 }
 
-// withPairMembers adds the types of what iterable defines to the instance
+// withPairMembers adds the types of what iterable defines, whose methods return
+// an iteratorType, to the instance
 // type t.
-func withPairMembers(t *types.ObjectType, value types.Type) {
+func withPairMembers(t *types.ObjectType, value types.Type, iteratorType *types.GenericType) {
 	iterator := func(of types.Type) types.Type {
-		return types.NewSimpleFunction(nil, types.NewInstantiatedType(types.IterableIteratorGeneric, []types.Type{of, types.Any, types.Any}))
+		return types.NewSimpleFunction(nil, types.NewInstantiatedType(iteratorType, []types.Type{of}))
 	}
 	pair := &types.TupleType{ElementTypes: []types.Type{types.String, value}}
 	callback := types.NewSimpleFunction([]types.Type{value, types.String, t}, types.Void)

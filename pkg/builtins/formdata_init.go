@@ -31,11 +31,12 @@ func (f *FormDataInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("set", types.NewOptionalFunction([]types.Type{types.String, types.Any, types.String}, types.Undefined, []bool{false, false, true})).
 		WithProperty("constructor", types.Any) // Avoid circular reference, use Any for constructor property
 
-	withPairMembers(formDataType, types.Any)
+	withPairMembers(formDataType, types.Any, ctx.iterators().FormData)
 
-	// FormData constructor type
+	// new (form?: HTMLFormElement, submitter?: HTMLElement | null): FormData
+	// FIXME: the DOM's elements are not declared, so they are any.
 	formDataConstructorType := types.NewObjectType().
-		WithSimpleConstructSignature(nil, formDataType).
+		WithConstructSignature(generic(types.SigOptional([]types.Type{types.Any, types.Any}, formDataType, []bool{true, true}), []string{"form", "submitter"})).
 		WithProperty("prototype", formDataType)
 
 	return ctx.DefineGlobal("FormData", formDataConstructorType)

@@ -388,7 +388,7 @@ func missingArguments(function string, want, got int) string {
 }
 
 // headersTypes returns the types Headers and HeadersInit.
-func headersTypes() (headers, init types.Type) {
+func headersTypes(iterator *types.GenericType) (headers, init types.Type) {
 	str := types.String
 	pair := &types.TupleType{ElementTypes: []types.Type{str, str}}
 	h := types.NewObjectType()
@@ -398,7 +398,7 @@ func headersTypes() (headers, init types.Type) {
 		WithProperty("getSetCookie", types.NewSimpleFunction(nil, &types.ArrayType{ElementType: str})).
 		WithProperty("has", types.NewSimpleFunction([]types.Type{str}, types.Boolean)).
 		WithProperty("set", types.NewSimpleFunction([]types.Type{str, str}, types.Void))
-	withPairMembers(h, str)
+	withPairMembers(h, str, iterator)
 
 	record := types.NewObjectType()
 	record.IndexSignatures = []*types.IndexSignature{{KeyType: str, ValueType: str}}

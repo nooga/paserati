@@ -23,8 +23,9 @@ var specialSchemePorts = map[string]string{
 	"http": "80", "https": "443", "ws": "80", "wss": "443", "ftp": "21", "file": "",
 }
 
-// urlTypes are the instance types of URLSearchParams and URL.
-func urlTypes() (params, inst *types.ObjectType) {
+// urlTypes are the instance types of URLSearchParams, whose entries iterator
+// iterates, and URL.
+func urlTypes(iterator *types.GenericType) (params, inst *types.ObjectType) {
 	optStr := func(params ...types.Type) *types.ObjectType {
 		opt := make([]bool, len(params))
 		for i := range opt {
@@ -42,7 +43,7 @@ func urlTypes() (params, inst *types.ObjectType) {
 		WithProperty("set", types.NewSimpleFunction([]types.Type{types.String, types.String}, types.Void)).
 		WithProperty("sort", types.NewSimpleFunction(nil, types.Void)).
 		WithProperty("toString", types.NewSimpleFunction(nil, types.String))
-	withPairMembers(params, types.String)
+	withPairMembers(params, types.String, iterator)
 	inst = types.NewObjectType()
 	for _, p := range []string{"href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"} {
 		inst = inst.WithProperty(p, types.String)
@@ -54,7 +55,7 @@ func urlTypes() (params, inst *types.ObjectType) {
 }
 
 func (u *URLInitializer) InitTypes(ctx *TypeContext) error {
-	params, inst := urlTypes()
+	params, inst := urlTypes(ctx.iterators().URLSearchParams)
 	paramsCtor := types.NewObjectType().
 		WithSimpleConstructSignature([]types.Type{}, params).
 		WithSimpleConstructSignature([]types.Type{types.Any}, params).

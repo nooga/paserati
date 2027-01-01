@@ -84,7 +84,7 @@ func (f *FetchInitializer) Priority() int {
 }
 
 func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
-	headersType, headersInitType := headersTypes()
+	headersType, headersInitType := headersTypes(ctx.iterators().Headers)
 	headersConstructorType := types.NewObjectType().
 		WithConstructSignature(types.SigOptional([]types.Type{headersInitType}, headersType, []bool{true})).
 		WithProperty("prototype", headersType)
@@ -157,7 +157,7 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("clone", types.NewSimpleFunction(nil, ctx.instance("Request")))
 	withBody(ctx, requestType)
 
-	_, urlType := urlTypes()
+	_, urlType := urlTypes(ctx.iterators().URLSearchParams)
 
 	// Request constructor type
 	requestConstructorType := types.NewObjectType().
