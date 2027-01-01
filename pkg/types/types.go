@@ -336,9 +336,17 @@ type InferType struct {
 	// Extends is the written constraint, `infer X extends C`: a candidate C
 	// does not admit fails the match.
 	Extends Type
+	// Outer marks a mention, in the clauses of a conditional nested in the
+	// true branch, of what the outer conditional infers: in
+	// `T extends (infer P)[] ? unknown extends P ? A : B : C` the second P is
+	// not a place to infer to, but a type still to come.
+	Outer bool
 }
 
 func (it *InferType) String() string {
+	if it.Outer {
+		return it.TypeParameter
+	}
 	return fmt.Sprintf("infer %s", it.TypeParameter)
 }
 

@@ -31,6 +31,7 @@ type jumpTarget struct {
 	body      *parser.BlockStatement // the loop's body
 	end       flowPoint              // at the end of the body
 	exit      flowPoint              // where a do statement's condition is false
+	back      flowPoint              // where control goes back to the head
 	breaks    []flowPoint
 	continues []flowPoint
 }
@@ -328,7 +329,7 @@ func (c *Checker) headSeeds(node *parser.ForStatement, check func()) map[string]
 	saved := c.loopEntryTypes
 	c.loopEntryTypes = entry
 	rest := &parser.ForStatement{Token: node.Token, Condition: node.Condition, Update: node.Update, Body: node.Body}
-	seeds := c.loopFixpointSeeds(rest, keys, c.env, check)
+	seeds := c.loopFixpointSeeds(rest, keys, c.env, c.loopTarget(), check)
 	c.loopEntryTypes = saved
 	return seeds
 }

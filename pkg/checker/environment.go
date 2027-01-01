@@ -109,6 +109,9 @@ type Environment struct {
 	narrowings map[string]types.Type
 	// discriminantAliases records what bindings were destructured from.
 	discriminantAliases map[string]discriminantAlias
+	// assignableTypes are what the parameters whose declared type holds more
+	// than they start with (`p: T | undefined = d`) can be assigned.
+	assignableTypes map[string]types.Type
 	// constInitializers are the initializers of the unannotated consts.
 	constInitializers map[string]parser.Expression
 
@@ -539,6 +542,27 @@ func (e *Environment) ResolveDeclaredType(name string) types.Type {
 		current = current.outer
 	}
 	return outermost
+}
+
+// assignable records what the parameter name of this scope can be assigned.
+func (e *Environment) assignable(name string, t types.Type) {
+	if e.assignableTypes == nil {
+		e.assignableTypes = map[string]types.Type{}
+	}
+	e.assignableTypes[name] = t
+}
+
+// ResolveAssignableType is what name can be assigned: its declared type.
+func (e *Environment) ResolveAssignableType(name string) types.Type {
+	for env := e; env != nil; env = env.outer {
+		if t, ok := env.assignableTypes[name]; ok {
+			return t
+		}
+		if _, ok := env.symbols[name]; ok && env.isFunctionScope {
+			break
+		}
+	}
+	return e.ResolveDeclaredType(name)
 }
 
 // ResolveType looks up a *type name* (could be alias or primitive) in the current environment and its outer scopes.

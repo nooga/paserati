@@ -111,7 +111,7 @@ func (c *Checker) inferPending(p *pendingInit, name string) {
 	c.env = p.env
 	initializer := p.declarator.Value
 	var inferred types.Type
-	open := c.openInitializer(p.declarator.Name, p.env)
+	open := c.openInitializer(p.declarator.Name, p.declarator.Value, p.env)
 	c.speculate(func() {
 		c.visit(initializer)
 		if computed := initializer.GetComputedType(); computed != nil {

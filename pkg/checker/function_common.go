@@ -1230,10 +1230,37 @@ func allParametersAnnotated(params []*parser.Parameter, rest *parser.RestParamet
 }
 
 // parameterBindingType is the type a parameter has inside its function: an
-// optional one (`p?: T`) may be undefined there.
+// optional one (`p?: T`) may be undefined there, and one with a default
+// (`p: T | undefined = d`) is not, unless the default may be.
 func (c *Checker) parameterBindingType(p *parser.Parameter, t types.Type) types.Type {
+	if p.DefaultValue != nil && p.TypeAnnotation != nil && p.Name != nil && c.strictNullChecks && t != nil {
+		if union, ok := t.(*types.UnionType); ok && slices.Contains(union.Types, types.Type(types.Undefined)) && !c.defaultMayBeUndefined(p, t) {
+			c.env.assignable(p.Name.Value, t)
+			return removeUndefinedMember(t)
+		}
+		return t
+	}
 	if !p.Optional || p.DefaultValue != nil || !c.strictNullChecks || t == nil || t == types.Any || t == types.Unknown {
 		return t
 	}
 	return types.NewUnionType(t, types.Undefined)
+}
+
+// defaultMayBeUndefined reports whether the default of a parameter declared t
+// can be undefined itself.
+func (c *Checker) defaultMayBeUndefined(p *parser.Parameter, t types.Type) bool {
+	switch p.DefaultValue.(type) {
+	case *parser.StringLiteral, *parser.NumberLiteral, *parser.BooleanLiteral, *parser.TemplateLiteral, *parser.NullLiteral,
+		*parser.ObjectLiteral, *parser.ArrayLiteral, *parser.ArrowFunctionLiteral, *parser.FunctionLiteral, *parser.NewExpression:
+		return false
+	}
+	var given types.Type
+	c.speculate(func() {
+		c.visitWithContext(p.DefaultValue, &ContextualType{ExpectedType: t, IsContextual: true})
+		given = p.DefaultValue.GetComputedType()
+	})
+	if union, ok := given.(*types.UnionType); ok {
+		return slices.Contains(union.Types, types.Type(types.Undefined))
+	}
+	return given == types.Undefined
 }

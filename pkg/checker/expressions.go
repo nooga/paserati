@@ -327,7 +327,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 				spreadType = stripReadonlyArrays(spreadType)
 
 				// Validate that the spread array's element type is assignable to expected element type
-				if context.OneOf {
+				if context.OneOf || context.Asserted {
 					fits = fits && c.rel.IsAssignable(c.getSpreadElementType(spreadType), arrayType.ElementType)
 				} else if spreadArrayType, isArray := spreadType.(*types.ArrayType); isArray {
 					if !c.rel.IsAssignable(spreadArrayType.ElementType, arrayType.ElementType) {
@@ -3118,9 +3118,9 @@ func (c *Checker) checkOptionalCallExpression(node *parser.OptionalCallExpressio
 }
 
 // reportFirstUnassignableArgument reports the first argument that does not
-// fit its parameter in an inferred signature, where the parameter is a bare
-// constrained type parameter: an inference that violated the constraint has
-// fallen back to it. Arguments from a spread on are not checked.
+// fit its parameter in an inferred signature, where the parameter mentions no
+// type parameter, or is a bare constrained one: an inference that violated the
+// constraint has fallen back to it. Arguments from a spread on are not checked.
 // FIXME: other parameters wait on inference matching tsc's.
 func (c *Checker) reportFirstUnassignableArgument(args []parser.Expression, generic, sig *types.Signature) {
 	for i, arg := range args {
@@ -3131,7 +3131,9 @@ func (c *Checker) reportFirstUnassignableArgument(args []parser.Expression, gene
 		if _, isSpread := arg.(*parser.SpreadElement); isSpread || i >= len(sig.ParameterTypes) {
 			return
 		}
-		if tp, ok := generic.ParameterTypes[i].(*types.TypeParameterType); !ok || tp.Parameter == nil || tp.Parameter.Constraint == nil {
+		tp, bare := generic.ParameterTypes[i].(*types.TypeParameterType)
+		closed := !bare && generic.ParameterTypes[i] != nil && !mentionsParameter(generic.ParameterTypes[i])
+		if !closed && (!bare || tp.Parameter == nil || tp.Parameter.Constraint == nil) {
 			continue
 		}
 		argType, paramType := arg.GetComputedType(), sig.ParameterTypes[i]
@@ -3140,6 +3142,13 @@ func (c *Checker) reportFirstUnassignableArgument(args []parser.Expression, gene
 		}
 		if i < len(sig.OptionalParams) && sig.OptionalParams[i] {
 			paramType = types.NewUnionType(paramType, types.Undefined)
+		}
+		if closed {
+			if !c.assignableToFresh(arg, argType, paramType) {
+				c.reportNotAssignable(arg, arg, argType, paramType, headArgument)
+				return
+			}
+			continue
 		}
 		if !c.isArgumentAssignableWithExpansion(argType, paramType) {
 			c.reportNotAssignable(arg, arg, argType, paramType, headArgument)
@@ -3674,7 +3683,7 @@ func (c *Checker) checkTypeAssertionExpression(node *parser.TypeAssertionExpress
 
 	if isConstAssertionTarget(node.TargetType) {
 		c.visit(node.Expression)
-		node.SetComputedType(c.constAssertionType(node.Expression))
+		node.SetComputedType(c.constAssertionType(node.Expression, nil))
 		return
 	}
 

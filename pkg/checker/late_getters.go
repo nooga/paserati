@@ -22,6 +22,7 @@ import (
 // checked.
 type openInit struct {
 	name    *parser.Identifier
+	value   parser.Expression
 	env     *Environment
 	fnDepth int // deferringFunctions where it is declared
 	closed  bool
@@ -46,13 +47,42 @@ type lateGetter struct {
 
 // openInitializer notes that the initializer of name, declared in env without
 // a type annotation, is about to be checked. closeInitializer ends it.
-func (c *Checker) openInitializer(name *parser.Identifier, env *Environment) *openInit {
+func (c *Checker) openInitializer(name *parser.Identifier, value parser.Expression, env *Environment) *openInit {
 	if name == nil {
 		return nil
 	}
-	o := &openInit{name: name, env: env, fnDepth: c.deferringFunctions()}
+	o := &openInit{name: name, value: value, env: env, fnDepth: c.deferringFunctions()}
 	c.openInits = append(c.openInits, o)
 	return o
+}
+
+// bindAnnotatedArrow gives the variable an arrow function initializes the type
+// its annotations state, for what its body says of it:
+// `const depth = (t: Tree): number => … depth(t.left) …`.
+func (c *Checker) bindAnnotatedArrow(node *parser.ArrowFunctionLiteral, declared func() types.Type) {
+	if node.ReturnTypeAnnotation == nil || hasUntypedParams(node.Parameters, node.RestParameter) {
+		return
+	}
+	for _, o := range c.openInits {
+		if o.value != parser.Expression(node) {
+			continue
+		}
+		if t, _, ok := o.env.Resolve(o.name.Value); ok && t == types.Any {
+			o.env.Update(o.name.Value, declared())
+		}
+		return
+	}
+}
+
+// hasUntypedParams reports whether a parameter has neither an annotation nor
+// a default value.
+func hasUntypedParams(params []*parser.Parameter, rest *parser.RestParameter) bool {
+	for _, p := range params {
+		if p == nil || p.TypeAnnotation == nil && p.DefaultValue == nil {
+			return true
+		}
+	}
+	return rest != nil && rest.TypeAnnotation == nil
 }
 
 // typed is the type of o's variable when its initializer has type t: any if

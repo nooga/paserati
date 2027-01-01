@@ -288,7 +288,7 @@ func (c *Checker) checkLoop(loop parser.Node, cond parser.Expression, check func
 	target := c.newLoopTarget(loop)
 	checkBody := check
 	check = func() {
-		target.breaks, target.continues, target.end, target.exit = nil, nil, nil, nil
+		target.breaks, target.continues, target.end, target.exit, target.back = nil, nil, nil, nil, nil
 		c.withJumpTarget(target, checkBody)
 	}
 	if len(keys) == 0 {
@@ -296,7 +296,7 @@ func (c *Checker) checkLoop(loop parser.Node, cond parser.Expression, check func
 		c.leaveLoop(loop, target, cond)
 		return
 	}
-	seeds := c.loopFixpointSeeds(loop, keys, originalEnv, check)
+	seeds := c.loopFixpointSeeds(loop, keys, originalEnv, target, check)
 	c.loopEntryTypes = nil
 	enter := func() {
 		env := NewEnclosedEnvironment(originalEnv)
@@ -486,10 +486,10 @@ func earlyExitRefKeys(c *Checker, arms ...parser.Statement) []string {
 // loopFixpointSeeds computes, for the plain variables of a declared union type
 // that the loop writes only by `x = ...` in its own code, the type tsc's loop
 // flow analysis gives them inside the loop: the type the loop is entered
-// with, joined with every type assigned in it, iterated (speculatively, a few
-// times) until it is stable. Other written references keep their declared
+// with, joined with the one it has where control goes back to the head,
+// iterated (speculatively, a few times) until it is stable. Other written references keep their declared
 // types.
-func (c *Checker) loopFixpointSeeds(loop parser.Node, keys []string, originalEnv *Environment, check func()) map[string]types.Type {
+func (c *Checker) loopFixpointSeeds(loop parser.Node, keys []string, originalEnv *Environment, target *jumpTarget, check func()) map[string]types.Type {
 	assigns := map[string][]*parser.AssignmentExpression{}
 	seeds := map[string]types.Type{}
 	for _, key := range keys {
@@ -542,15 +542,13 @@ func (c *Checker) loopFixpointSeeds(loop parser.Node, keys []string, originalEnv
 			next := seeds[key]
 			for _, a := range list {
 				rhs := a.Value.GetComputedType()
-				if rhs == nil {
-					next = declared
+				if rhs == nil || !c.rel.IsAssignable(rhs, declared) {
+					next = declared // not checked, or not one of its members
 					break
 				}
-				assigned := c.assignmentReducedType(declared, c.assignedWidened(rhs))
-				if assigned == nil {
-					assigned = declared
-				}
-				next = c.computeMergedType(next, assigned)
+			}
+			if t := target.back[key]; t != nil && !c.typesEqual(next, declared) {
+				next = c.computeMergedType(next, t)
 			}
 			if !c.typesEqual(next, seeds[key]) {
 				seeds[key] = next

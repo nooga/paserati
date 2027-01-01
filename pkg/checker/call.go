@@ -1664,8 +1664,9 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			// `["a", 1]` for a [K, V] is a tuple of its own elements, and
 			// `["a"]` for a K[] keeps the literal where K's constraint does.
 			c.visitWithContext(argNode, &ContextualType{ExpectedType: stripReadonlyArrays(param), IsContextual: true, OfParameter: true})
-		} else if param := parameterTypeAt(genericSig, i); isTemplateExpression(argNode) && param != nil {
-			// Its context says whether a template is more than a string.
+		} else if param := parameterTypeAt(genericSig, i); (isTemplateExpression(argNode) || isConstAssertion(argNode)) && param != nil {
+			// Its context says whether a template is more than a string, and
+			// whether an array `as const` is readonly.
 			c.visitWithContext(argNode, &ContextualType{ExpectedType: param, IsContextual: true})
 		} else {
 			c.visit(argNode)
@@ -1728,10 +1729,14 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 		}
 
 		// Re-visit function arguments with better contextual typing
+		contextSig := partialSig
+		if bounded := c.boundedByInferred(genericSig, partialSolution); bounded != nil {
+			contextSig = c.substituteTypeParameters(&paramsOnly, bounded)
+		}
 		for i, argNode := range callNode.Arguments {
 			if argTypes[i] == nil { // This was a function argument skipped in phase 1
 				if i < len(partialSig.ParameterTypes) {
-					paramType := partialSig.ParameterTypes[i]
+					paramType := contextSig.ParameterTypes[i]
 					if arrow, isFn := argNode.(*parser.ArrowFunctionLiteral); isFn {
 						with := c.withReturnContextInferences(callNode, genericSig, partialSolution, paramType)
 						defer c.inferFromArrow(arrow, with != paramType)()
@@ -2326,6 +2331,8 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 		} else if !isLit && isLiteralLike(argType) && hasPrimitiveConstraint(pType.Parameter.Constraint) {
 			inferredType = argType // Enum.A, or a union of literals
 			keepsLiteral = true
+		} else if u, isUnion := argType.(*types.UnionType); isUnion && isLiteralLike(u) && inferredType.Equals(argType) {
+			keepsLiteral = true // not the literals of an expression
 		} else if isLit && c.inferSig != nil && c.keepsLiteralCandidate(pType.Parameter, paramType) {
 			inferredType = argType
 			keepsLiteral = true
@@ -2387,6 +2394,9 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 			// candidates: it is never[] and so never constrains T)
 			elemConstraints := c.collectConstraintsFromTypeSeen(pType.ElementType, aType.ElementType, seen)
 			constraints = append(constraints, elemConstraints...)
+		} else if aTuple, isTuple := argType.(*types.TupleType); isTuple && len(aTuple.ElementTypes)+len(aTuple.Variadic) > 0 {
+			// A tuple gives the type of reading any of its elements.
+			constraints = append(constraints, c.collectConstraintsFromTypeSeen(pType.ElementType, c.getSpreadElementType(aTuple), seen)...)
 		} else if c.inferringReturn {
 			// `U[]` wanted as an Iterable<X>
 			if elem := iterableElementContext(argType); elem != nil {
@@ -2921,15 +2931,13 @@ func (c *Checker) solveTypeParameterConstraints(constraints []TypeParameterConst
 	return solution
 }
 
-// sameLiteralBase reports whether two literal candidates widen to the same
-// primitive; other candidates (index signature values) always unite.
+// sameLiteralBase reports whether two candidates made of literals widen to the
+// same primitive; other candidates (index signature values) always unite.
 func (c *Checker) sameLiteralBase(a, b types.Type) bool {
-	_, aLit := a.(*types.LiteralType)
-	_, bLit := b.(*types.LiteralType)
-	if !aLit || !bLit {
+	if !isLiteralLike(a) || !isLiteralLike(b) {
 		return true
 	}
-	return c.rel.GetWidenedType(a).Equals(c.rel.GetWidenedType(b))
+	return c.baseTypeOfLiteralForReport(a).Equals(c.baseTypeOfLiteralForReport(b))
 }
 
 func markConstraintsCombine(constraints []TypeParameterConstraint) {
@@ -4281,6 +4289,31 @@ func (c *Checker) indexedAccessUnion(u *types.UnionType) (*types.IndexedAccessTy
 		return nil, nil
 	}
 	return ia, fixed
+}
+
+// boundedByInferred is solution with each type parameter of sig still to be
+// inferred whose constraint mentions inferred ones replaced by one with that
+// constraint instantiated: the callbacks in an argument for R extends
+// Record<string, Reducer<S>> take the S already found. It is nil when there
+// is none.
+func (c *Checker) boundedByInferred(sig *types.Signature, solution map[*types.TypeParameter]types.Type) map[*types.TypeParameter]types.Type {
+	var bounded map[*types.TypeParameter]types.Type
+	for _, tp := range sig.TypeParameters {
+		if _, solved := solution[tp]; solved || tp.Constraint == nil {
+			continue
+		}
+		constraint := c.constraintOf(tp)
+		if constraint == nil || !types.MentionsAnyTypeParameter(constraint, solution) {
+			continue
+		}
+		cp := *tp
+		cp.Constraint = c.substituteTypeParameters(&types.Signature{ParameterTypes: []types.Type{constraint}}, solution).ParameterTypes[0]
+		if bounded == nil {
+			bounded = maps.Clone(solution)
+		}
+		bounded[tp] = &types.TypeParameterType{Parameter: &cp}
+	}
+	return bounded
 }
 
 // constrainedTypeParams maps each type parameter with a literal-like

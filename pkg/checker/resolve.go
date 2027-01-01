@@ -3345,8 +3345,9 @@ func (c *Checker) resolveConditionalTypeExpression(node *parser.ConditionalTypeE
 	// The extends clause is resolved in the infer scope too, so `infer X`
 	// there is the placeholder the true branch names X by.
 	var extendsType, trueType types.Type
+	outer := c.inferNames
 	c.withInferScope(node.ExtendsType, func() {
-		extendsType = c.resolveTypeAnnotation(node.ExtendsType)
+		extendsType = c.resolveExtendsClause(node.ExtendsType, outer)
 		if extendsType == nil {
 			return
 		}
@@ -3450,6 +3451,9 @@ func (c *Checker) expandConcreteMapped(t types.Type) types.Type {
 // conditionWaits reports whether `check extends ext` cannot be decided before
 // a type parameter in it is known.
 func (c *Checker) conditionWaits(check, ext types.Type, depth int) bool {
+	if len(inferNamesNear(ext, 0, nil, true, outerInfer)) > 0 {
+		return true
+	}
 	if sideWaits(check, true) || sideWaits(ext, false) {
 		return true
 	}
@@ -3805,6 +3809,23 @@ func (c *Checker) computeIndexedAccessType(objectType, indexType types.Type) typ
 		objectType = c.resolveTypeofTypeIfNeeded(objectType)
 		if _, still := objectType.(*types.TypeofType); still {
 			return nil
+		}
+	}
+	// A type that reads a member of itself, `next: List["head"]`: index what
+	// its name stands for once it has its members.
+	switch ref := objectType.(type) {
+	case *types.TypeAliasForwardReference:
+		if ref.Resolve != nil {
+			r := ref.Resolve()
+			if _, still := r.(*types.TypeAliasForwardReference); !still && r != nil {
+				objectType = r
+			}
+		}
+	case *types.ParameterizedForwardReferenceType:
+		if !c.classIsOpen(ref.ClassName) {
+			if r, ok := c.resolveParameterizedForwardReference(ref).(*types.ObjectType); ok {
+				objectType = r
+			}
 		}
 	}
 	// A reference to a generic declared after it was written (or in a module
@@ -5481,25 +5502,32 @@ func (c *Checker) substituteInferredTypes(targetType types.Type, inferences map[
 // the enclosing one.
 func awaitsInference(ref *types.GenericTypeAliasForwardReference) bool {
 	for _, arg := range ref.TypeArguments {
-		if len(inferNamesNear(arg, 0, nil, true)) > 0 {
+		if len(inferNamesNear(arg, 0, nil, true, anyInfer)) > 0 {
 			return true
 		}
 	}
 	return false
 }
 
+func anyInfer(*types.InferType) bool      { return true }
+func ownInfer(it *types.InferType) bool   { return !it.Outer }
+func outerInfer(it *types.InferType) bool { return it.Outer }
+
 // inferNamesNear lists the `infer` placeholders t holds near its surface
 // (through unions, intersections, tuples, indexed accesses, alias
 // arguments and small object patterns), without walking whole type graphs
-// as collectInferTypeNames does. first stops at the first one.
-func inferNamesNear(t types.Type, depth int, names []string, first bool) []string {
+// as collectInferTypeNames does. first stops at the first one. Only those
+// pick accepts count.
+func inferNamesNear(t types.Type, depth int, names []string, first bool, pick func(*types.InferType) bool) []string {
 	if t == nil || depth > 6 || first && len(names) > 0 {
 		return names
 	}
-	next := func(u types.Type) { names = inferNamesNear(u, depth+1, names, first) }
+	next := func(u types.Type) { names = inferNamesNear(u, depth+1, names, first, pick) }
 	switch tt := t.(type) {
 	case *types.InferType:
-		names = append(names, tt.TypeParameter)
+		if pick(tt) {
+			names = append(names, tt.TypeParameter)
+		}
 	case *types.ArrayType:
 		next(tt.ElementType)
 	case *types.ReadonlyType:
@@ -5569,7 +5597,7 @@ func shadowOwnInfers(extendsType types.Type, substitution map[string]types.Type)
 	if len(names) == 0 {
 		return nil
 	}
-	names = inferNamesNear(extendsType, 0, names[:0], false)
+	names = inferNamesNear(extendsType, 0, names[:0], false, ownInfer)
 	var shadowed map[string]types.Type
 	for _, name := range names {
 		if _, ok := substitution[inferKey(name)]; !ok {
@@ -6321,6 +6349,10 @@ func isNumericIndexType(t types.Type) bool {
 func (c *Checker) walkTypeofPath(node parser.Node, path []string, varType types.Type) (types.Type, bool) {
 	for i := 1; i < len(path); i++ {
 		seg := path[i]
+		if class := c.openClasses[varType]; class != nil {
+			varType = c.openClassMember(class, seg)
+			continue
+		}
 		// A generic class's constructor is a GenericType; its static members live on the body.
 		if generic, ok := varType.(*types.GenericType); ok {
 			if body, isObj := generic.Body.(*types.ObjectType); isObj {

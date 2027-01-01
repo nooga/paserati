@@ -532,6 +532,11 @@ type Checker struct {
 	// tdzReads are the uses of a let or const reported as TS2448, and the
 	// scope of each; one in the declaration's own flow is TS2454 as well.
 	tdzReads map[*parser.Identifier]*Environment
+	// inferNames are the names the conditional types being resolved infer.
+	inferNames []string
+	// openClasses are the classes whose members are being given their types,
+	// by what their names stand for meanwhile.
+	openClasses map[types.Type]*openClass
 	// loopEntryTypes holds the straight-line narrowings a loop about to be
 	// checked is entered with (its writes drop them from the overlay).
 	loopEntryTypes map[string]types.Type
@@ -1755,7 +1760,7 @@ func (c *Checker) checkVarLikeInitializerAndRefine(varName *parser.Identifier, t
 
 	var open *openInit
 	if typeAnnotation == nil {
-		open = c.openInitializer(varName, globalEnv)
+		open = c.openInitializer(varName, initializer, globalEnv)
 	}
 
 	// Use contextual typing if we have a type annotation (not Any)
@@ -3367,7 +3372,7 @@ func (c *Checker) visit(node parser.Node) {
 						IsContextual: true,
 					})
 				} else {
-					open = c.openInitializer(declarator.Name, c.env)
+					open = c.openInitializer(declarator.Name, declarator.Value, c.env)
 					c.visit(declarator.Value) // Regular visit if no type annotation
 				}
 
@@ -3541,7 +3546,7 @@ func (c *Checker) visit(node parser.Node) {
 						IsContextual: true,
 					})
 				} else {
-					open = c.openInitializer(declarator.Name, c.env)
+					open = c.openInitializer(declarator.Name, declarator.Value, c.env)
 					c.visit(declarator.Value) // Regular visit if no type annotation
 				}
 				computedInitializerType = declarator.Value.GetComputedType()
@@ -3698,7 +3703,7 @@ func (c *Checker) visit(node parser.Node) {
 						IsContextual: true,
 					})
 				} else {
-					open = c.openInitializer(declarator.Name, funcScope)
+					open = c.openInitializer(declarator.Name, declarator.Value, funcScope)
 					c.visit(declarator.Value) // Regular visit if no type annotation
 				}
 
@@ -4929,10 +4934,22 @@ func (c *Checker) visit(node parser.Node) {
 	// --- Loop Statements (Control flow, check condition/body) ---
 	case *parser.WhileStatement:
 		c.checkLoop(node, node.Condition, func() {
+			target, headEnv := c.loopTarget(), c.env
 			c.visit(node.Condition)
+			if env := c.whereFalse(node.Condition); env != nil {
+				tested := c.env
+				c.env = env
+				target.exit = c.flowPointIn(target, true)
+				c.env = tested
+			} else {
+				target.exit = c.flowPointIn(target, true)
+			}
 			c.loopDepth++
 			c.visitNarrowedBy(node.Condition, node.Body)
 			c.loopDepth--
+			c.env = c.afterBody(target, headEnv)
+			target.back = c.flowPointIn(target, false)
+			c.env = headEnv
 		})
 
 	case *parser.DoWhileStatement:
@@ -4943,6 +4960,12 @@ func (c *Checker) visit(node parser.Node) {
 			target, headEnv := c.loopTarget(), c.env
 			c.env = c.afterBody(target, headEnv)
 			c.visit(node.Condition)
+			after := c.env
+			if env := c.applyTypeNarrowingWithFallback(node.Condition); env != nil {
+				c.env = env
+			}
+			target.back = c.flowPointIn(target, false)
+			c.env = after
 			if env := c.whereFalse(node.Condition); env != nil {
 				c.env = env
 			}
@@ -6039,10 +6062,8 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		c.visit(node)
 		// An `as const` array literal contextually typed by a mutable array
 		// type stays mutable: `[1, 2] as const satisfies number[]` is [1, 2].
-		if isConstAssertion(node) && hasMutableArrayLikeMember(context.ExpectedType) {
-			if ro, ok := node.GetComputedType().(*types.ReadonlyType); ok && types.IsReadonlyArrayLike(ro) {
-				node.SetComputedType(ro.InnerType)
-			}
+		if isConstAssertion(node) {
+			node.SetComputedType(c.constAssertionType(node.Expression, context.ExpectedType))
 		}
 	case *parser.AwaitExpression:
 		c.checkAwaitExpressionIn(node, context.ExpectedType)

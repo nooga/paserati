@@ -2,6 +2,7 @@ package checker
 
 import (
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -95,8 +96,9 @@ func (c *Checker) withInferScope(extendsType parser.Expression, fn func()) {
 		fn()
 		return
 	}
-	saved := c.env
+	saved, outer := c.env, c.inferNames
 	c.env = NewEnclosedEnvironment(saved)
+	c.inferNames = append(outer[:len(outer):len(outer)], names...)
 	for _, name := range names {
 		c.env.DefineTypeAlias(name, &types.InferType{TypeParameter: name})
 	}
@@ -105,8 +107,31 @@ func (c *Checker) withInferScope(extendsType parser.Expression, fn func()) {
 		// parser.TupleTypeExpression.Unmodelled), and so are its parts.
 		c.env.DefineTypeAlias(name, types.Any)
 	}
-	defer func() { c.env = saved }()
+	defer func() { c.env, c.inferNames = saved, outer }()
 	fn()
+}
+
+// resolveExtendsClause resolves the extends clause of a conditional type in
+// the scope withInferScope made for it. What the conditional types around it
+// infer is only mentioned there (see types.InferType.Outer).
+func (c *Checker) resolveExtendsClause(clause parser.Expression, outer []string) types.Type {
+	saved := c.env
+	defer func() { c.env = saved }()
+	for _, name := range outer {
+		t, ok := saved.ResolveType(name)
+		if !ok {
+			continue
+		}
+		if it, ok := t.(*types.InferType); ok && !it.Outer && !slices.Contains(c.inferNames[len(outer):], name) {
+			if c.env == saved {
+				c.env = NewEnclosedEnvironment(saved)
+			}
+			mention := *it
+			mention.Outer = true
+			c.env.DefineTypeAlias(name, &mention)
+		}
+	}
+	return c.resolveTypeAnnotation(clause)
 }
 
 // noteImpliedInferConstraint gives `infer X`, written as the argument for a

@@ -22,8 +22,9 @@ func isConstAssertion(e parser.Expression) bool {
 // constAssertionType is the type `expr as const` gives an already-checked
 // expression: literals keep their literal types, array literals become
 // readonly tuples and object literals get readonly properties, recursively
-// (#638). Anything else keeps its computed type.
-func (c *Checker) constAssertionType(expr parser.Expression) types.Type {
+// (#638). Anything else keeps its computed type. An array that context, the
+// contextual type or nil, wants mutable is a mutable tuple.
+func (c *Checker) constAssertionType(expr parser.Expression, context types.Type) types.Type {
 	computed := expr.GetComputedType()
 	if computed == nil {
 		computed = types.Any
@@ -43,13 +44,17 @@ func (c *Checker) constAssertionType(expr parser.Expression) types.Type {
 		return c.templateExpressionType(e)
 	case *parser.ArrayLiteral:
 		elems := make([]types.Type, 0, len(e.Elements))
-		for _, el := range e.Elements {
+		for i, el := range e.Elements {
 			if _, isSpread := el.(*parser.SpreadElement); isSpread || el == nil {
 				return computed
 			}
-			elems = append(elems, c.constAssertionType(el))
+			elems = append(elems, c.constAssertionType(el, elementContext(context, i)))
 		}
-		return types.NewReadonlyType(&types.TupleType{ElementTypes: elems})
+		tuple := &types.TupleType{ElementTypes: elems}
+		if hasMutableArrayLikeMember(context) {
+			return tuple
+		}
+		return types.NewReadonlyType(tuple)
 	case *parser.ObjectLiteral:
 		obj, ok := computed.(*types.ObjectType)
 		if !ok {
@@ -88,7 +93,11 @@ func (c *Checker) constAssertionType(expr parser.Expression) types.Type {
 				continue
 			}
 			if _, exists := out.Props()[name]; exists && prop.Value != nil {
-				out.SetProperty(name, c.constAssertionType(prop.Value))
+				var member types.Type
+				if context != nil {
+					member, _ = c.contextualMemberType(context, prop.Key)
+				}
+				out.SetProperty(name, c.constAssertionType(prop.Value, member))
 			}
 		}
 		if out.ReadOnlyProps() == nil {
@@ -154,7 +163,7 @@ func (c *Checker) constContextType(arg parser.Expression, t, param types.Type, d
 				return t
 			}
 		}
-		out := c.constAssertionType(arg)
+		out := c.constAssertionType(arg, nil)
 		if ro, ok := out.(*types.ReadonlyType); ok && hasMutableArrayLikeMember(c.baseConstraint(param, 0)) {
 			return ro.InnerType
 		}

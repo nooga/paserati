@@ -137,6 +137,13 @@ func (c *Checker) resolveStructural(t types.Type) types.Type {
 			}
 			t = sub
 			continue
+		case *types.IndexedAccessType:
+			settled := c.settleType(t)
+			if settled == nil || settled == t {
+				return t
+			}
+			t = settled
+			continue
 		case *types.MappedType:
 			expanded := c.expandIfMappedType(t)
 			if expanded == nil || expanded == t {
@@ -695,6 +702,8 @@ func (c *Checker) elaborate(expr parser.Expression, source, target types.Type, h
 		return true
 	}
 	switch e := expr.(type) {
+	case *parser.TypeAssertionExpression:
+		return isConstAssertion(e) && c.elaborate(e.Expression, source, target, head)
 	case *parser.ObjectLiteral:
 		objs := c.targetObjects(target)
 		if len(objs) == 0 {
