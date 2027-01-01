@@ -105,7 +105,8 @@ var IteratorObjectGeneric = makeIteratorObject()
 // CollectionIterators are the iterators the built-in collections return. Each
 // extends IteratorObject<T, BuiltinIteratorReturn, unknown>.
 type CollectionIterators struct {
-	Array, Map, Set, String, RegExp *GenericType
+	Array, Map, Set, String, RegExp    *GenericType
+	URLSearchParams, Headers, FormData *GenericType
 }
 
 // The collections' iterators under strictBuiltinIteratorReturn, where
@@ -122,6 +123,10 @@ func makeCollectionIterators(ret Type) *CollectionIterators {
 		Set:    makeBuiltinIterator("SetIterator", ret),
 		String: makeBuiltinIterator("StringIterator", ret),
 		RegExp: makeBuiltinIterator("RegExpStringIterator", ret),
+
+		URLSearchParams: makeBuiltinIterator("URLSearchParamsIterator", ret),
+		Headers:         makeBuiltinIterator("HeadersIterator", ret),
+		FormData:        makeBuiltinIterator("FormDataIterator", ret),
 	}
 }
 

@@ -1,0 +1,13 @@
+const params = new URLSearchParams("a=1&b=2");
+const it: IteratorObject<string> = params.keys();
+const up = params.keys().map((k) => k.toUpperCase()).take(1);
+const n1: null = params.entries();
+const n2: null = params.keys();
+const bad = params.values().map((v) => v.foo);
+const h = new Headers({ a: "b" });
+const h1: null = h.entries();
+const h2 = h.keys().filter((k) => k.length > 1);
+for (const [k, v] of h) k.nope;
+const s: string[] = [...params.keys()];
+const o = Object.fromEntries(params);
+o.a.toFixed();
