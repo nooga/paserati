@@ -6216,15 +6216,33 @@ func (c *Checker) contextualTypeFromUnion(node parser.Node, union *types.UnionTy
 	var candidates []types.Type
 	switch n := node.(type) {
 	case *parser.ArrayLiteral:
+		tuples, lists := 0, false
 		for _, t := range union.Types {
-			switch t.(type) {
-			case *types.ArrayType, *types.TupleType:
+			inner := t
+			if ro, ok := t.(*types.ReadonlyType); ok {
+				inner = ro.InnerType
+			}
+			switch inner.(type) {
+			case *types.ArrayType:
 				candidates = append(candidates, t)
+			case *types.TupleType:
+				candidates = append(candidates, t)
+				tuples++
+			default:
+				lists = lists || iterableElementContext(t) != nil
 			}
 		}
-		// An empty literal cannot disambiguate between several array
-		// constituents (tsc types it `never[]`, which fits any of them), so
-		// take the first plain array one: `[]` against `number[] | string[]`.
+		if lists && tuples > 0 && len(n.Elements) > 0 && !hasTopLevelSpread(n) {
+			return nil // as for arrays
+		}
+		if len(n.Elements) > 0 && tuples > 0 && tuples < len(candidates) && !hasTopLevelSpread(n) {
+			return nil // all of them type its elements, see unionTupleMembers
+		}
+		// An empty literal says nothing about its elements: tsc types it
+		// `never[]`, which fits any array constituent.
+		if len(n.Elements) == 0 && len(candidates) > tuples && c.strictNullChecks {
+			return &types.ArrayType{ElementType: types.Never}
+		}
 		if len(n.Elements) == 0 && len(candidates) > 1 {
 			for _, t := range candidates {
 				if _, isArray := t.(*types.ArrayType); isArray {
