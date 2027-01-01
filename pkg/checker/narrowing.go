@@ -3257,10 +3257,22 @@ func (c *Checker) isDerivedFrom(t, target types.Type) bool {
 			}
 		}
 		return false
+	case *types.InstantiatedType:
+		if to, ok := target.(*types.InstantiatedType); ok && to.Generic == tt.Generic {
+			return true
+		}
+		if to, ok := target.(*types.ObjectType); ok && tt.Generic != nil && to.GenericName == tt.Generic.Name {
+			return true
+		}
 	case *types.ObjectType:
 		to, ok := target.(*types.ObjectType)
 		if !ok {
 			return c.rel.IsAssignable(t, target)
+		}
+		// An instance of a generic interface (Map<string, number>) derives
+		// from every other, whatever their type arguments.
+		if tt.GenericName != "" && tt.GenericName == to.GenericName && tt.ClassMeta == nil && to.ClassMeta == nil {
+			return true
 		}
 		if !to.IsClassInstance() {
 			return c.rel.IsAssignable(t, target)
@@ -3448,7 +3460,7 @@ func (c *Checker) instanceofDerivedMembers(u *types.UnionType, guard *TypeGuard)
 		return nil
 	}
 	instances := unionMembers(guard.NarrowedType)
-	if to, ok := guard.NarrowedType.(*types.ObjectType); len(instances) < 2 && (!ok || !to.IsClassInstance()) {
+	if to, ok := guard.NarrowedType.(*types.ObjectType); len(instances) < 2 && (!ok || !to.IsClassInstance() && to.GenericName == "") {
 		return nil
 	}
 	var kept []types.Type
