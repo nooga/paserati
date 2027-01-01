@@ -2123,45 +2123,31 @@ func (vm *VM) CallArgs4(fn, thisValue, a0, a1, a2, a3 Value) (Value, error) {
 //
 // ConstructWithNewTarget is the deliberate counterpart: it saves the same three
 // fields and *sets* them, because it really is a [[Construct]].
+//
+// Bytecode is not called through here; run clears the two for all of it.
 func (vm *VM) enterOrdinaryNativeCall(thisValue Value) func() {
 	prevThis := vm.currentThis
 	vm.currentThis = thisValue
-	restoreCallState := vm.enterOrdinaryCall()
+	prevNewTarget, prevInConstructorCall := vm.currentNewTarget, vm.inConstructorCall
+	vm.currentNewTarget, vm.inConstructorCall = Undefined, false
 	return func() {
-		restoreCallState()
+		vm.currentNewTarget, vm.inConstructorCall = prevNewTarget, prevInConstructorCall
 		vm.currentThis = prevThis
 	}
 }
 
-// enterOrdinaryCall clears the construct context for the duration of an
-// ordinary [[Call]] and returns the function that restores it. See
-// enterOrdinaryNativeCall for why.
-//
-// Both of vm.Call's callee kinds need this, for different reasons. A native
-// callee reads these fields itself. A *user-JS* callee does not - new.target
-// inside a function is per-frame and was already correct - but the bytecode it
-// runs plain-calls natives through the interpreter, and the interpreter's
-// plain-call path does not touch these fields (only its four construct sites
-// do). So a native constructor that calls back into user JS used to leave its
-// construct context visible to every native that user JS called:
-//
-//	new String({ toString() { return typeof String("a"); } })
-//
-// reported "object" - the inner String("a"), an ordinary call, saw
-// inConstructorCall still true from the outer `new String` and returned a
-// wrapper object instead of a primitive.
-//
-// executeUserFunctionWithNewTarget is the construct counterpart and is
-// deliberately left alone: it sets up new.target rather than clearing it.
-func (vm *VM) enterOrdinaryCall() func() {
+// constructNative runs a native constructor for a `new` or super(). Like an
+// ordinary native call it may return ErrUnwinding; that is no error here: the
+// caller finds the exception in handlerFound or unwinding.
+func (vm *VM) constructNative(fn func([]Value) (Value, error), args []Value, newTarget Value) (Value, error) {
 	prevNewTarget := vm.currentNewTarget
-	prevInConstructorCall := vm.inConstructorCall
-	vm.currentNewTarget = Undefined
-	vm.inConstructorCall = false
-	return func() {
-		vm.currentNewTarget = prevNewTarget
-		vm.inConstructorCall = prevInConstructorCall
+	vm.currentNewTarget, vm.inConstructorCall = newTarget, true
+	result, err := fn(args)
+	vm.currentNewTarget, vm.inConstructorCall = prevNewTarget, false
+	if err == ErrUnwinding {
+		err = nil
 	}
+	return result, err
 }
 
 func (vm *VM) Call(fn Value, thisValue Value, args []Value) (Value, error) {
@@ -2744,28 +2730,12 @@ func (vm *VM) lastRecordedErrorMessage() string {
 	return vm.errors[len(vm.errors)-1].Error()
 }
 
-// leaveUserFunctionCall undoes executeUserFunctionSafe's entry bookkeeping.
-func (vm *VM) leaveUserFunctionCall(prevNewTarget Value, prevInConstructorCall bool, callerRegisters []Value) {
-	vm.putSentinelReg(callerRegisters)
-	vm.currentNewTarget = prevNewTarget
-	vm.inConstructorCall = prevInConstructorCall
-}
-
 // executeUserFunctionSafe executes a user function from a native function using sentinel frames
 // This allows proper nested calls without infinite recursion
 func (vm *VM) executeUserFunctionSafe(fn Value, thisValue Value, args []Value) (Value, error) {
-	// This is an ordinary [[Call]], so nothing it reaches - including natives
-	// its bytecode calls - may see an enclosing construct context. The
-	// restore and the sentinel-register release share one deferred call (and
-	// no closure is allocated) so the function's many return paths stay within
-	// the budget Go needs to open-code its defers; this runs once per
-	// callback from every array method, sort comparator, etc.
-	prevNewTarget, prevInConstructorCall := vm.currentNewTarget, vm.inConstructorCall
-	vm.currentNewTarget = Undefined
-	vm.inConstructorCall = false
 	// Set up the caller context first (pooled 1-element result holder)
 	callerRegisters := vm.getSentinelReg()
-	defer vm.leaveUserFunctionCall(prevNewTarget, prevInConstructorCall, callerRegisters)
+	defer vm.putSentinelReg(callerRegisters)
 
 	// If unwinding flags are set but currentException is Null, it means the exception was
 	// already handed off to native code as a Go error. Native code either:
