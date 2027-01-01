@@ -18,7 +18,7 @@ func (w *WeakRefInitializer) Priority() int {
 func (w *WeakRefInitializer) InitTypes(ctx *TypeContext) error {
 	// Create generic type parameter T for WeakRef
 	// T is constrained to object (non-primitive)
-	objectConstraint := types.NewObjectType()
+	objectConstraint := weakKey
 	tParam := &types.TypeParameter{Name: "T", Constraint: objectConstraint, Index: 0}
 	tType := &types.TypeParameterType{Parameter: tParam}
 
@@ -45,11 +45,8 @@ func (w *WeakRefInitializer) InitTypes(ctx *TypeContext) error {
 	ctx.SetPrimitivePrototype("weakref", weakRefProtoType)
 
 	// Create WeakRef constructor type - use a generic constructor
-	weakRefCtorType := &types.GenericType{
-		Name:           "WeakRef",
-		TypeParameters: []*types.TypeParameter{tParam},
-		Body:           types.NewSimpleFunction([]types.Type{tType}, weakRefType),
-	}
+	weakRefCtorType := targetConstructor(weakRefType, "target", func(t types.Type) types.Type { return t }).
+		WithProperty("prototype", anyInstance(weakRefType))
 
 	// Define WeakRef constructor in global environment
 	err := ctx.DefineGlobal("WeakRef", weakRefCtorType)

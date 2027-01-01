@@ -23,12 +23,10 @@ func (w *WebGlobalsInitializer) InitTypes(ctx *TypeContext) error {
 	if err := ctx.DefineGlobal("btoa", strFn); err != nil {
 		return err
 	}
-	// structuredClone<T>(value: T, options?): T, approximated as any -> any.
-	return ctx.DefineGlobal("structuredClone", types.NewFunctionType(&types.Signature{
-		ParameterTypes: []types.Type{types.Any, types.Any},
-		ReturnType:     types.Any,
-		OptionalParams: []bool{false, true},
-	}))
+	// structuredClone<T = any>(value: T, options?: StructuredSerializeOptions): T
+	p, t := typeParam("T", 0, types.Any)
+	return ctx.DefineGlobal("structuredClone", types.NewFunctionType(generic(
+		types.SigOptional([]types.Type{t, types.Any}, t, []bool{false, true}), []string{"value", "options"}, p)))
 }
 
 func (w *WebGlobalsInitializer) InitRuntime(ctx *RuntimeContext) error {

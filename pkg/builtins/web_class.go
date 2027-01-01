@@ -196,7 +196,7 @@ func (c *webClass[S]) iterable(list func(s S) pairList) {
 // type t.
 func withPairMembers(t *types.ObjectType, value types.Type) {
 	iterator := func(of types.Type) types.Type {
-		return types.NewSimpleFunction(nil, types.NewInstantiatedType(types.IterableIteratorGeneric, []types.Type{of}))
+		return types.NewSimpleFunction(nil, types.NewInstantiatedType(types.IterableIteratorGeneric, []types.Type{of, types.Any, types.Any}))
 	}
 	pair := &types.TupleType{ElementTypes: []types.Type{types.String, value}}
 	callback := types.NewSimpleFunction([]types.Type{value, types.String, t}, types.Void)

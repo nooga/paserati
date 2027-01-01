@@ -59,8 +59,8 @@ func (c *Checker) superConstructSignatures(instance *types.ObjectType) []*types.
 }
 
 // builtinBaseConstructor is the constructor a class extends that names a
-// built-in collection or Promise with its type arguments (`extends
-// Map<string, number>`). Those are declared as functions that return the
+// built-in generic without construct signatures with its type arguments
+// (`extends Promise<string>`). Those are declared as functions that return the
 // generic instance type, so what they construct is made here; nil for any
 // other constructor.
 func (c *Checker) builtinBaseConstructor(ctor types.Type, args []types.Type) types.Type {
@@ -70,7 +70,7 @@ func (c *Checker) builtinBaseConstructor(ctor types.Type, args []types.Type) typ
 		}
 		return c.arrayBaseConstructor(ctor.(*types.ObjectType), args[0])
 	}
-	instance := c.builtinGenericCtorResult(ctor, args, nil)
+	instance := c.builtinGenericCtorResult(ctor, args)
 	if instance == nil {
 		return nil
 	}
@@ -86,19 +86,8 @@ func (c *Checker) builtinBaseConstructor(ctor types.Type, args []types.Type) typ
 			base.SetProperty(member, from.Props()[member])
 		}
 	}
-	iterable := func(of types.Type) types.Type {
-		if g, isGeneric := c.globalType("Iterable").(*types.GenericType); isGeneric {
-			return types.NewUnionType(types.NewInstantiatedType(g, []types.Type{of}), types.Null)
-		}
-		return types.Any
-	}
 	sig := &types.Signature{ReturnType: obj, IsVariadic: true, RestParameterType: &types.ArrayType{ElementType: types.Any}}
-	switch {
-	case (name == "Map" || name == "WeakMap") && len(args) == 2:
-		sig = types.SigOptional([]types.Type{iterable(&types.ReadonlyType{InnerType: &types.TupleType{ElementTypes: args}})}, obj, []bool{true})
-	case (name == "Set" || name == "WeakSet") && len(args) == 1:
-		sig = types.SigOptional([]types.Type{iterable(args[0])}, obj, []bool{true})
-	case name == "Promise" && len(args) == 1:
+	if name == "Promise" && len(args) == 1 {
 		resolve := types.NewSimpleFunction([]types.Type{types.NewUnionType(args[0], c.promiseLikeOf(args[0]))}, types.Void)
 		reject := types.NewOptionalFunction([]types.Type{types.Any}, types.Void, []bool{true})
 		sig = &types.Signature{ParameterTypes: []types.Type{types.NewSimpleFunction([]types.Type{resolve, reject}, types.Void)}, ReturnType: obj}

@@ -126,33 +126,6 @@ func (u *UtilityTypesInitializer) registerRequiredType(ctx *TypeContext) {
 
 // registerReadonlyType registers Readonly<T> = { readonly [P in keyof T]: T[P] }
 func (u *UtilityTypesInitializer) registerReadonlyType(ctx *TypeContext) {
-	// Create type parameter T
-	tParam := types.NewTypeParameter("T", 0, nil)
-
-	// Create keyof T
-	keyofT := &types.KeyofType{
-		OperandType: &types.TypeParameterType{Parameter: tParam},
-	}
-
-	// Create T[P] (indexed access)
-	indexedAccess := &types.IndexedAccessType{
-		ObjectType: &types.TypeParameterType{Parameter: tParam},
-		IndexType:  &types.TypeParameterType{Parameter: types.NewTypeParameter("P", 1, nil)},
-	}
-
-	// Create the mapped type { readonly [P in keyof T]: T[P] }
-	mappedType := &types.MappedType{
-		TypeParameter:    "P",
-		ConstraintType:   keyofT,
-		ValueType:        indexedAccess,
-		OptionalModifier: "",  // No optional modifier
-		ReadonlyModifier: "+", // Make properties readonly
-	}
-
-	// Create the generic type
-	readonlyGeneric := types.NewGenericType("Readonly", []*types.TypeParameter{tParam}, mappedType)
-
-	// Register it in the environment
 	_ = ctx.DefineTypeAlias("Readonly", readonlyGeneric)
 }
 

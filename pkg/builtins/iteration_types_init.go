@@ -55,40 +55,8 @@ func (i *IterationTypesInitializer) InitTypes(ctx *TypeContext) error {
 		define(g.Name, g)
 	}
 
-	// interface AsyncIterator<T, TReturn = any, TNext = any> {
-	//   next(value?: TNext): Promise<IteratorResult<T, TReturn>>;
-	//   return?(value?: TReturn | PromiseLike<TReturn>): Promise<IteratorResult<T, TReturn>>;
-	//   throw?(e?: any): Promise<IteratorResult<T, TReturn>>;
-	// }
-	aiT, aiTT := typeParam("T", 0, nil)
-	aiR, aiRT := typeParam("TReturn", 1, any_)
-	aiN, aiNT := typeParam("TNext", 2, any_)
-	asyncIteratorGeneric := &types.GenericType{Name: "AsyncIterator", TypeParameters: []*types.TypeParameter{aiT, aiR, aiN}}
-	asyncIteratorOf := func(t, ret, next types.Type) types.Type {
-		return types.NewInstantiatedType(asyncIteratorGeneric, []types.Type{t, ret, next})
-	}
-	asyncResult := promiseOf(resultOf(aiTT, aiRT))
-	returnParam := types.NewUnionType(aiRT, types.NewInstantiatedType(types.PromiseLikeGeneric, []types.Type{aiRT}))
-	asyncBody := types.NewObjectType()
-	asyncBody.WithProperty("next", types.NewOptionalFunction([]types.Type{aiNT}, asyncResult, []bool{true}))
-	optionalMember(asyncBody, "return", types.NewOptionalFunction([]types.Type{returnParam}, asyncResult, []bool{true}))
-	optionalMember(asyncBody, "throw", types.NewOptionalFunction([]types.Type{any_}, asyncResult, []bool{true}))
-	asyncBody.IsInterface = true
-	asyncBody.GenericName, asyncBody.GenericArgs = "AsyncIterator", []types.Type{aiTT, aiRT, aiNT}
-	asyncIteratorGeneric.Body = asyncBody
 	define("AsyncIterator", asyncIteratorGeneric)
-
-	const asyncKey = "@@symbol:asyncIterator"
-
-	// interface AsyncIterable<T, TReturn = any, TNext = any> { [Symbol.asyncIterator](): AsyncIterator<T, TReturn, TNext> }
-	abT, abTT := typeParam("T", 0, nil)
-	abR, abRT := typeParam("TReturn", 1, any_)
-	abN, abNT := typeParam("TNext", 2, any_)
-	asyncIterableBody := types.NewObjectType().WithProperty(asyncKey,
-		types.NewSimpleFunction(nil, asyncIteratorOf(abTT, abRT, abNT)))
-	asyncIterableBody.IsInterface = true
-	asyncIterableBody.GenericName, asyncIterableBody.GenericArgs = "AsyncIterable", []types.Type{abTT, abRT, abNT}
-	define("AsyncIterable", types.NewGenericType("AsyncIterable", []*types.TypeParameter{abT, abR, abN}, asyncIterableBody))
+	define("AsyncIterable", asyncIterableGeneric)
 
 	// interface AsyncIterableIterator<T, TReturn = any, TNext = any> extends AsyncIterator<T, TReturn, TNext>
 	// { [Symbol.asyncIterator](): AsyncIterableIterator<T, TReturn, TNext> }
@@ -108,7 +76,7 @@ func (i *IterationTypesInitializer) InitTypes(ctx *TypeContext) error {
 		optionalMember(body, "return", types.NewOptionalFunction([]types.Type{
 			types.NewUnionType(p1T, types.NewInstantiatedType(types.PromiseLikeGeneric, []types.Type{p1T}))}, res, []bool{true}))
 		optionalMember(body, "throw", types.NewOptionalFunction([]types.Type{any_}, res, []bool{true}))
-		body.WithProperty(asyncKey, types.NewSimpleFunction(nil, types.NewInstantiatedType(g, []types.Type{p0T, p1T, p2T})))
+		body.WithProperty(asyncIteratorKey, types.NewSimpleFunction(nil, types.NewInstantiatedType(g, []types.Type{p0T, p1T, p2T})))
 		body.IsInterface = true
 		body.GenericName, body.GenericArgs = spec.name, []types.Type{p0T, p1T, p2T}
 		g.Body = body
@@ -121,35 +89,16 @@ func (i *IterationTypesInitializer) InitTypes(ctx *TypeContext) error {
 		define("AsyncGenerator", types.AsyncGeneratorGeneric)
 	}
 
-	// interface ArrayLike<T> { readonly length: number; readonly [n: number]: T }
-	alP, alT := typeParam("T", 0, nil)
-	arrayLike := types.NewObjectType().WithProperty("length", types.Number)
-	arrayLike.ReadOnlyProperties = map[string]bool{"length": true}
-	arrayLike.IndexSignatures = []*types.IndexSignature{{KeyType: types.Number, ValueType: alT, Readonly: true}}
-	arrayLike.IsInterface = true
-	arrayLike.GenericName, arrayLike.GenericArgs = "ArrayLike", []types.Type{alT}
-	define("ArrayLike", types.NewGenericType("ArrayLike", []*types.TypeParameter{alP}, arrayLike))
-
+	define("ArrayLike", arrayLikeGeneric)
 	define("PromiseFulfilledResult", promiseFulfilledResult)
 	define("PromiseRejectedResult", promiseRejectedResult)
 	define("PromiseSettledResult", promiseSettledResult)
 
-	// interface TypedPropertyDescriptor<T> {
-	//   enumerable?: boolean; configurable?: boolean; writable?: boolean;
-	//   value?: T; get?: () => T; set?: (value: T) => void;
-	// }
-	tdP, tdT := typeParam("T", 0, nil)
-	descriptor := types.NewObjectType()
-	optionalMember(descriptor, "enumerable", types.Boolean)
-	optionalMember(descriptor, "configurable", types.Boolean)
-	optionalMember(descriptor, "writable", types.Boolean)
-	optionalMember(descriptor, "value", tdT)
-	optionalMember(descriptor, "get", types.NewSimpleFunction(nil, tdT))
-	optionalMember(descriptor, "set", types.NewFunctionType(&types.Signature{
-		ParameterNames: []string{"value"}, ParameterTypes: []types.Type{tdT}, ReturnType: types.Void}))
-	descriptor.IsInterface = true
-	descriptor.GenericName, descriptor.GenericArgs = "TypedPropertyDescriptor", []types.Type{tdT}
-	define("TypedPropertyDescriptor", types.NewGenericType("TypedPropertyDescriptor", []*types.TypeParameter{tdP}, descriptor))
+	define("TypedPropertyDescriptor", typedPropertyDescriptor)
+	define("ConcatArray", concatArrayGeneric)
+	define("FlatArray", flatArrayGeneric)
+	define("PropertyDescriptor", propertyDescriptor)
+	define("PropertyDescriptorMap", propertyDescriptorMap)
 
 	i.defineThisParameterTypes(define)
 	return nil

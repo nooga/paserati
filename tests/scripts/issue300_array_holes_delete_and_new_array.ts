@@ -62,7 +62,7 @@ Object.defineProperty(huge, "4294967294", {
 checks.push(("4294967294" in huge) === true);
 checks.push(huge.hasOwnProperty("4294967294") === true);
 checks.push(
-  Object.getOwnPropertyDescriptor(huge, "4294967294").value === "z"
+  Object.getOwnPropertyDescriptor(huge, "4294967294")!.value === "z"
 );
 
 checks.every((c) => c === true);

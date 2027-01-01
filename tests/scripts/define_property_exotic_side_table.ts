@@ -68,7 +68,7 @@ const s: any = new Set();
 const sym = Symbol("k");
 Object.defineProperty(s, sym, { value: 7, enumerable: true, configurable: true, writable: true });
 checks.push(
-  Object.getOwnPropertyDescriptor(s, sym).value === 7 &&
+  Object.getOwnPropertyDescriptor(s, sym)!.value === 7 &&
     sym in s &&
     Reflect.has(s, sym)
 );
