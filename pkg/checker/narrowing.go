@@ -713,16 +713,25 @@ func (c *Checker) literalToType(expr parser.Expression) types.Type {
 				}
 			}
 		}
-		return nil
+		return constantType(lit)
 	case *parser.MemberExpression:
 		// An enum member (`Choice.Yes`) is a unit type like a literal.
 		if em, ok := lit.GetComputedType().(*types.EnumMemberType); ok {
 			return em
 		}
-		return nil
+		return constantType(lit)
 	default:
 		return nil // Not a literal we can narrow to
 	}
+}
+
+// constantType is the literal type of a reference that has one: a const, or a
+// property of an object declared `as const`. nil for any other.
+func constantType(ref parser.Expression) types.Type {
+	if lit, ok := ref.GetComputedType().(*types.LiteralType); ok {
+		return lit
+	}
+	return nil
 }
 
 func staticStringLiteralValue(expr parser.Expression) (string, bool) {
