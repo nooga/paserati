@@ -3192,8 +3192,8 @@ func (c *Checker) reportFirstUnassignableRestArgument(args []parser.Expression, 
 }
 
 // newThroughConstructSignatures checks `new C(...)` on a declared constructor
-// type (not a class) whose construct signatures are overloaded or generic as
-// a call of those signatures: overload resolution and type argument
+// type whose construct signatures are overloaded or generic, or on a class
+// with overloaded constructors, as a call of those signatures: overload resolution and type argument
 // inference are the call's (tsc's resolveNewExpression shares them).
 func (c *Checker) newThroughConstructSignatures(node *parser.NewExpression, ctor types.Type) bool {
 	var sigs []*types.Signature
@@ -3211,6 +3211,8 @@ func (c *Checker) newThroughConstructSignatures(node *parser.NewExpression, ctor
 			return true
 		}
 		sigs = unionSigs
+	} else if overloads := overloadedConstructors(ctor); overloads != nil {
+		sigs = overloads
 	} else {
 		obj, ok := ctor.(*types.ObjectType)
 		if !ok || obj.ClassMeta != nil || len(obj.ConstructSigs()) == 0 {
@@ -3231,8 +3233,12 @@ func (c *Checker) newThroughConstructSignatures(node *parser.NewExpression, ctor
 	callee.Materialize()
 	callee.CallSignatures = sigs
 	call := &parser.CallExpression{Token: node.Token, Function: node.Constructor, TypeArguments: node.TypeArguments, Arguments: node.Arguments}
+	if obj, ok := ctor.(*types.ObjectType); ok && obj.ClassMeta != nil {
+		call.TypeArguments = nil // the class is instantiated with them already
+	}
 	savedCallee, savedType := c.presetCallee, c.presetCalleeType
 	c.presetCallee, c.presetCalleeType = node.Constructor, callee
+	defer c.passNewContext(node, call)()
 	c.checkCallExpression(call)
 	c.presetCallee, c.presetCalleeType = savedCallee, savedType
 	result := call.GetComputedType()
@@ -3363,8 +3369,8 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 
 		// Check arguments to get their types
 		var argTypes []types.Type
+		c.visitCollectionArguments(node, constructorType, explicitTypeArgs)
 		for _, arg := range node.Arguments {
-			c.visit(arg)
 			argType := arg.GetComputedType()
 			if argType == nil {
 				argType = types.Any
@@ -3391,7 +3397,11 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 				}
 
 				// Infer type parameters
-				inferredSig := c.inferGenericFunctionCall(pseudoCall, constructorSig)
+				drop := c.passNewContext(node, pseudoCall)
+				ownSig := *constructorSig
+				ownSig.TypeParameters = genericType.TypeParameters
+				inferredSig := c.inferGenericFunctionCall(pseudoCall, &ownSig)
+				drop()
 				if inferredSig != nil {
 					debugPrintf("// [Checker NewExpression] Type inference successful\n")
 					c.reportFirstUnassignableArgument(node.Arguments, constructorSig, inferredSig)
@@ -3561,9 +3571,7 @@ func (c *Checker) checkNewExpression(node *parser.NewExpression) {
 			}
 		} else {
 			// No constructor signature - just visit args
-			for _, arg := range node.Arguments {
-				c.visit(arg)
-			}
+			c.visitCollectionArguments(node, constructorType, explicitTypeArgs)
 		}
 	}
 
@@ -3823,7 +3831,11 @@ func (c *Checker) checkSatisfiesExpression(node *parser.SatisfiesExpression) {
 	}
 
 	// The result type is the ORIGINAL expression type, NOT the target type
-	// This is the key difference from type assertions
+	// This is the key difference from type assertions. The literals the
+	// target asks for stay: `{ method: "GET" } satisfies Request`.
+	if _, isObject := sourceType.(*types.ObjectType); isObject {
+		sourceType = c.keepContextLiterals(sourceType, targetType, 0)
+	}
 	node.SetComputedType(sourceType)
 }
 
@@ -4681,11 +4693,8 @@ func (c *Checker) builtinGenericCtorResult(ctor types.Type, typeArgs []types.Typ
 			return &types.ArrayType{ElementType: typeArgs[0]}
 		}
 	}
-	if !ok || obj == nil || len(obj.ConstructSigs()) > 0 || len(obj.CallSigs()) != 1 {
-		return nil
-	}
-	instance, ok := obj.CallSigs()[0].ReturnType.(*types.GenericType)
-	if !ok || len(instance.TypeParameters) == 0 {
+	instance := builtinInstanceOf(ctor)
+	if instance == nil {
 		return nil
 	}
 	args := make([]types.Type, len(instance.TypeParameters))
@@ -4733,7 +4742,7 @@ func (c *Checker) inferCollectionTypeArgs(paramCount int, callArgs []parser.Expr
 		if t == nil {
 			return nil
 		}
-		return c.rel.DeeplyWidenType(t)
+		return c.widenKept(t)
 	}
 	union := func(ts []types.Type) types.Type {
 		if len(ts) == 0 {

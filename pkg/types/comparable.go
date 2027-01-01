@@ -23,6 +23,9 @@ func (r *Relation) comparable(s, t Type, depth int) bool {
 	if s == Any || t == Any || s == Unknown || t == Unknown || s == Never {
 		return true
 	}
+	if _, isParam := t.(*TypeParameterType); s == NonPrimitive && !isParam && r.isAssignable(t, NonPrimitive) {
+		return true // simple as well: any object type relates to object
+	}
 	if sp, ok := s.(*TypeParameterType); ok {
 		return r.comparableTypeParameter(sp, t, depth)
 	}

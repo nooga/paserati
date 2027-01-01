@@ -1183,6 +1183,11 @@ func (c *Checker) isGenericSignature(sig *types.Signature) bool {
 				}
 				return false
 			}
+			if typ.OwnsThis() && !bound[types.PolymorphicThis] {
+				// `this` in its members is the type itself.
+				bound[types.PolymorphicThis] = true
+				defer delete(bound, types.PolymorphicThis)
+			}
 			for _, __name := range types.SortedPropertyNames(typ.Props()) {
 				propType := typ.Props()[__name]
 				if containsTypeParameters(propType) {
@@ -1467,7 +1472,10 @@ func (c *Checker) collectTypeParameterConstraintsPhase1(sig *types.Signature, ar
 		if i >= len(argTypes) || argTypes[i] == nil {
 			continue // Skip nil placeholders from phase 1
 		}
-		argType := argTypes[i]
+		argType, matched := c.forOptionalParameter(sig, i, argTypes[i])
+		if matched && !c.inferSensitive {
+			continue // a callback still to be checked may say more
+		}
 
 		// Collect constraints from this parameter-argument pair
 		savedTop, savedSig := c.inferTopParam, c.inferSig
@@ -1708,7 +1716,10 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			phase1Types[i] = c.writtenParametersType(argNode)
 		}
 	}
+	savedSensitive := c.inferSensitive
+	c.inferSensitive = sensitive
 	constraints, partialSolution := c.inferFromGenericArguments(genericSig, argTypes, phase1Types, fromReturn)
+	c.inferSensitive = savedSensitive
 	if checkerDebug {
 		debugPrintf("// [Checker Inference] Phase 1: Solved %d type parameter bindings\n", len(partialSolution))
 	}
@@ -1985,6 +1996,8 @@ func (c *Checker) applyTypeParameterConstraints(sig *types.Signature, args int, 
 // type may end in, and that before the T a mapped type was made from.
 const (
 	confidenceNakedBranch = 95
+	// An argument the parameter's own undefined already accounts for.
+	confidenceMatched     = 1
 	confidenceHomomorphic = 92
 )
 
@@ -2018,13 +2031,18 @@ func (c *Checker) collectTypeParameterConstraints(sig *types.Signature, argTypes
 		if i >= len(argTypes) {
 			break // No more arguments
 		}
-		argType := argTypes[i]
+		argType, matched := c.forOptionalParameter(sig, i, argTypes[i])
 
 		// Collect constraints from this parameter-argument pair
 		savedTop, savedSig := c.inferTopParam, c.inferSig
 		c.inferTopParam, c.inferSig = paramType, sig
 		paramConstraints := c.collectConstraintsFromType(paramType, argType)
 		c.inferTopParam, c.inferSig = savedTop, savedSig
+		for j := range paramConstraints {
+			if matched {
+				paramConstraints[j].Confidence = min(paramConstraints[j].Confidence, confidenceMatched)
+			}
+		}
 		constraints = append(constraints, paramConstraints...)
 	}
 
@@ -2042,6 +2060,20 @@ func (c *Checker) collectTypeParameterConstraints(sig *types.Signature, argTypes
 	}
 
 	return constraints
+}
+
+// forOptionalParameter is what an argument of type arg says about the type
+// of sig's i-th parameter. An optional `x?: T` is a T | undefined, so the
+// undefined of arg says nothing about T. matched reports that nothing else is
+// left: T is then arg only if no other argument infers it.
+func (c *Checker) forOptionalParameter(sig *types.Signature, i int, arg types.Type) (rest types.Type, matched bool) {
+	if !c.strictNullChecks || i >= len(sig.OptionalParams) || !sig.OptionalParams[i] {
+		return arg, false
+	}
+	if u, ok := arg.(*types.UnionType); ok && u.ContainsType(types.Undefined) {
+		return types.NewUnionType(slices.DeleteFunc(slices.Clone(u.Types), func(m types.Type) bool { return m == types.Undefined })...), false
+	}
+	return arg, arg == types.Undefined
 }
 
 // isNumericValue checks if a vm.Value represents a numeric type
@@ -2168,6 +2200,11 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 	if _, isObj := paramType.(*types.ObjectType); isObj && !c.inferMayMention(paramType) {
 		return constraints
 	}
+	// A mapped type over known names is an object type: { [K in "a" | "b"]:
+	// Handler<K, number> } infers the R of { [K in "a" | "b"]: Handler<K, R> }.
+	if mt, ok := argType.(*types.MappedType); ok && mt.ConstraintType != nil && isLiteralLike(mt.ConstraintType) {
+		argType = c.expandConcreteMapped(mt)
+	}
 	// Recursive generics lead the walk to ever deeper instantiations
 	// (Grow<A>'s next(): Grow<Wrap<A>> against an argument's). Like tsc's
 	// isDeeplyNestedType, stop once one generic's instantiations nest several
@@ -2209,6 +2246,20 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 			if inst := c.instantiateAliasReference(ref); inst != nil && inst != paramType {
 				return c.collectConstraintsFromTypeSeen(inst, argType, seen)
 			}
+		}
+	}
+	// A generic class named in its own body is still a reference:
+	// `flatMap<U>(f: (v: T) => Option<U>): Option<U>` of class Option<T>.
+	if ref, ok := paramType.(*types.ParameterizedForwardReferenceType); ok {
+		if aRef, ok := argType.(*types.ParameterizedForwardReferenceType); ok && aRef.ClassName == ref.ClassName &&
+			len(aRef.TypeArguments) == len(ref.TypeArguments) {
+			for i, pa := range ref.TypeArguments {
+				constraints = append(constraints, c.collectConstraintsFromTypeSeen(pa, aRef.TypeArguments[i], seen)...)
+			}
+			return constraints
+		}
+		if inst, ok := c.resolveParameterizedForwardReference(ref).(*types.ObjectType); ok {
+			return c.collectConstraintsFromTypeSeen(inst, argType, seen)
 		}
 	}
 	pObj, _ := paramType.(*types.ObjectType)
@@ -2884,9 +2935,27 @@ func (c *Checker) solveTypeParameterConstraints(constraints []TypeParameterConst
 			nullables[tp] = appendUniqueType(nullables[tp], constraint.InferredType)
 			continue
 		}
+		if u, ok := constraint.InferredType.(*types.UnionType); ok && slices.ContainsFunc(u.Types, isNullable) {
+			var rest []types.Type
+			for _, m := range u.Types {
+				if isNullable(m) {
+					nullables[tp] = appendUniqueType(nullables[tp], m)
+				} else {
+					rest = append(rest, m)
+				}
+			}
+			if len(rest) == 0 {
+				continue
+			}
+			constraint.InferredType = types.NewUnionType(rest...)
+		}
 		cur, has := bestTypes[tp]
 		switch {
 		case !has:
+			bestTypes[tp] = []types.Type{constraint.InferredType}
+			bestCombine[tp] = constraint.Combine
+		case isPrimitiveSupertype(constraint.InferredType) && c.allLiteralsOf(cur, constraint.InferredType):
+			// The supertype of the candidates: `clamp(0, n)` is a number.
 			bestTypes[tp] = []types.Type{constraint.InferredType}
 			bestCombine[tp] = constraint.Combine
 		case bestCombine[tp] && constraint.Combine:
@@ -2929,6 +2998,23 @@ func (c *Checker) solveTypeParameterConstraints(constraints []TypeParameterConst
 	}
 
 	return solution
+}
+
+// isPrimitiveSupertype reports whether t is made of primitive types, at least
+// one of them more than a literal: number, string | 1, an enum.
+func isPrimitiveSupertype(t types.Type) bool {
+	return !isLiteralLike(t) && !slices.ContainsFunc(unionMembers(t), func(m types.Type) bool {
+		_, isEnum := m.(*types.EnumType)
+		return !isEnum && !isTypeofPrimitive(m) && !isUnitType(m)
+	})
+}
+
+// allLiteralsOf reports whether all candidates are literals of the primitive
+// type t.
+func (c *Checker) allLiteralsOf(candidates []types.Type, t types.Type) bool {
+	return !slices.ContainsFunc(candidates, func(m types.Type) bool {
+		return !isLiteralLike(m) || !c.rel.IsAssignable(m, t)
+	})
 }
 
 // sameLiteralBase reports whether two candidates made of literals widen to the

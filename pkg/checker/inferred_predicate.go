@@ -327,8 +327,7 @@ func (c *Checker) alwaysSatisfies(m types.Type, guard *TypeGuard) bool {
 	case isTypeofPrimitive(want):
 		return c.allOfTypeof(m, want)
 	case isTypeofFunctionMarker(want):
-		obj, ok := c.resolveTypeAlias(m).(*types.ObjectType)
-		return ok && obj.IsCallable()
+		return c.isFunctionType(m)
 	}
 	switch w := want.(type) {
 	case *types.PropertyExistenceMarker:

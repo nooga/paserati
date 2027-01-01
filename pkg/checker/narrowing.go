@@ -618,6 +618,17 @@ func isTypeofFunctionMarker(t types.Type) bool {
 	return len(sig.ParameterTypes) == 0 && !sig.IsVariadic && sig.ReturnType == types.Any && len(sig.TypeParameters) == 0
 }
 
+// isFunctionFor reports whether the guard type guard, a callable one, keeps
+// the union member m: a callable type and, for `typeof x === "function"`,
+// a constructor type.
+func isFunctionFor(guard, m types.Type) bool {
+	obj, ok := m.(*types.ObjectType)
+	if !ok {
+		return false
+	}
+	return obj.IsCallable() || isTypeofFunctionMarker(guard) && len(obj.ConstructSigs()) > 0
+}
+
 // typeofFunctionNarrowed is the type `typeof x === "function"` narrows a
 // reference of type t to, as tsc computes it: callable members are kept,
 // unknown and non-callable object types become the global Function type, and
@@ -1075,7 +1086,7 @@ func (c *Checker) applyPositiveTypeNarrowing(guard *TypeGuard) *Environment {
 						debugPrintf("// [TypeNarrowing] Resolved member to: %s (type: %T)\n", resolvedType.String(), resolvedType)
 					}
 
-					if memberObj, ok := resolvedType.(*types.ObjectType); ok && memberObj.IsCallable() {
+					if isFunctionFor(guard.NarrowedType, resolvedType) {
 						callableMembers = append(callableMembers, memberType) // Keep original for narrowed type
 						if checkerDebug {
 							debugPrintf("// [TypeNarrowing] Found callable member: %s\n", memberType.String())
@@ -1571,11 +1582,7 @@ func (c *Checker) applyInvertedTypeNarrowing(guard *TypeGuard) *Environment {
 				var nonCallableMembers []types.Type
 				for _, memberType := range unionType.Types {
 					resolvedMember := c.resolveTypeAlias(memberType)
-					isCallable := false
-					if memberObj, ok := resolvedMember.(*types.ObjectType); ok && memberObj.IsCallable() {
-						isCallable = true
-					}
-					if !isCallable {
+					if !isFunctionFor(guard.NarrowedType, resolvedMember) {
 						nonCallableMembers = append(nonCallableMembers, memberType)
 					}
 				}

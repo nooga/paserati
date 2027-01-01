@@ -403,11 +403,70 @@ func (c *Checker) typeWithThis(owner *types.ObjectType, e parser.Expression, esc
 		}
 	case *parser.NewExpression:
 		if _, named := e.Constructor.(*parser.Identifier); named {
-			return computed
+			made, ok := computed.(*types.ObjectType)
+			if !ok || made.Instantiates == nil || made.Instantiates == c.instCache.genericOf(owner) || !c.thisEscapes(owner, e) {
+				return computed
+			}
 		}
 	}
 	if !escapes && !c.thisEscapes(owner, e) {
 		return computed
+	}
+	// What a call made of `this` it was given: this.ready.then(() => this).
+	return c.withPolymorphicThis(computed, owner, 0)
+}
+
+// withPolymorphicThis is t with `this` for each owner in it, or nil if t is
+// made of parts that cannot be rebuilt.
+func (c *Checker) withPolymorphicThis(t types.Type, owner *types.ObjectType, depth int) types.Type {
+	if !c.mentionsClass(t, owner, depth) {
+		return t
+	}
+	all := func(ts []types.Type) []types.Type {
+		with := make([]types.Type, len(ts))
+		for i, m := range ts {
+			if with[i] = c.withPolymorphicThis(m, owner, depth+1); with[i] == nil {
+				return nil
+			}
+		}
+		return with
+	}
+	switch tt := t.(type) {
+	case *types.TypeParameterType:
+		return tt
+	case *types.UnionType:
+		if members := all(tt.Types); members != nil {
+			return types.NewUnionType(members...)
+		}
+	case *types.ArrayType:
+		if elem := c.withPolymorphicThis(tt.ElementType, owner, depth+1); elem != nil {
+			return &types.ArrayType{ElementType: elem}
+		}
+	case *types.TupleType:
+		if elements := all(tt.ElementTypes); elements != nil {
+			cp := *tt
+			cp.ElementTypes = elements
+			return &cp
+		}
+	case *types.ReadonlyType:
+		if inner := c.withPolymorphicThis(tt.InnerType, owner, depth); inner != nil {
+			return types.NewReadonlyType(inner)
+		}
+	case *types.InstantiatedType:
+		if args := all(tt.TypeArguments); args != nil {
+			return types.NewInstantiatedType(tt.Generic, args)
+		}
+	case *types.ObjectType:
+		if tt == owner {
+			return &types.TypeParameterType{Parameter: types.PolymorphicThis}
+		}
+		if tt.Instantiates != nil && len(tt.GenericArgs) == len(tt.Instantiates.TypeParameters) {
+			if args := all(tt.GenericArgs); args != nil {
+				return c.instantiateGenericType(tt.Instantiates, args, nil)
+			}
+		} else if tt.IsClassInstance() {
+			return tt // a base class, which a subclass has too
+		}
 	}
 	return nil
 }
@@ -522,6 +581,8 @@ func (c *Checker) mentionsClass(t types.Type, owner *types.ObjectType, depth int
 		return c.mentionsClass(tt.ElementType, owner, depth+1)
 	case *types.TupleType:
 		return some(tt.ElementTypes)
+	case *types.ReadonlyType:
+		return c.mentionsClass(tt.InnerType, owner, depth)
 	case *types.InstantiatedType:
 		return some(tt.TypeArguments)
 	case *types.ObjectType:

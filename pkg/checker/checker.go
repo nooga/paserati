@@ -851,6 +851,13 @@ type Checker struct {
 	carriedTypeParams []*types.TypeParameter
 	// inIndexedConstraint guards indexedAccessConstraint against itself.
 	inIndexedConstraint bool
+	// inferSensitive reports whether an argument of the call being inferred
+	// waits for what the others infer.
+	inferSensitive bool
+
+	// newContexts is returnContexts for `new C()` expressions.
+	newContexts map[*parser.NewExpression]types.Type
+
 	// optionalCallContexts is returnContexts for `f?.()` calls.
 	optionalCallContexts map[*parser.OptionalCallExpression]types.Type
 
@@ -3148,6 +3155,10 @@ func (c *Checker) resolveTypeofInType(t types.Type) types.Type {
 			}
 		}
 
+	case *types.IndexedAccessType:
+		// `ReturnType<(typeof actions)[keyof typeof actions]>`
+		return c.resolveDeferredTypeofIndex(typ, false)
+
 	case *types.ArrayType:
 		resolvedElementType := c.resolveTypeofInType(typ.ElementType)
 		if resolvedElementType != typ.ElementType {
@@ -3204,6 +3215,9 @@ func (c *Checker) containsUnresolvedTypeofType(t types.Type) bool {
 			c.containsUnresolvedTypeofType(typ.ExtendsType) ||
 			c.containsUnresolvedTypeofType(typ.TrueType) ||
 			c.containsUnresolvedTypeofType(typ.FalseType)
+
+	case *types.IndexedAccessType:
+		return c.containsUnresolvedTypeofType(typ.ObjectType)
 
 	case *types.ArrayType:
 		return c.containsUnresolvedTypeofType(typ.ElementType)
@@ -6074,6 +6088,13 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		c.returnContexts[node] = context.ExpectedType
 		c.visit(node)
 		delete(c.returnContexts, node)
+	case *parser.NewExpression:
+		if c.newContexts == nil {
+			c.newContexts = map[*parser.NewExpression]types.Type{}
+		}
+		c.newContexts[node] = context.ExpectedType
+		c.visit(node)
+		delete(c.newContexts, node)
 	case *parser.OptionalCallExpression:
 		if c.optionalCallContexts == nil {
 			c.optionalCallContexts = map[*parser.OptionalCallExpression]types.Type{}
@@ -6345,7 +6366,9 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 				// body, as tsc does (trpc's errorFormatter: (opts) => shape
 				// against ErrorFormatter<ctx, any>).
 				expectedReturnTypeForBodyCheck = nil
-			} else if ctx.ContextualReturnType != nil {
+			} else if ctx.ContextualReturnType != nil || node.ReturnTypeAnnotation != nil {
+				// (A written one counts whatever the context is still to
+				// infer: `xs.map((x): Item => ({ ... }))` is an Item[].)
 				expectedReturnTypeForBodyCheck = preliminarySignature.ReturnType
 				if expectedReturnTypeForBodyCheck != nil {
 					if checkerDebug {
@@ -6758,6 +6781,18 @@ func (c *Checker) extractInferredTypeArguments(genericType *types.GenericType, o
 	for i := range originalSig.ParameterTypes {
 		if i < len(inferredSig.ParameterTypes) {
 			extractMappings(originalSig.ParameterTypes[i], inferredSig.ParameterTypes[i])
+		}
+	}
+
+	// What only the expected type says (`const o: O<number> = new O()`), or
+	// a parameter type not taken apart above, shows in the instance type.
+	if orig, ok := originalSig.ReturnType.(*types.ObjectType); ok {
+		if inst, ok := inferredSig.ReturnType.(*types.ObjectType); ok && len(orig.GenericArgs) == len(inst.GenericArgs) {
+			for i, arg := range orig.GenericArgs {
+				if tp, ok := arg.(*types.TypeParameterType); ok && !inst.GenericArgs[i].Equals(arg) {
+					solution[tp.Parameter] = inst.GenericArgs[i]
+				}
+			}
 		}
 	}
 

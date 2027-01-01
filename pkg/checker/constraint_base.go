@@ -250,6 +250,37 @@ func (c *Checker) satisfiesTypeArgConstraint(arg, constraint types.Type) func() 
 	}
 }
 
+// typeArgNode is the node of type argument i, or of the whole reference where
+// it was left out.
+func (c *Checker) typeArgNode(nodes []parser.Expression, i int) parser.Node {
+	if i < len(nodes) && nodes[i] != nil {
+		return nodes[i]
+	}
+	if c.typeRefNode != nil {
+		return c.typeRefNode
+	}
+	return nil
+}
+
+// deferTypeofArgument checks arg, `(typeof x)["k"]` in an alias resolved
+// before x has a type, against param's constraint once it has one.
+func (c *Checker) deferTypeofArgument(arg types.Type, param *types.TypeParameter, substitution map[string]types.Type, node parser.Node) {
+	if node == nil {
+		return
+	}
+	c.deferRelationCheck(func() {
+		settled := c.resolveDeferredTypeofIndex(arg, true)
+		if c.reachesUnresolvedTypeof(settled, 0) {
+			return
+		}
+		constraint := c.substituteTypes(param.Constraint, substitution)
+		if !c.satisfiesTypeArgConstraint(settled, constraint)() {
+			c.addErrorWithCode(node, errors.TS2344, fmt.Sprintf(
+				"Type '%s' does not satisfy the constraint '%s'.", settled.String(), constraint.String()))
+		}
+	})
+}
+
 // deferTypeParamDefaultCheck checks the default of a class's or interface's
 // type parameter against its constraint once every declaration is in place:
 // it may name a class declared later (`class List<T extends Item = Entry>`,
