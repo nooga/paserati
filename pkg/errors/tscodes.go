@@ -178,6 +178,7 @@ const (
 	TS2693  = "TS2693"  // 'X' only refers to a type, but is being used as a value here
 	TS2694  = "TS2694"  // Namespace 'X' has no exported member 'Y'
 	TS2695  = "TS2695"  // Left side of comma operator is unused and has no side effects
+	TS2696  = "TS2696"  // The 'Object' type is assignable to very few other types
 	TS2698  = "TS2698"  // Spread types may only be created from object types
 	TS2703  = "TS2703"  // The operand of a 'delete' operator must be a property reference
 	TS2790  = "TS2790"  // The operand of a 'delete' operator must be optional

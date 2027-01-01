@@ -26,7 +26,7 @@ if (objWithValueOf != 42) {
 }
 
 // Verify strict equality still works correctly
-if (new Boolean(true) === 1) {
+if ((new Boolean(true) as any) === 1) {
   throw new Error('new Boolean(true) should NOT strictly equal 1');
 }
 

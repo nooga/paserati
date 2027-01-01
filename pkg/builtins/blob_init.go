@@ -22,15 +22,15 @@ func (b *BlobInitializer) Priority() int {
 
 func (b *BlobInitializer) InitTypes(ctx *TypeContext) error {
 	// Blob type
-	blobType := types.NewObjectType().
+	blobType := ctx.instance("Blob").
 		WithProperty("size", types.Number).
 		WithProperty("type", types.String).
-		WithProperty("arrayBuffer", types.NewSimpleFunction([]types.Type{}, types.Any)). // Returns Promise<ArrayBuffer>
-		WithProperty("bytes", types.NewSimpleFunction([]types.Type{}, types.Any)).       // Returns Promise<Uint8Array>
-		WithProperty("text", types.NewSimpleFunction([]types.Type{}, types.Any)).        // Returns Promise<string>
-		WithProperty("slice", types.NewOptionalFunction([]types.Type{types.Number, types.Number, types.String}, types.Any, []bool{true, true, true})).
-		WithProperty("stream", types.NewSimpleFunction([]types.Type{}, types.Any)). // Returns ReadableStream
-		WithProperty("constructor", types.Any)                                      // Avoid circular reference, use Any for constructor property
+		WithProperty("arrayBuffer", promising(ctx.instance("ArrayBuffer"))).
+		WithProperty("bytes", promising(ctx.instance("Uint8Array"))).
+		WithProperty("text", promising(types.String)).
+		WithProperty("slice", types.NewOptionalFunction([]types.Type{types.Number, types.Number, types.String}, ctx.instance("Blob"), []bool{true, true, true})).
+		WithProperty("stream", types.NewSimpleFunction(nil, ctx.bytesStream())).
+		WithProperty("constructor", types.Any) // Avoid circular reference, use Any for constructor property
 
 	// BlobPropertyBag type
 	blobOptionsType := types.NewObjectType().
@@ -39,9 +39,8 @@ func (b *BlobInitializer) InitTypes(ctx *TypeContext) error {
 
 	// Blob constructor type
 	blobConstructorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{}, blobType).                           // Blob()
-		WithSimpleCallSignature([]types.Type{types.Any}, blobType).                  // Blob(blobParts)
-		WithSimpleCallSignature([]types.Type{types.Any, blobOptionsType}, blobType). // Blob(blobParts, options)
+		WithConstructSignature(generic(types.SigOptional([]types.Type{types.Any, blobOptionsType}, blobType, []bool{true, true}),
+			[]string{"blobParts", "options"})).
 		WithProperty("prototype", blobType)
 
 	return ctx.DefineGlobal("Blob", blobConstructorType)

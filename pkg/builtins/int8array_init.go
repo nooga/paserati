@@ -11,16 +11,9 @@ func (i *Int8ArrayInitializer) Name() string  { return "Int8Array" }
 func (i *Int8ArrayInitializer) Priority() int { return 421 }
 
 func (i *Int8ArrayInitializer) InitTypes(ctx *TypeContext) error {
-	int8ArrayProtoType := typedArrayInstanceType(ctx, types.Number)
+	int8ArrayProtoType := typedArrayInstanceType(ctx, ctx.instance("Int8Array"), types.Number)
 
-	ctorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Number}, int8ArrayProtoType).
-		WithSimpleCallSignature([]types.Type{types.Any}, int8ArrayProtoType).
-		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, int8ArrayProtoType).
-		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, int8ArrayProtoType, []bool{false, true, true})).
-		WithProperty("of", types.NewVariadicFunction([]types.Type{}, int8ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("prototype", int8ArrayProtoType)
+	ctorType := typedArrayConstructor(ctx, types.Number, int8ArrayProtoType)
 
 	return ctx.DefineGlobal("Int8Array", ctorType)
 }

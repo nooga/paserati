@@ -11,16 +11,9 @@ func (i *Int16ArrayInitializer) Name() string  { return "Int16Array" }
 func (i *Int16ArrayInitializer) Priority() int { return 422 }
 
 func (i *Int16ArrayInitializer) InitTypes(ctx *TypeContext) error {
-	proto := typedArrayInstanceType(ctx, types.Number)
+	proto := typedArrayInstanceType(ctx, ctx.instance("Int16Array"), types.Number)
 
-	ctor := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Number}, proto).
-		WithSimpleCallSignature([]types.Type{types.Any}, proto).
-		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, proto).
-		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, proto, []bool{false, true, true})).
-		WithProperty("of", types.NewVariadicFunction([]types.Type{}, proto, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("prototype", proto)
+	ctor := typedArrayConstructor(ctx, types.Number, proto)
 
 	return ctx.DefineGlobal("Int16Array", ctor)
 }

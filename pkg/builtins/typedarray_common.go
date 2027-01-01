@@ -9,58 +9,63 @@ import (
 	"github.com/nooga/paserati/pkg/vm"
 )
 
-func typedArrayInstanceType(ctx *TypeContext, elementType types.Type) *types.ObjectType {
-	self := types.NewObjectType()
+// typedArrayInstanceType gives self the members of a typed array of elementType.
+func typedArrayInstanceType(ctx *TypeContext, self *types.ObjectType, elementType types.Type) *types.ObjectType {
 	elementOrUndefined := types.NewUnionType(elementType, types.Undefined)
-	predicateType := types.NewOptionalFunction(
-		[]types.Type{elementType, types.Number, self},
-		types.Boolean,
-		[]bool{false, true, true},
-	)
-	mapperType := types.NewOptionalFunction(
-		[]types.Type{elementType, types.Number, self},
-		types.Any,
-		[]bool{false, true, true},
-	)
+	callback := func(result types.Type) types.Type {
+		return types.NewFunctionType(generic(types.Sig([]types.Type{elementType, types.Number, self}, result),
+			[]string{"value", "index", "array"}))
+	}
+
+	// over is a method taking a callback and its `this`.
+	over := func(callback, result types.Type) types.Type {
+		return types.NewFunctionType(generic(types.SigOptional([]types.Type{callback, types.Any}, result, []bool{false, true}),
+			[]string{"callbackfn", "thisArg"}))
+	}
 
 	iteratorOf := func(t types.Type) types.Type {
 		return types.NewSimpleFunction(nil, types.NewInstantiatedType(ctx.iterators().Array, []types.Type{t}))
 	}
 
+	if self.DisplayName != "" {
+		// The arrays differ in their tag.
+		self.WithReadOnlyProperty("@@symbol:toStringTag", &types.LiteralType{Value: vm.NewString(self.DisplayName)})
+	}
 	return self.
-		WithProperty("buffer", types.Any).
+		WithProperty("buffer", types.Any). // FIXME: TArrayBuffer, which typed arrays are generic in, is not modelled
 		WithProperty("byteLength", types.Number).
 		WithProperty("byteOffset", types.Number).
 		WithProperty("length", types.Number).
 		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("set", types.NewOptionalFunction([]types.Type{types.Any, types.Number}, types.Undefined, []bool{false, true})).
+		WithProperty("set", types.NewOptionalFunction([]types.Type{arrayLikeOf(elementType), types.Number}, types.Void, []bool{false, true})).
 		WithProperty("subarray", types.NewOptionalFunction([]types.Type{types.Number, types.Number}, self, []bool{true, true})).
 		WithProperty("slice", types.NewOptionalFunction([]types.Type{types.Number, types.Number}, self, []bool{true, true})).
 		WithProperty("at", types.NewSimpleFunction([]types.Type{types.Number}, elementOrUndefined)).
 		WithProperty("includes", types.NewOptionalFunction([]types.Type{elementType, types.Number}, types.Boolean, []bool{false, true})).
 		WithProperty("indexOf", types.NewOptionalFunction([]types.Type{elementType, types.Number}, types.Number, []bool{false, true})).
 		WithProperty("lastIndexOf", types.NewOptionalFunction([]types.Type{elementType, types.Number}, types.Number, []bool{false, true})).
-		WithProperty("find", types.NewSimpleFunction([]types.Type{predicateType}, elementOrUndefined)).
-		WithProperty("findIndex", types.NewSimpleFunction([]types.Type{predicateType}, types.Number)).
-		WithProperty("findLast", types.NewSimpleFunction([]types.Type{predicateType}, elementOrUndefined)).
-		WithProperty("findLastIndex", types.NewSimpleFunction([]types.Type{predicateType}, types.Number)).
-		WithProperty("forEach", types.NewSimpleFunction([]types.Type{mapperType}, types.Undefined)).
-		WithProperty("map", types.NewSimpleFunction([]types.Type{mapperType}, self)).
-		WithProperty("filter", types.NewSimpleFunction([]types.Type{predicateType}, self)).
-		WithProperty("every", types.NewSimpleFunction([]types.Type{predicateType}, types.Boolean)).
-		WithProperty("some", types.NewSimpleFunction([]types.Type{predicateType}, types.Boolean)).
-		WithProperty("reduce", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, types.Any, []bool{false, true})).
-		WithProperty("reduceRight", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, types.Any, []bool{false, true})).
+		WithProperty("find", over(callback(types.Boolean), elementOrUndefined)).
+		WithProperty("findIndex", over(callback(types.Boolean), types.Number)).
+		WithProperty("findLast", over(callback(types.Unknown), elementOrUndefined)).
+		WithProperty("findLastIndex", over(callback(types.Unknown), types.Number)).
+		WithProperty("forEach", over(callback(types.Void), types.Void)).
+		WithProperty("map", over(callback(elementType), self)).
+		WithProperty("filter", over(callback(types.Any), self)).
+		WithProperty("every", over(callback(types.Unknown), types.Boolean)).
+		WithProperty("some", over(callback(types.Unknown), types.Boolean)).
+		WithProperty("reduce", typedArrayReduceType(elementType, self)).
+		WithProperty("reduceRight", typedArrayReduceType(elementType, self)).
 		WithProperty("copyWithin", types.NewOptionalFunction([]types.Type{types.Number, types.Number, types.Number}, self, []bool{false, false, true})).
 		WithProperty("fill", types.NewOptionalFunction([]types.Type{elementType, types.Number, types.Number}, self, []bool{false, true, true})).
 		WithProperty("reverse", types.NewSimpleFunction([]types.Type{}, self)).
-		WithProperty("sort", types.NewOptionalFunction([]types.Type{types.Any}, self, []bool{true})).
+		WithProperty("sort", typedArraySortType(elementType, self)).
 		WithProperty("toReversed", types.NewSimpleFunction([]types.Type{}, self)).
-		WithProperty("toSorted", types.NewOptionalFunction([]types.Type{types.Any}, self, []bool{true})).
+		WithProperty("toSorted", typedArraySortType(elementType, self)).
 		WithProperty("with", types.NewSimpleFunction([]types.Type{types.Number, elementType}, self)).
 		WithProperty("join", types.NewOptionalFunction([]types.Type{types.String}, types.String, []bool{true})).
 		WithProperty("toLocaleString", types.NewOptionalFunction([]types.Type{types.Any, types.Any}, types.String, []bool{true, true})).
 		WithProperty("toString", types.NewSimpleFunction([]types.Type{}, types.String)).
+		WithProperty("valueOf", types.NewSimpleFunction([]types.Type{}, self)).
 		WithProperty("entries", iteratorOf(&types.TupleType{ElementTypes: []types.Type{types.Number, elementType}})).
 		WithProperty("keys", iteratorOf(types.Number)).
 		WithProperty("values", iteratorOf(elementType)).

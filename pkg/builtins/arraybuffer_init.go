@@ -17,7 +17,7 @@ func (a *ArrayBufferInitializer) Priority() int {
 
 func (a *ArrayBufferInitializer) InitTypes(ctx *TypeContext) error {
 	// Create ArrayBuffer.prototype type
-	arrayBufferProtoType := types.NewObjectType()
+	arrayBufferProtoType := ctx.instance("ArrayBuffer")
 	ofLength := func(ret types.Type) types.Type {
 		return types.NewOptionalFunction([]types.Type{types.Number}, ret, []bool{true})
 	}

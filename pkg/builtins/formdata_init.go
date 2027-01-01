@@ -22,7 +22,7 @@ func (f *FormDataInitializer) Priority() int {
 
 func (f *FormDataInitializer) InitTypes(ctx *TypeContext) error {
 	// FormData type
-	formDataType := types.NewObjectType().
+	formDataType := ctx.instance("FormData").
 		WithProperty("append", types.NewOptionalFunction([]types.Type{types.String, types.Any, types.String}, types.Undefined, []bool{false, false, true})).
 		WithProperty("delete", types.NewSimpleFunction([]types.Type{types.String}, types.Undefined)).
 		WithProperty("get", types.NewSimpleFunction([]types.Type{types.String}, types.Any)).
@@ -35,7 +35,7 @@ func (f *FormDataInitializer) InitTypes(ctx *TypeContext) error {
 
 	// FormData constructor type
 	formDataConstructorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{}, formDataType). // FormData()
+		WithSimpleConstructSignature(nil, formDataType).
 		WithProperty("prototype", formDataType)
 
 	return ctx.DefineGlobal("FormData", formDataConstructorType)

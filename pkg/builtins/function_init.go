@@ -47,9 +47,9 @@ func (f *FunctionInitializer) InitTypes(ctx *TypeContext) error {
 
 	// Create Function constructor type using fluent API
 	functionCtorType := types.NewObjectType().
-		// Constructor is callable (Function constructor creates functions from strings)
-		WithSimpleCallSignature([]types.Type{}, types.Any).                 // Function() -> function
-		WithVariadicCallSignature([]types.Type{}, types.Any, types.String). // Function(...args, body) -> function
+		// (...args: string[]): Function, and the same with new
+		WithCallSignature(types.SigVariadic(nil, functionProtoType, arrayOf(types.String))).
+		WithConstructSignature(types.SigVariadic(nil, functionProtoType, arrayOf(types.String))).
 		// Static properties
 		WithProperty("prototype", functionProtoType)
 

@@ -17,17 +17,10 @@ func (i *Int32ArrayInitializer) Priority() int {
 
 func (i *Int32ArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Int32Array.prototype type
-	int32ArrayProtoType := typedArrayInstanceType(ctx, types.Number)
+	int32ArrayProtoType := typedArrayInstanceType(ctx, ctx.instance("Int32Array"), types.Number)
 
 	// Create Int32Array constructor type with multiple overloads
-	int32ArrayCtorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Number}, int32ArrayProtoType).                                // Int32Array(length)
-		WithSimpleCallSignature([]types.Type{types.Any}, int32ArrayProtoType).                                   // Int32Array(buffer, byteOffset?, length?)
-		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, int32ArrayProtoType). // Int32Array(array)
-		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, int32ArrayProtoType, []bool{false, true, true})).
-		WithProperty("of", types.NewVariadicFunction([]types.Type{}, int32ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("prototype", int32ArrayProtoType)
+	int32ArrayCtorType := typedArrayConstructor(ctx, types.Number, int32ArrayProtoType)
 
 	return ctx.DefineGlobal("Int32Array", int32ArrayCtorType)
 }

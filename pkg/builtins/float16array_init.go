@@ -15,16 +15,9 @@ func (f *Float16ArrayInitializer) Name() string  { return "Float16Array" }
 func (f *Float16ArrayInitializer) Priority() int { return 424 } // After Float64Array
 
 func (f *Float16ArrayInitializer) InitTypes(ctx *TypeContext) error {
-	protoType := typedArrayInstanceType(ctx, types.Number)
+	protoType := typedArrayInstanceType(ctx, ctx.instance("Float16Array"), types.Number)
 
-	ctorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Number}, protoType).
-		WithSimpleCallSignature([]types.Type{types.Any}, protoType).
-		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, protoType).
-		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, protoType, []bool{false, true, true})).
-		WithProperty("of", types.NewVariadicFunction([]types.Type{}, protoType, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("prototype", protoType)
+	ctorType := typedArrayConstructor(ctx, types.Number, protoType)
 
 	return ctx.DefineGlobal("Float16Array", ctorType)
 }

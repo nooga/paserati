@@ -46,7 +46,7 @@ func (s *SymbolInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Symbol constructor type
 	symbolCtorType := types.NewObjectType().
 		WithProperty("for", types.NewSimpleFunction([]types.Type{types.String}, types.Symbol)).
-		WithProperty("keyFor", types.NewSimpleFunction([]types.Type{types.Any}, types.NewUnionType(types.String, types.Undefined))).
+		WithProperty("keyFor", types.NewSimpleFunction([]types.Type{types.Symbol}, types.NewUnionType(types.String, types.Undefined))).
 		// Well-known symbols
 		WithReadOnlyProperty("iterator", types.Symbol).
 		WithReadOnlyProperty("toStringTag", types.Symbol).

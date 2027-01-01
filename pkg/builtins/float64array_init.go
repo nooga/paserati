@@ -17,17 +17,10 @@ func (u *Float64ArrayInitializer) Priority() int {
 
 func (u *Float64ArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Float64Array.prototype type
-	float64ArrayProtoType := typedArrayInstanceType(ctx, types.Number)
+	float64ArrayProtoType := typedArrayInstanceType(ctx, ctx.instance("Float64Array"), types.Number)
 
 	// Create Float64Array constructor type with multiple overloads
-	float64ArrayCtorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Number}, float64ArrayProtoType).                                // Float64Array(length)
-		WithSimpleCallSignature([]types.Type{types.Any}, float64ArrayProtoType).                                   // Float64Array(buffer, byteOffset?, length?)
-		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, float64ArrayProtoType). // Float64Array(array)
-		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, float64ArrayProtoType, []bool{false, true, true})).
-		WithProperty("of", types.NewVariadicFunction([]types.Type{}, float64ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("prototype", float64ArrayProtoType)
+	float64ArrayCtorType := typedArrayConstructor(ctx, types.Number, float64ArrayProtoType)
 
 	return ctx.DefineGlobal("Float64Array", float64ArrayCtorType)
 }

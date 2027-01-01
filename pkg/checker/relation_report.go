@@ -528,6 +528,10 @@ func (c *Checker) reportLeaf(node parser.Node, expr parser.Expression, source, t
 			}
 		}
 	}
+	if object, isObject := source.(*types.ObjectType); head == headAssign && isObject && object.LibName == "Object" && (ok || isArrayCandidate(target)) {
+		c.addErrorAtStart(node, errors.TS2696, "The 'Object' type is assignable to very few other types. Did you mean to use the 'any' type instead?")
+		return
+	}
 	_, isJSX := c.jsxAttributes[expr]
 	if inter, isInter := target.(*types.IntersectionType); isInter && !ok && isJSX {
 		// A JSX element missing a required prop is reported against the

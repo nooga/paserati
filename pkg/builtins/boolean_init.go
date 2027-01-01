@@ -36,7 +36,8 @@ func (b *BooleanInitializer) InitTypes(ctx *TypeContext) error {
 	}
 
 	// Add prototype property to constructor
-	booleanCtorType = booleanCtorType.WithProperty("prototype", booleanProtoType)
+	booleanCtorType = booleanCtorType.WithProperty("prototype", booleanProtoType).
+		WithConstructSignature(wrapperSignature(booleanProtoType))
 
 	// Define Boolean constructor in global environment
 	return ctx.DefineGlobal("Boolean", booleanCtorType)

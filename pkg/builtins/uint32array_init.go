@@ -11,16 +11,9 @@ func (u *Uint32ArrayInitializer) Name() string  { return "Uint32Array" }
 func (u *Uint32ArrayInitializer) Priority() int { return 423 }
 
 func (u *Uint32ArrayInitializer) InitTypes(ctx *TypeContext) error {
-	proto := typedArrayInstanceType(ctx, types.Number)
+	proto := typedArrayInstanceType(ctx, ctx.instance("Uint32Array"), types.Number)
 
-	ctor := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Number}, proto).
-		WithSimpleCallSignature([]types.Type{types.Any}, proto).
-		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, proto).
-		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, proto, []bool{false, true, true})).
-		WithProperty("of", types.NewVariadicFunction([]types.Type{}, proto, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("prototype", proto)
+	ctor := typedArrayConstructor(ctx, types.Number, proto)
 
 	return ctx.DefineGlobal("Uint32Array", ctor)
 }

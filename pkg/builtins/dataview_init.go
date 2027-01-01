@@ -17,7 +17,7 @@ func (d *DataViewInitializer) Priority() int {
 
 func (d *DataViewInitializer) InitTypes(ctx *TypeContext) error {
 	// Create DataView.prototype type
-	dataViewProtoType := types.NewObjectType().
+	dataViewProtoType := ctx.instance("DataView").
 		WithProperty("buffer", types.Any).
 		WithProperty("byteLength", types.Number).
 		WithProperty("byteOffset", types.Number).
@@ -46,7 +46,7 @@ func (d *DataViewInitializer) InitTypes(ctx *TypeContext) error {
 
 	// Create DataView constructor type
 	dataViewCtorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Any, types.Number, types.Number}, dataViewProtoType).
+		WithConstructSignature(bufferViewSignature(ctx, dataViewProtoType)).
 		WithProperty("prototype", dataViewProtoType)
 
 	return ctx.DefineGlobal("DataView", dataViewCtorType)
