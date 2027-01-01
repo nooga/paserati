@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -227,7 +228,7 @@ func TestCancelUnrefTimerPreventsCallback(t *testing.T) {
 }
 
 // Timers that come due together fire in deadline order, FIFO among equal
-// deadlines, regardless of which expiry goroutine wakes first (#564).
+// deadlines, regardless of whose expiry runs first (#564).
 func TestTimersFireInScheduleOrder(t *testing.T) {
 	for run := 0; run < 20; run++ {
 		rt := NewDefaultAsyncRuntime()
@@ -289,5 +290,96 @@ func TestWaitForExternalOpReturnsWhenWorkQueued(t *testing.T) {
 				t.Fatal("WaitForExternalOp slept with work queued")
 			}
 		})
+	}
+}
+
+// #819: a cancelled timer releases what was waiting for its deadline at once.
+func TestCancelledTimersLeaveNoGoroutines(t *testing.T) {
+	rt := NewDefaultAsyncRuntime()
+	before := runtime.NumGoroutine()
+	const n = 2000
+	ids := make([]uint64, n)
+	for i := range ids {
+		ids[i] = rt.ScheduleTimer(time.Hour, func() { t.Error("cancelled timer ran") })
+	}
+	if waiting := runtime.NumGoroutine() - before; waiting > n/10 {
+		t.Errorf("%d goroutines wait for %d timers", waiting, n)
+	}
+	for _, id := range ids {
+		rt.CancelTimer(id)
+	}
+	if left := runtime.NumGoroutine() - before; left > n/10 {
+		t.Errorf("%d goroutines left after cancelling %d timers", left, n)
+	}
+	if rt.HasPendingTimers() || rt.HasPendingWork() {
+		t.Error("cancelled timers still count as pending work")
+	}
+	rt.WaitForIdleProgress() // must not wait for a cancelled deadline
+}
+
+// A host that waits for the only timer must wake when it is cancelled.
+func TestCancelTimerWakesIdleWaiter(t *testing.T) {
+	for name, external := range map[string]bool{"timer only": false, "with an external operation": true} {
+		t.Run(name, func(t *testing.T) {
+			rt := NewDefaultAsyncRuntime()
+			if external {
+				rt.BeginExternalOp()
+			}
+			id := rt.ScheduleTimer(time.Hour, func() {})
+			done := make(chan struct{})
+			go func() {
+				rt.WaitForIdleProgress()
+				close(done)
+			}()
+			time.Sleep(10 * time.Millisecond)
+			rt.CancelTimer(id)
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("still waiting for a cancelled timer")
+			}
+		})
+	}
+}
+
+// An interval is a timer that schedules its successor: cancelling it from its
+// own callback, or the successor from another timer, ends it.
+func TestCancelIntervalFromCallback(t *testing.T) {
+	rt := NewDefaultAsyncRuntime()
+	ticks, others := 0, 0
+	var own, other uint64
+	var tick, tock func()
+	tick = func() {
+		ticks++
+		own = rt.ScheduleTimer(time.Millisecond, tick)
+		if ticks == 3 {
+			rt.CancelTimer(own)
+			rt.CancelTimer(other)
+		}
+	}
+	tock = func() { others++; other = rt.ScheduleTimer(time.Hour, tock) }
+	own = rt.ScheduleTimer(0, tick)
+	other = rt.ScheduleTimer(0, tock)
+	start := time.Now()
+	drainUntilIdle(rt)
+	if ticks != 3 || others != 1 || time.Since(start) > 10*time.Second {
+		t.Fatalf("ticks %d, others %d after %v", ticks, others, time.Since(start))
+	}
+}
+
+// Timer ids start over after Reset, so a timer from before it must not fire
+// one that has its id now.
+func TestTimerFromBeforeResetDoesNotFireNewTimer(t *testing.T) {
+	rt := NewDefaultAsyncRuntime()
+	old := rt.ScheduleTimer(10*time.Millisecond, func() {})
+	rt.Reset()
+	ran := false
+	if id := rt.ScheduleTimer(time.Hour, func() { ran = true }); id != old {
+		t.Fatalf("id %d, want %d again", id, old)
+	}
+	time.Sleep(30 * time.Millisecond)
+	rt.RunDueTimers()
+	if ran {
+		t.Fatal("a timer fired an hour early")
 	}
 }
