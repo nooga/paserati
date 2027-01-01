@@ -55,6 +55,7 @@ func (c *Checker) inThisContext(run func()) func() {
 // inScope runs the check of a declaration of env, asked for by whatever is
 // being checked now, as though from the top level of the program.
 func (c *Checker) inScope(env *Environment, run func()) {
+	defer c.outsideCalls()()
 	outerEnv, outerAmbient, outerNames, outerDepth := c.env, c.inAmbientNamespace, c.namespaceNames, c.namespaceBodyDepth
 	outerRef, outerErrors, outerSpeculating := c.currentForwardRef, c.errors, c.speculating
 	c.env, c.inAmbientNamespace, c.namespaceNames, c.namespaceBodyDepth = env, false, nil, 0
