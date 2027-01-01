@@ -178,12 +178,7 @@ func (c *Checker) checkEnumDeclaration(node *parser.EnumDeclaration) {
 			autoValid = true
 		}
 
-		memberType := &types.EnumMemberType{
-			EnumName:   enumName,
-			MemberName: memberName,
-			Value:      value,
-			Parent:     enumType,
-		}
+		memberType := types.NewEnumMemberType(enumType, memberName, value)
 		enumType.Members[memberName] = memberType
 		enumType.MemberOrder = append(enumType.MemberOrder, memberName)
 		consts[memberName] = constVal

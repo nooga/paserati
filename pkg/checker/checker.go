@@ -275,6 +275,10 @@ type ContextualType struct {
 	// OfParameter marks the constraint of a type parameter the expression is
 	// inferred for: it gives context, but the expression keeps its own type.
 	OfParameter bool
+
+	// Joined marks a signature joined from those of a union's members: a
+	// function keeps the return type it has, which one member may take.
+	Joined bool
 }
 
 // retyped is the context with another expected type.
@@ -288,12 +292,6 @@ func (ctx *ContextualType) retyped(t types.Type) *ContextualType {
 type Checker struct {
 	// rel relates types under this checker's options and built-ins.
 	rel *types.Relation
-
-	// wideningLiterals are the literal types of unannotated consts
-	// initialized by literal syntax: tsc's widening literal types, which
-	// stay literal on the const but widen where they initialize a mutable
-	// location.
-	wideningLiterals map[*types.LiteralType]bool
 
 	// inDestructuringAssignment is set while checking the targets of a
 	// destructuring assignment, whose identifiers are existing variables.
@@ -609,7 +607,7 @@ type Checker struct {
 	funcLitVariables map[*parser.FunctionLiteral]string
 	// functionLiteralReturnContext is a function expression's contextual
 	// return type.
-	functionLiteralReturnContext map[*parser.FunctionLiteral]types.Type
+	functionLiteralReturnContext map[*parser.FunctionLiteral]returnContext
 	// presetCallee is a `new` expression's constructor, checked as the
 	// callee of a call whose type is presetCalleeType.
 	presetCallee     parser.Expression
@@ -1845,7 +1843,7 @@ func (c *Checker) checkVarLikeInitializerAndRefine(varName *parser.Identifier, t
 		} else if isConstAssertion(initializer) {
 			// `as const` opts out of widening (#638).
 			finalInferredType = computedInitializerType
-		} else if _, isBareLiteral := computedInitializerType.(*types.LiteralType); isBareLiteral && isConstVarLikeName(varName, globalEnv) {
+		} else if isLiteralOrMember(computedInitializerType) && isConstVarLikeName(varName, globalEnv) {
 			finalInferredType = c.constLiteralType(initializer, computedInitializerType)
 		} else if lit, isBareLiteral := computedInitializerType.(*types.LiteralType); isBareLiteral && !c.literalWidens(initializer, lit) {
 			// A bare literal type computed from something other than literal
@@ -2744,7 +2742,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				}
 			} else {
 				c.readJoined(c.currentInferredReturnTypes...)
-				actualReturnType = returnTypeOfReturns(c.currentInferredReturnTypes)
+				actualReturnType = c.returnTypeOfReturns(c.currentInferredReturnTypes, funcLit.Body)
 			}
 			if checkerDebug {
 				debugPrintf("// [Checker Pass 3] Inferred return type for '%s': %s\n", funcNameForLog, actualReturnType.String())
@@ -3913,17 +3911,17 @@ func (c *Checker) visit(node parser.Node) {
 		if c.rel.KeepsTypeParameter(actualReturnType) {
 			widenedReturnType = actualReturnType
 		}
-		if node.ReturnValue != nil {
-			if lit, ok := c.memberLiteral(node.ReturnValue, actualReturnType).(*types.LiteralType); ok && lit.Regular {
-				actualReturnType, widenedReturnType = lit, lit
-			}
+		if node.ReturnValue != nil && isLiteralOrMember(actualReturnType) {
+			// Widened with the other returns (returnTypeOfReturns).
+			actualReturnType = c.memberLiteral(node.ReturnValue, actualReturnType)
+			widenedReturnType = c.wideningLiteral(actualReturnType)
 		}
 		if c.inAsyncFunction && c.uncheckedReturns {
 			actualReturnType = c.getAwaitedType(actualReturnType)
 		}
 		if c.uncheckedReturns && c.rel.IsAssignable(actualReturnType, c.currentExpectedReturnType) {
 			// A literal the contextual return type admits is not widened.
-			widenedReturnType = actualReturnType
+			widenedReturnType = admittedLiteral(actualReturnType)
 		} else if _, isLiteral := node.ReturnValue.(*parser.ObjectLiteral); isLiteral {
 			// A returned object literal's members widen too, so the
 			// inferred return type is `{ a: number }`, not `{ a: 1 }`.
@@ -4081,7 +4079,7 @@ func (c *Checker) visit(node parser.Node) {
 
 	// --- Literal Expressions ---
 	case *parser.NumberLiteral:
-		literalType := &types.LiteralType{Value: vm.Number(node.Value)}
+		literalType := &types.LiteralType{Value: vm.Number(node.Value), Fresh: true}
 		node.SetComputedType(literalType) // <<< USE NODE METHOD
 
 	case *parser.BigIntLiteral:
@@ -4091,12 +4089,12 @@ func (c *Checker) visit(node parser.Node) {
 			c.addError(node, fmt.Sprintf("Invalid BigInt literal: %s", node.Value))
 			node.SetComputedType(types.Never)
 		} else {
-			literalType := &types.LiteralType{Value: vm.NewBigInt(bigIntValue)}
+			literalType := &types.LiteralType{Value: vm.NewBigInt(bigIntValue), Fresh: true}
 			node.SetComputedType(literalType)
 		}
 
 	case *parser.StringLiteral:
-		literalType := &types.LiteralType{Value: vm.String(node.Value)}
+		literalType := &types.LiteralType{Value: vm.String(node.Value), Fresh: true}
 		node.SetComputedType(literalType) // <<< USE NODE METHOD
 
 	case *parser.RegexLiteral:
@@ -4105,7 +4103,7 @@ func (c *Checker) visit(node parser.Node) {
 		node.SetComputedType(types.RegExp)
 
 	case *parser.BooleanLiteral:
-		literalType := &types.LiteralType{Value: vm.BooleanValue(node.Value)}
+		literalType := &types.LiteralType{Value: vm.BooleanValue(node.Value), Fresh: true}
 		// Treat boolean literals as literal types during checking
 		node.SetComputedType(literalType) // <<< USE NODE METHOD
 
@@ -4447,7 +4445,7 @@ func (c *Checker) visit(node parser.Node) {
 				} else if widenedRightType == types.Number {
 					// Preserve literal type for negation of a literal: -42 has type -42
 					if numLit, ok := node.Right.(*parser.NumberLiteral); ok {
-						resultType = &types.LiteralType{Value: vm.Number(-numLit.Value)}
+						resultType = &types.LiteralType{Value: vm.Number(-numLit.Value), Fresh: true}
 					} else {
 						resultType = types.Number
 					}
@@ -4455,7 +4453,7 @@ func (c *Checker) visit(node parser.Node) {
 					// -1n has the literal type -1n, as -1 has -1.
 					lit, isLitType := rightType.(*types.LiteralType)
 					if _, isLit := node.Right.(*parser.BigIntLiteral); isLit && isLitType && lit.Value.Type() == vm.TypeBigInt {
-						resultType = &types.LiteralType{Value: vm.NewBigInt(new(big.Int).Neg(lit.Value.AsBigInt()))}
+						resultType = &types.LiteralType{Value: vm.NewBigInt(new(big.Int).Neg(lit.Value.AsBigInt())), Fresh: true}
 					} else {
 						resultType = types.BigInt
 					}
@@ -5209,7 +5207,7 @@ func (c *Checker) visit(node parser.Node) {
 				actualReturnType = types.Void // Functions with no return statements have void return type
 			} else {
 				c.readJoined(c.currentInferredReturnTypes...)
-				actualReturnType = returnTypeOfReturns(c.currentInferredReturnTypes)
+				actualReturnType = c.returnTypeOfReturns(c.currentInferredReturnTypes, node.Body)
 			}
 			if checkerDebug {
 				debugPrintf("// [Checker ShorthandMethod] Inferred return type for '%s': %s\n", methodNameForLog, actualReturnType.String())
@@ -5959,6 +5957,16 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		}
 	}
 
+	if union, ok := context.ExpectedType.(*types.UnionType); ok {
+		switch node.(type) {
+		case *parser.ArrowFunctionLiteral, *parser.FunctionLiteral, *parser.MethodDefinition:
+			if joined := joinedSignature(union); joined != nil {
+				context = context.retyped(joined)
+				context.Joined = true
+			}
+		}
+	}
+
 	// A built-in generic interface (`UnderlyingDefaultSource<number>`) types
 	// a literal through its instantiated body.
 	if inst, ok := context.ExpectedType.(*types.InstantiatedType); ok {
@@ -6049,7 +6057,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 				}
 				c.functionLiteralContext[fn] = ctxTypes
 			}
-			c.noteFunctionReturnContext(fn, contextualReturnTypeOf(context.ExpectedType))
+			c.noteFunctionReturnContext(fn, contextualReturnTypeOf(context.ExpectedType), context.Joined)
 		}
 		c.visit(node)
 	case *parser.FunctionLiteral:
@@ -6061,7 +6069,7 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 			}
 			c.functionLiteralContext[node] = ctxTypes
 		}
-		c.noteFunctionReturnContext(node, contextualReturnTypeOf(context.ExpectedType))
+		c.noteFunctionReturnContext(node, contextualReturnTypeOf(context.ExpectedType), context.Joined)
 		// A contextual signature with a `this` parameter types the
 		// function's `this`.
 		if thisType := contextualThisType(context.ExpectedType); thisType != nil && node.Token != nil && node.Token.Literal == "function" {
@@ -6403,6 +6411,9 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 			if _, ofParameter := expectedSig.ReturnType.(*types.TypeParameterType); ofParameter && contextualReturnType != nil && node.ReturnTypeAnnotation == nil {
 				// The constraint only types the body, whose own type is
 				// what the parameter is inferred from, or related to.
+				ctx.InferUnderContext, ctx.KeepBodyType = true, true
+			}
+			if context.Joined && node.ReturnTypeAnnotation == nil && expectedReturnTypeForBodyCheck != nil {
 				ctx.InferUnderContext, ctx.KeepBodyType = true, true
 			}
 			if node.IsAsync && ctx.InferUnderContext {

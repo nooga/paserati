@@ -149,7 +149,7 @@ func (c *Checker) widenedDeclarationType(initializer parser.Expression, computed
 	if isConstAssertion(initializer) {
 		return computed
 	}
-	if _, isBareLiteral := computed.(*types.LiteralType); isBareLiteral && isConstVarLikeName(name, env) {
+	if isLiteralOrMember(computed) && isConstVarLikeName(name, env) {
 		return c.constLiteralType(initializer, computed)
 	}
 	if lit, isBareLiteral := computed.(*types.LiteralType); isBareLiteral && !c.literalWidens(initializer, lit) {

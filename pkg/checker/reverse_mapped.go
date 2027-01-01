@@ -12,6 +12,23 @@ import (
 // mapped types do: each member of the argument is read back through the
 // template (Box<T[K]> against Box<number> gives number for that member).
 
+// mappedOverParameter is the T of a `{ [K in keyof T]: ... }` that keeps the
+// keys of T, or nil.
+func mappedOverParameter(t types.Type) *types.TypeParameter {
+	mapped, ok := t.(*types.MappedType)
+	if !ok || mapped.NameType != nil {
+		return nil
+	}
+	keyof, ok := mapped.ConstraintType.(*types.KeyofType)
+	if !ok {
+		return nil
+	}
+	if tp, ok := keyof.OperandType.(*types.TypeParameterType); ok {
+		return tp.Parameter
+	}
+	return nil
+}
+
 // reverseMappedConstraint infers T from argType when pType maps over keyof T.
 func (c *Checker) reverseMappedConstraint(pType *types.MappedType, argType types.Type) (TypeParameterConstraint, bool) {
 	if inter, ok := pType.ConstraintType.(*types.IntersectionType); ok {
@@ -80,8 +97,8 @@ func (c *Checker) reverseMappedType(pType *types.MappedType, t *types.TypeParame
 			elems[i] = c.reverseMappedMember(pType, t, e)
 		}
 		var rest types.Type
-		if src.RestElementType != nil {
-			rest = c.reverseMappedMember(pType, t, src.RestElementType)
+		if arr, ok := src.RestElementType.(*types.ArrayType); ok {
+			rest = &types.ArrayType{ElementType: c.reverseMappedMember(pType, t, arr.ElementType)}
 		}
 		return &types.TupleType{ElementTypes: elems, OptionalElements: src.OptionalElements, RestElementType: rest}
 	}

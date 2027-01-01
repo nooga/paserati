@@ -55,7 +55,7 @@ func (c *Checker) literalWidens(expr parser.Node, t *types.LiteralType) bool {
 // `let x = pick("a", "b")` declares a string.
 func (c *Checker) widenCallLiterals(initializer parser.Node, t types.Type) types.Type {
 	union, ok := t.(*types.UnionType)
-	if _, isCall := initializer.(*parser.CallExpression); !ok || !isCall {
+	if !ok {
 		return t
 	}
 	parts := make([]types.Type, len(union.Types))
@@ -114,12 +114,36 @@ func (c *Checker) wideningLiteral(t types.Type) types.Type {
 	if !ok || lit.Regular {
 		return t
 	}
-	w := &types.LiteralType{Value: lit.Value}
-	if c.wideningLiterals == nil {
-		c.wideningLiterals = map[*types.LiteralType]bool{}
+	return &types.LiteralType{Value: lit.Value, Fresh: true}
+}
+
+// widenedUnit is what a function that returns t, inferred from its returns,
+// has as its return type: one fresh literal or enum member widens, several
+// stay (`if (n > 1) return "high"; return "low"` is "high" | "low").
+func (c *Checker) widenedUnit(t types.Type) types.Type {
+	switch tt := t.(type) {
+	case *types.LiteralType:
+		if tt.Fresh {
+			return c.rel.GetWidenedType(tt)
+		}
+	case *types.EnumMemberType:
+		return types.WidenEnumMember(tt)
 	}
-	c.wideningLiterals[w] = true
-	return w
+	return t
+}
+
+// admittedLiteral is t, no longer fresh if it is a literal type or an enum
+// member: the contextual type it was checked against admits it.
+func admittedLiteral(t types.Type) types.Type {
+	switch tt := t.(type) {
+	case *types.LiteralType:
+		if tt.Fresh {
+			return &types.LiteralType{Value: tt.Value, Regular: tt.Regular}
+		}
+	case *types.EnumMemberType:
+		return tt.AsDeclared()
+	}
+	return t
 }
 
 // regularLiteral is t, marked as not widening if it is a literal type.
@@ -144,6 +168,9 @@ func (c *Checker) keepRegularLiterals(node *parser.ObjectLiteral, fields map[str
 func (c *Checker) widenElement(expr parser.Node, t types.Type) types.Type {
 	if lit, ok := c.memberLiteral(expr, t).(*types.LiteralType); ok && lit.Regular {
 		return lit
+	}
+	if union, ok := t.(*types.UnionType); ok {
+		return c.rel.WidenFreshMembers(union)
 	}
 	return c.rel.DeeplyWidenType(t)
 }

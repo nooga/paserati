@@ -298,3 +298,14 @@ func (c *Checker) finishJSCtor(ctor *jsCtor) {
 		ctor.inst.WithProperty(name, types.NewUnionType(parts...))
 	}
 }
+
+// isJSInstance reports whether t is the instance type of a JavaScript
+// constructor function, which returns it when called without new.
+func (c *Checker) isJSInstance(t types.Type) bool {
+	for _, ctor := range c.jsCtors {
+		if t == types.Type(ctor.inst) {
+			return true
+		}
+	}
+	return false
+}

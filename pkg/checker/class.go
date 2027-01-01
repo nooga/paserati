@@ -2108,6 +2108,9 @@ func (c *Checker) initializedPropertyType(prop *parser.PropertyDefinition) types
 	if initType == nil {
 		return types.Any
 	}
+	if union, ok := initType.(*types.UnionType); ok && !prop.Readonly {
+		return c.rel.WidenFreshMembers(union)
+	}
 	if !prop.Readonly && isWideningInitializer(prop.Value) {
 		return c.rel.DeeplyWidenType(initType)
 	}
@@ -2115,6 +2118,9 @@ func (c *Checker) initializedPropertyType(prop *parser.PropertyDefinition) types
 		return c.rel.GetWidenedType(lit)
 	}
 	if !prop.Readonly {
+		if member, ok := initType.(*types.EnumMemberType); ok {
+			return types.WidenEnumMember(member)
+		}
 		initType = c.widenCallLiterals(prop.Value, initType)
 	}
 	return c.constLiteralType(prop.Value, initType)

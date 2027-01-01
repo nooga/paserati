@@ -1059,7 +1059,14 @@ func (c *Checker) checkObjectLiteral(node *parser.ObjectLiteral) {
 							// Don't add __proto__ itself as a property
 						} else {
 							fields[keyName] = valueType
-							preliminaryObjType.SetProperty(keyName, valueType)
+							thisMember := valueType
+							switch t := valueType.(type) { // what a method may assign to it
+							case *types.UnionType:
+								thisMember = c.rel.WidenFreshMembers(t)
+							case *types.EnumMemberType:
+								thisMember = types.WidenEnumMember(t)
+							}
+							preliminaryObjType.SetProperty(keyName, thisMember)
 						}
 					}
 				}
@@ -2473,7 +2480,7 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 		case *types.EnumType:
 			// Handle property access on enum types (enum member access)
 			if memberType, exists := obj.Members[propertyName]; exists {
-				resultType = memberType
+				resultType = memberType.AsFresh()
 				if checkerDebug {
 					debugPrintf("// [Checker MemberExpr] Found enum member '%s.%s': %s\n", obj.Name, propertyName, memberType.String())
 				}
@@ -2971,7 +2978,7 @@ func (c *Checker) checkIndexExpression(node *parser.IndexExpression) {
 			// Handle index access on enum types (reverse mapping for numeric enums)
 			// Check if this is a numeric index access
 			if member, isMember := base.Members[indexStringValue]; isIndexStringLiteral && isMember {
-				resultType = member // E["a"] is E.a
+				resultType = member.AsFresh() // E["a"] is E.a
 			} else if c.rel.IsAssignable(indexType, types.Number) {
 				// Allow reverse mapping for numeric indices (works for both numeric and heterogeneous enums)
 				resultType = types.String // Reverse mapping returns string member name
@@ -3245,8 +3252,34 @@ func (c *Checker) newThroughConstructSignatures(node *parser.NewExpression, ctor
 	if result == nil {
 		result = types.Any
 	}
+	if g, ok := ctor.(*types.GenericType); ok {
+		result = c.withoutOpenParameters(result, g)
+	}
 	node.SetComputedType(result)
 	return true
+}
+
+// withoutOpenParameters is t, a new instance of the class g, with unknown (or
+// the constraint) for each type parameter of g that nothing inferred.
+func (c *Checker) withoutOpenParameters(t types.Type, g *types.GenericType) types.Type {
+	var open map[string]types.Type
+	for _, tp := range g.TypeParameters {
+		if c.isTypeParameterInScope(tp) || !types.MentionsTypeParameter(t, tp) {
+			continue
+		}
+		fill := c.uninferredType(tp, &types.Signature{TypeParameters: g.TypeParameters}, open)
+		if fill == nil {
+			fill = types.Any // constrained by parameters that are open too
+		}
+		if open == nil {
+			open = map[string]types.Type{}
+		}
+		open[tp.Name] = fill
+	}
+	if open == nil {
+		return t
+	}
+	return c.substituteTypes(t, open)
 }
 
 // hasAbstractConstructSignature is tsc's check before `new`: some construct
@@ -4172,7 +4205,11 @@ func (c *Checker) checkYieldExpression(node *parser.YieldExpression) {
 
 			// An async generator also delegates to async iterables.
 			if c.inAsyncFunction {
-				if y, ok := c.asyncIterationYieldType(valueType); ok {
+				y, ok := c.asyncIterationYieldType(valueType)
+				if !ok {
+					y, ok = c.mixedIterationYieldType(valueType)
+				}
+				if ok {
 					yieldedType = y
 					goto setYieldedType
 				}
@@ -5160,6 +5197,27 @@ func (c *Checker) asyncIterationYieldType(t types.Type) (types.Type, bool) {
 		return y, true
 	}
 	return types.Any, true
+}
+
+// mixedIterationYieldType is what `yield*` of an async generator yields from t,
+// a union with async iterables and iterables. false when t is no such union.
+func (c *Checker) mixedIterationYieldType(t types.Type) (types.Type, bool) {
+	union, ok := t.(*types.UnionType)
+	if !ok {
+		return nil, false
+	}
+	yields := make([]types.Type, len(union.Types))
+	async := false
+	for i, m := range union.Types {
+		if y, ok := c.asyncIterationYieldType(m); ok {
+			yields[i], async = y, true
+		} else if c.isDefinitelyNotIterable(m) {
+			return nil, false
+		} else {
+			yields[i] = c.getSpreadElementType(m)
+		}
+	}
+	return types.NewUnionType(yields...), async
 }
 
 // isLibIterationType reports whether name is a lib generic whose first type

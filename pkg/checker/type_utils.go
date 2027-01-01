@@ -78,18 +78,23 @@ func (c *Checker) constLiteralType(initializer parser.Node, computed types.Type)
 	if !ok || !c.literalWidens(initializer, lt) {
 		return computed
 	}
-	w := &types.LiteralType{Value: lt.Value}
-	if c.wideningLiterals == nil {
-		c.wideningLiterals = map[*types.LiteralType]bool{}
+	return &types.LiteralType{Value: lt.Value, Fresh: true}
+}
+
+// isLiteralOrMember reports whether t is the type of one literal or of one
+// enum member, which a const declares as it is.
+func isLiteralOrMember(t types.Type) bool {
+	switch t.(type) {
+	case *types.LiteralType, *types.EnumMemberType:
+		return true
 	}
-	c.wideningLiterals[w] = true
-	return w
+	return false
 }
 
 // isWideningLiteral reports whether t is a const's widening literal type.
 func (c *Checker) isWideningLiteral(t types.Type) bool {
 	lt, ok := t.(*types.LiteralType)
-	return ok && c.wideningLiterals[lt]
+	return ok && lt.Fresh
 }
 
 // getBuiltinType looks up a builtin type by name in the global environment
