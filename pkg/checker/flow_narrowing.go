@@ -274,6 +274,15 @@ func (f *flowNarrowState) trackAnnotatedInit(c *Checker, name string, initType t
 	}
 }
 
+// visitHoisted visits a function or class declaration. It can be used before
+// the variables around it are assigned, so its body sees their declared types.
+func (c *Checker) visitHoisted(node parser.Node) {
+	overlay := c.flowNarrowOverlay
+	c.flowNarrowOverlay = nil
+	c.visit(node)
+	c.flowNarrowOverlay = overlay
+}
+
 // observeExpressionStatement is called once per top-level ExpressionStatement
 // in a straight-line sequence, wrapping the checker's normal visit of it.
 // A bare `name = expr` reassignment keeps narrowing alive (re-tracking with
@@ -282,6 +291,11 @@ func (f *flowNarrowState) trackAnnotatedInit(c *Checker, name string, initType t
 func (f *flowNarrowState) observeExpressionStatement(c *Checker, node *parser.ExpressionStatement) {
 	c.markUnusedResult(node.Expression)
 	defer c.applyAssertionNarrowing(node.Expression)
+	if _, isFunction := node.Expression.(*parser.FunctionLiteral); isFunction {
+		f.dropAssignedIn(node)
+		c.visitHoisted(node.Expression)
+		return
+	}
 	assign, isAssign := node.Expression.(*parser.AssignmentExpression)
 	if isAssign && (assign.Operator == "??=" || assign.Operator == "||=") {
 		if ident, isIdent := assign.Left.(*parser.Identifier); isIdent {
