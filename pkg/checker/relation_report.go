@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -324,7 +325,7 @@ func (c *Checker) findExcessProperty(expr parser.Expression, target types.Type) 
 			return nil
 		}
 		for _, o := range objs {
-			if len(o.GetEffectiveProperties()) == 0 && len(o.IndexSigs()) == 0 &&
+			if o.Instantiates != types.ThisTypeGeneric && len(o.GetEffectiveProperties()) == 0 && len(o.IndexSigs()) == 0 &&
 				len(o.CallSigs()) == 0 && len(o.ConstructSigs()) == 0 {
 				return nil // {} accepts anything
 			}
@@ -420,13 +421,21 @@ func (c *Checker) missingProperties(source, target types.Type) ([]string, bool) 
 	if source == types.NonPrimitive {
 		source = types.NewObjectType() // the apparent type of `object`
 	}
-	srcObj, ok := c.resolveStructural(source).(*types.ObjectType)
+	structural := c.resolveStructural(source)
+	srcObj, ok := structural.(*types.ObjectType)
+	isArray := isArrayCandidate(structural) || types.IsReadonlyArrayLike(structural)
+	if isArray {
+		srcObj, ok = types.NewObjectType(), true
+	}
 	if !ok {
 		return nil, false
 	}
 	tgtObj, ok := c.resolveStructural(target).(*types.ObjectType)
 	if !ok {
 		return nil, false
+	}
+	if isArray && types.ArrayHeritage(tgtObj) != nil {
+		return nil, false // the elements differ
 	}
 	// shouldReportUnmatchedPropertyError: a callable source without
 	// properties only focuses on the property when the target is callable too.
@@ -445,6 +454,9 @@ func (c *Checker) missingProperties(source, target types.Type) ([]string, bool) 
 			continue
 		}
 		if _, has := srcProps[name]; !has && c.rel.ObjectMember(name) == nil {
+			if isArray && (name == "length" || c.rel.PrototypeMethods("array", name) != nil) {
+				continue
+			}
 			if strings.HasPrefix(name, "__COMPUTED_PROPERTY__") || strings.HasPrefix(name, "@@symbol:") {
 				return nil, false // synthetic names of computed keys: no reliable report
 			}
@@ -994,9 +1006,16 @@ func (c *Checker) didYouMeanToCall(source, target types.Type) bool {
 // lacks: TS2561 when it is close to the name of one that target has.
 func (c *Checker) reportExcessProperty(ex *excessProperty, text string) {
 	if _, isIdent := ex.node.(*parser.Identifier); isIdent {
+		objs := c.targetObjects(ex.target)
+		_, isUnion := c.resolveStructural(ex.target).(*types.UnionType)
 		var names []string
-		for _, obj := range c.targetObjects(ex.target) {
-			names = append(names, c.memberNames(obj)...)
+		for _, obj := range objs {
+			for _, name := range c.memberNames(obj) {
+				// The properties of a union are those all of its members have.
+				if !isUnion || !slices.ContainsFunc(objs, func(o *types.ObjectType) bool { return !objectKnowsProperty(o, name) }) {
+					names = append(names, name)
+				}
+			}
 		}
 		if suggestion := getSpellingSuggestion(ex.name, names); suggestion != "" {
 			c.addErrorAtStart(ex.node, errors.TS2561, fmt.Sprintf(
