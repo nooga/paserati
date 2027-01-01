@@ -351,6 +351,10 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 	// Set computed type for the overall assignment expression (evaluates to RHS value)
 	node.SetComputedType(rhsType)
 	switch node.Operator {
+	case "=":
+		if c.strictNullChecks && isEmptyArrayLiteral(node.Value) {
+			node.SetComputedType(&types.ArrayType{ElementType: types.Never})
+		}
 	case "&&=", "||=", "??=":
 		// A logical assignment evaluates like the logical operator: the
 		// retained part of the old value or the assigned value.
