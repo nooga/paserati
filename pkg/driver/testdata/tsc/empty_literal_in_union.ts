@@ -1,0 +1,1 @@
+let v1: number[] | null = []; v1.push(1); v1 = []; v1.push(2); let v2: number[] | string[] = []; const v3 = v2; class K<T> { a: T[] | null = []; m(x: T) { this.a = []; this.a.push(x); let b: T[] | undefined = []; b.push(x); return b; } }

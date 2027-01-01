@@ -416,25 +416,36 @@ func tupleElementAt(t *types.TupleType, i int) types.Type {
 }
 
 // unionTupleMembers is the tuple types (readonly unwrapped) of a union
-// context whose members other than null and undefined are all tuples, or nil.
+// context whose members other than primitives are all tuples and arrays, or
+// nil. An array T[] is as the tuple [...T[]], and without a tuple beside it
+// there are none (tsc's inTupleContext).
 func unionTupleMembers(t types.Type) []*types.TupleType {
 	u, ok := t.(*types.UnionType)
 	if !ok {
 		return nil
 	}
 	var tuples []*types.TupleType
+	anyTuple := false
 	for _, m := range u.Types {
-		if m == types.Null || m == types.Undefined {
-			continue
-		}
 		if ro, isRO := m.(*types.ReadonlyType); isRO {
 			m = ro.InnerType
 		}
-		tt, isTuple := m.(*types.TupleType)
-		if !isTuple {
-			return nil
+		switch tt := m.(type) {
+		case *types.TupleType:
+			tuples, anyTuple = append(tuples, tt), true
+		case *types.ArrayType:
+			tuples = append(tuples, &types.TupleType{RestElementType: tt})
+		case *types.Primitive, *types.LiteralType:
+		default:
+			elem := iterableElementContext(m)
+			if elem == nil {
+				return nil
+			}
+			tuples = append(tuples, &types.TupleType{RestElementType: &types.ArrayType{ElementType: elem}})
 		}
-		tuples = append(tuples, tt)
+	}
+	if !anyTuple {
+		return nil
 	}
 	return tuples
 }
