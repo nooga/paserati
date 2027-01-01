@@ -3,6 +3,8 @@ package builtins
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net/http"
@@ -23,8 +25,7 @@ const PriorityFetch = 200 // After most builtins
 // headers to arrive before failing with a network error; it does not bound
 // reading the body afterward (see doFetchRequestWithContext). Defaults to
 // 30s. A host embedding this engine may set this (before any fetch() call -
-// it is read fresh per-request but not synchronized against concurrent
-// in-flight requests) to match its own configurable timeout, or to 0 to
+// it is read fresh per-request, on the VM's goroutine) to match its own configurable timeout, or to 0 to
 // disable the timeout entirely (#290).
 var FetchResponseHeaderTimeout = 30 * time.Second
 
@@ -37,6 +38,40 @@ var FetchResponseHeaderTimeout = 30 * time.Second
 // may override it (e.g. to force a specific proxy, or nil to disable
 // proxying) before any fetch() call (#290).
 var FetchProxy func(*http.Request) (*url.URL, error) = http.ProxyFromEnvironment
+
+// FetchRootCAs, if set, chooses the certificate authorities an https:
+// fetch() accepts. It is asked once per request, on the VM's goroutine just
+// before the request starts, so a host may answer differently for each VM
+// and change its answer while scripts run; redirects of one request share
+// the answer. Nothing is reused between requests, so an earlier, successful
+// handshake cannot stand in for a check against the current list.
+//
+// Returning nil, like leaving FetchRootCAs nil, means the system's store.
+// The returned pool replaces that store rather than adding to it: an empty
+// pool (x509.NewCertPool()) refuses every server, and a host that wants
+// both starts from x509.SystemCertPool(). The pool is copied, so the host may
+// go on changing it.
+//
+// It is deliberately a list of authorities and not a *tls.Config: the chain,
+// the validity period and the host name are always checked (#822).
+var FetchRootCAs func(vmInstance *vm.VM) *x509.CertPool
+
+// fetchTransport builds the transport of one request, from the settings as
+// they are now. Call it on the VM's goroutine.
+func fetchTransport(vmInstance *vm.VM) *http.Transport {
+	transport := &http.Transport{
+		Proxy:                 FetchProxy,
+		ResponseHeaderTimeout: FetchResponseHeaderTimeout,
+	}
+	if FetchRootCAs != nil {
+		if roots := FetchRootCAs(vmInstance); roots != nil {
+			transport.TLSClientConfig = &tls.Config{RootCAs: roots.Clone()}
+			// A transport with its own TLS settings is HTTP/1 only unless asked.
+			transport.ForceAttemptHTTP2 = true
+		}
+	}
+	return transport
+}
 
 type FetchInitializer struct{}
 
@@ -263,10 +298,11 @@ func (f *FetchInitializer) InitRuntime(ctx *RuntimeContext) error {
 			if request.body != nil {
 				body = bytes.NewReader(data)
 			}
+			transport := fetchTransport(vmInstance)
 			// Mark that we're starting an external async operation
 			rt.BeginExternalOp()
 			go func() {
-				err := doFetchRequestWithContext(ctx, cancel, rt, vmInstance, promiseObj, responseClass, request, body)
+				err := doFetchRequestWithContext(ctx, cancel, rt, vmInstance, transport, promiseObj, responseClass, request, body)
 
 				if err != nil {
 					// Classify by the error type doFetchRequestWithContext
@@ -415,7 +451,7 @@ func blobTypeFromContentType(contentType string) string {
 // and reading the signal here would race with abort(). A signal that was
 // already aborted is caught before the goroutine starts, and a later abort
 // cancels ctx (#374).
-func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, rt runtime.AsyncRuntime, vmInstance *vm.VM, promiseObj *vm.PromiseObject, responses *webClass[*FetchResponse], request *FetchRequest, body io.Reader) error {
+func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, rt runtime.AsyncRuntime, vmInstance *vm.VM, transport *http.Transport, promiseObj *vm.PromiseObject, responses *webClass[*FetchResponse], request *FetchRequest, body io.Reader) error {
 	// Track if we were redirected
 	redirected := false
 
@@ -423,10 +459,7 @@ func doFetchRequestWithContext(ctx context.Context, cancel context.CancelFunc, r
 	// on reading the body afterward - a real (e.g. SSE) stream can run far
 	// longer than 30s and must not be killed mid-read (#205).
 	client := &http.Client{
-		Transport: &http.Transport{
-			Proxy:                 FetchProxy,
-			ResponseHeaderTimeout: FetchResponseHeaderTimeout,
-		},
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 0 {
 				redirected = true
