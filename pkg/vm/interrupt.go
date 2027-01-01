@@ -20,11 +20,10 @@ import "sync"
 // The run loop has one flag to test for this and for Cancel.
 
 type interruptScope struct {
-	err     error // set once triggered
-	value   Value // what is thrown for err, made on the VM's goroutine
-	made    bool
-	realm   *Realm
-	pending asyncGenPending
+	err   error // set once triggered
+	value Value // what is thrown for err, made on the VM's goroutine
+	made  bool
+	realm *Realm
 }
 
 type interrupts struct {
@@ -77,7 +76,7 @@ func (in *interrupts) active() bool {
 // outer one's error. Regular expression matching is not interruptible.
 func (vm *VM) PushInterrupt() (interrupt func(err error), pop func() error) {
 	in := &vm.interrupts
-	s := &interruptScope{realm: vm.currentRealm, pending: asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}}
+	s := &interruptScope{realm: vm.currentRealm}
 	in.mu.Lock()
 	in.scopes = append(in.scopes, s)
 	depth := len(in.scopes)
@@ -110,10 +109,6 @@ func (vm *VM) PushInterrupt() (interrupt func(err error), pop func() error) {
 		}
 		vm.halt.Store(halt)
 		in.mu.Unlock()
-		if s.err != nil {
-			// The run may have been stopped inside a finally block.
-			vm.pendingAction, vm.pendingValue, vm.finallyDepth = s.pending.action, s.pending.value, s.pending.finallyDepth
-		}
 		return s.err
 	}
 	return interrupt, pop

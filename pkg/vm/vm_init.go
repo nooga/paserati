@@ -2959,26 +2959,17 @@ func (vm *VM) executeUserFunctionSafe(fn Value, thisValue Value, args []Value) (
 
 // ExecuteGenerator is the public interface for generator execution
 func (vm *VM) ExecuteGenerator(genObj *GeneratorObject, sentValue Value) (Value, error) {
-	caller := vm.enterGeneratorBody(genObj)
-	result, err := vm.executeGenerator(genObj, sentValue)
-	vm.leaveGeneratorBody(genObj, caller, err)
-	return result, err
+	return vm.executeGenerator(genObj, sentValue)
 }
 
 // ExecuteGeneratorWithException is the public interface for generator execution with exception injection
 func (vm *VM) ExecuteGeneratorWithException(genObj *GeneratorObject, exception Value) (Value, error) {
-	caller := vm.enterGeneratorBody(genObj)
-	result, err := vm.executeGeneratorWithException(genObj, exception)
-	vm.leaveGeneratorBody(genObj, caller, err)
-	return result, err
+	return vm.executeGeneratorWithException(genObj, exception)
 }
 
 // ExecuteGeneratorWithReturn is the public interface for generator execution with return completion
 func (vm *VM) ExecuteGeneratorWithReturn(genObj *GeneratorObject, returnValue Value) (Value, error) {
-	caller := vm.enterGeneratorBody(genObj)
-	result, err := vm.resumeGeneratorWithReturn(genObj, returnValue)
-	vm.leaveGeneratorBody(genObj, caller, err)
-	return result, err
+	return vm.resumeGeneratorWithReturn(genObj, returnValue)
 }
 
 // NewExceptionError creates an ExceptionError from a VM Value for use in builtins.

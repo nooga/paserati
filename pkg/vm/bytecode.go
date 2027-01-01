@@ -62,12 +62,13 @@ const (
 	OpExponent  OpCode = 32 // Rx Ry Rz: Rx = Ry ** Rz (Assuming next available number)
 
 	// Function/Call related
-	OpCall           OpCode = 20  // Rx FuncReg ArgCount: Call function in FuncReg with ArgCount args, result in Rx
-	OpReturn         OpCode = 21  // Rx: Return value from register Rx.
-	OpNew            OpCode = 45  // Rx ConstructorReg ArgCount Flags: Create new instance, Flags bit0=inherit new.target
-	OpSpreadNew      OpCode = 83  // Rx ConstructorReg SpreadArgReg Flags: Create new instance, Flags bit0=inherit new.target
-	OpTailCall       OpCode = 109 // Rx FuncReg ArgCount: Tail call (frame reuse)
-	OpTailCallMethod OpCode = 110 // Rx FuncReg ThisReg ArgCount: Tail call method (frame reuse with this)
+	OpCall                     OpCode = 20  // Rx FuncReg ArgCount: Call function in FuncReg with ArgCount args, result in Rx
+	OpReturn                   OpCode = 21  // Rx: Return value from register Rx.
+	OpNew                      OpCode = 45  // Rx ConstructorReg ArgCount Flags: Create new instance, Flags bit0=inherit new.target
+	OpSpreadNew                OpCode = 83  // Rx ConstructorReg SpreadArgReg Flags: Create new instance, Flags bit0=inherit new.target
+	OpAsyncIteratorCloseFailed OpCode = 108 // ErrorReg KindReg ValueReg: awaiting a for-await iterator's return() threw; a pending throw wins over it
+	OpTailCall                 OpCode = 109 // Rx FuncReg ArgCount: Tail call (frame reuse)
+	OpTailCallMethod           OpCode = 110 // Rx FuncReg ThisReg ArgCount: Tail call method (frame reuse with this)
 
 	// Closure related
 	OpClosure         OpCode = 22 // Rx FuncConstIdx UpvalueCount [IsLocal1 Index1 IsLocal2 Index2 ...]: Create closure for function Const[FuncConstIdx] with UpvalueCount upvalues, store in Rx.
@@ -135,9 +136,9 @@ const (
 	OpLoadUninitialized              OpCode = 139 // Rx: Load TDZ uninitialized marker into register Rx (for let/const before initialization)
 	OpCheckUninitialized             OpCode = 141 // Rx: Check if register Rx is uninitialized (TDZ), throw ReferenceError if so. Self-rewrites to OpNop on success.
 	OpCloseUpvalue                   OpCode = 142 // Rx: Close any open upvalue pointing to register Rx (for per-iteration bindings in for loops)
-	OpIteratorCleanupAbrupt          OpCode = 143 // IteratorReg: Call iterator.return() with error suppression (for exception cleanup per ECMAScript IteratorClose with throw completion)
-	OpAsyncIteratorCleanupAbrupt     OpCode = 220 // IteratorReg ResultReg FlagReg: OpIteratorCleanupAbrupt for for-await; leaves return()'s result to await in ResultReg (FlagReg: whether to await)
-	OpIteratorCleanupAbruptIfNotDone OpCode = 155 // IteratorReg DoneReg: Only call iterator.return() if done is false (per spec: don't close if iteration itself threw)
+	OpIteratorCleanupAbrupt          OpCode = 143 // IteratorReg KindReg ValueReg: Call iterator.return() with error suppression (for exception cleanup per ECMAScript IteratorClose with throw completion)
+	OpAsyncIteratorCleanupAbrupt     OpCode = 220 // IteratorReg ResultReg FlagReg KindReg ValueReg: OpIteratorCleanupAbrupt for for-await; leaves return()'s result to await in ResultReg (FlagReg: whether to await)
+	OpIteratorCleanupAbruptIfNotDone OpCode = 155 // IteratorReg DoneReg KindReg ValueReg: Only call iterator.return() if done is false (per spec: don't close if iteration itself threw)
 	OpDefineMethodComputed           OpCode = 116 // ObjReg ValueReg KeyReg: Define non-enumerable method on object with computed key (sets [[HomeObject]])
 	OpDefineMethodEnumerable         OpCode = 117 // ObjReg ValueReg NameIdx(16bit): Define enumerable method on object (for object literals, sets [[HomeObject]])
 	OpDefineMethodComputedEnumerable OpCode = 122 // ObjReg ValueReg KeyReg: Define enumerable method on object with computed key (sets [[HomeObject]], for object literals)
@@ -293,14 +294,10 @@ const (
 	OpThrow OpCode = 65 // Rx: Throw exception in register Rx
 	// --- END Exception Handling ---
 
-	// --- Phase 4a: Return in Finally ---
-	OpReturnFinally OpCode = 66 // Rx: Return value from register Rx (finally context)
-	// --- END Phase 4a ---
-
-	// --- Phase 4a: Handle Pending Actions ---
-	OpHandlePending OpCode = 67  // Handle pending actions after finally block
-	OpPushBreak     OpCode = 107 // TargetPC(32): Push break completion for try-finally
-	OpPushContinue  OpCode = 108 // TargetPC(32): Push continue completion for try-finally
+	// --- Finally blocks (see finally.go) ---
+	OpReturnFinally OpCode = 66  // Rx: return Rx through the finally blocks around it
+	OpHandlePending OpCode = 67  // KindReg ValueReg: go on with a completion at the end of a finally block
+	OpEnterFinally  OpCode = 107 // KindReg ValueReg Offset(32bit): run the finally block at Offset, then go on here
 	// --- END Phase 4a ---
 
 	// --- Module System ---
@@ -351,7 +348,7 @@ const (
 	// generator driver runs the delegation over the iterator in IterReg
 	// (next method in NextReg) and resumes the body with the result, or with
 	// a throw/return completion, storing a normal result in OutputReg.
-	OpAsyncYieldStar OpCode = 181 // OutputReg IterReg NextReg
+	OpAsyncYieldStar          OpCode = 181 // OutputReg IterReg NextReg
 	OpCreateDeferredNamespace OpCode = 182 // Rx ModulePathIdx: the module's deferred (import defer) namespace, store in Rx
 	// OpTruncateWith drops the current frame's with objects beyond the first
 	// N, for control leaving `with` bodies by break/continue or exception.
@@ -589,6 +586,8 @@ func (op OpCode) String() string {
 		return "OpIteratorCleanupAbrupt"
 	case OpAsyncIteratorCleanupAbrupt:
 		return "OpAsyncIteratorCleanupAbrupt"
+	case OpAsyncIteratorCloseFailed:
+		return "OpAsyncIteratorCloseFailed"
 	case OpIteratorCleanupAbruptIfNotDone:
 		return "OpIteratorCleanupAbruptIfNotDone"
 	case OpValidateSuperclass:
@@ -694,10 +693,8 @@ func (op OpCode) String() string {
 	// --- Phase 4a: Handle Pending Actions ---
 	case OpHandlePending:
 		return "OpHandlePending"
-	case OpPushBreak:
-		return "OpPushBreak"
-	case OpPushContinue:
-		return "OpPushContinue"
+	case OpEnterFinally:
+		return "OpEnterFinally"
 	// --- END Phase 4a ---
 
 	// --- Module System ---
@@ -810,11 +807,11 @@ type ExceptionHandler struct {
 	TryStart          int  // PC where try block starts (inclusive)
 	TryEnd            int  // PC where try block ends (exclusive)
 	HandlerPC         int  // Where to jump when exception caught
-	CatchReg          int  // Register to store exception (-1 if finally only)
+	CatchReg          int  // Register for the exception; for the other kinds of handler, the value of the completion (see finally.go)
 	IsCatch           bool // true for catch, false for finally
 	IsFinally         bool // true for finally blocks (Phase 3)
-	IsIteratorCleanup bool // true for for-of iterator cleanup (only triggered by exceptions, not returns)
-	FinallyReg        int  // Register to store pending action/value (-1 if not needed)
+	IsIteratorCleanup bool // true for the handlers that close an iterator on a throw or a return
+	FinallyReg        int  // Register for the kind of the completion (-1 for catch)
 }
 
 // PrivateMemberKindVM is the VM's representation of private member kinds.
@@ -999,8 +996,8 @@ type Chunk struct {
 	// import has here, where that is not the export's name.
 	ImportNames map[int]string
 	// Constant deduplication caches for O(1) lookup (avoids O(n) linear search)
-	stringConstCache map[string]uint16  // Cache for string constants
-	intConstCache    map[int64]uint16   // Cache for integer constants
+	stringConstCache map[string]uint16 // Cache for string constants
+	intConstCache    map[int64]uint16  // Cache for integer constants
 	// floatConstCache is keyed by the constant's raw IEEE-754 bit pattern,
 	// not the float64 itself: Go's built-in float equality (and so its map
 	// key equality) treats +0.0 == -0.0 as true and NaN == NaN as always
@@ -1375,11 +1372,11 @@ func (c *Chunk) disassembleInstruction(builder *strings.Builder, offset int) int
 		return offset + 1 // OpNop has no operands
 	case OpLoadConst:
 		return c.registerConstantInstruction(builder, instruction.String(), offset, true)
-	case OpLoadNull, OpLoadUndefined, OpLoadTrue, OpLoadFalse, OpReturn, OpMakeEmptyObject, OpLoadUninitialized, OpCheckUninitialized, OpCloseUpvalue, OpIteratorCleanupAbrupt, OpValidateSuperclass:
+	case OpLoadNull, OpLoadUndefined, OpLoadTrue, OpLoadFalse, OpReturn, OpMakeEmptyObject, OpLoadUninitialized, OpCheckUninitialized, OpCloseUpvalue, OpValidateSuperclass:
 		return c.registerInstruction(builder, instruction.String(), offset) // Rx
 	case OpMakeAddInitializer, OpRunInitializers:
 		return c.registerRegisterInstruction(builder, instruction.String(), offset) // Rx Ry
-	case OpNegate, OpNot, OpTypeof, OpToNumber, OpToNumeric, OpLoadNumericOne, OpBitwiseNot, OpGetLength, OpIsNull, OpIsUndefined, OpIsNullish, OpIteratorCleanupAbruptIfNotDone,
+	case OpNegate, OpNot, OpTypeof, OpToNumber, OpToNumeric, OpLoadNumericOne, OpBitwiseNot, OpGetLength, OpIsNull, OpIsUndefined, OpIsNullish, OpHandlePending,
 		OpIncPre, OpIncPost, OpDecPre, OpDecPost:
 		return c.registerRegisterInstruction(builder, instruction.String(), offset) // Rx, Ry
 	case OpMove:
@@ -1389,10 +1386,10 @@ func (c *Chunk) disassembleInstruction(builder *strings.Builder, offset int) int
 		OpIn, OpInstanceof,
 		OpBitwiseAnd, OpBitwiseOr, OpBitwiseXor,
 		OpShiftLeft, OpShiftRight, OpUnsignedShiftRight,
-		OpIterFastCheck, OpAsyncIteratorCleanupAbrupt:
+		OpIterFastCheck, OpIteratorCleanupAbrupt:
 		return c.registerRegisterRegisterInstruction(builder, instruction.String(), offset) // Rx, Ry, Rz
 
-	case OpFastIterNext:
+	case OpFastIterNext, OpIteratorCleanupAbruptIfNotDone:
 		return c.registerRegisterRegisterRegisterInstruction(builder, instruction.String(), offset) // Rx, Ry, Rz, Rw
 
 	case OpArrayDestructFastCheck:
@@ -1591,13 +1588,18 @@ func (c *Chunk) disassembleInstruction(builder *strings.Builder, offset int) int
 		return c.registerInstruction(builder, instruction.String(), offset) // Rx
 	// --- END Phase 4a ---
 
-	// --- Phase 4a: Handle Pending Actions Disassembly ---
-	case OpHandlePending:
-		return c.simpleInstruction(builder, instruction.String(), offset) // No operands
-	case OpPushBreak, OpPushContinue:
-		// Format: OpPushBreak/Continue(1) + TargetOffset(4 bytes, 32-bit signed) - see #482
-		return c.pushCompletionInstruction(builder, instruction.String(), offset)
-	// --- END Phase 4a ---
+	case OpAsyncIteratorCleanupAbrupt:
+		if offset+5 >= len(c.Code) {
+			builder.WriteString(fmt.Sprintf("%s (missing operands)\n", instruction))
+			return offset + 1
+		}
+		r := c.Code[offset+1 : offset+6]
+		builder.WriteString(fmt.Sprintf("%-16s R%d, R%d, R%d, R%d, R%d\n", instruction, r[0], r[1], r[2], r[3], r[4]))
+		return offset + 6
+	case OpAsyncIteratorCloseFailed:
+		return c.registerRegisterRegisterInstruction(builder, instruction.String(), offset)
+	case OpEnterFinally:
+		return c.enterFinallyInstruction(builder, offset)
 
 	// --- Module System ---
 	case OpEvalModule:
@@ -2004,22 +2006,18 @@ func (c *Chunk) deleteWithPropertyInstruction(builder *strings.Builder, name str
 	return offset + 5 // opcode + reg + 2 byte idx + fallback
 }
 
-// constantInstruction16 handles OpCode ConstIdx(16bit) - for instructions that only take a constant index
-// pushCompletionInstruction disassembles OpPushBreak/OpPushContinue: OpCode(1)
-// + TargetOffset(4 bytes, 32-bit signed), relative to the position right after
-// the offset (see the VM's OpPushBreak/OpPushContinue handlers for the same
-// arithmetic used at runtime).
-func (c *Chunk) pushCompletionInstruction(builder *strings.Builder, name string, offset int) int {
-	if offset+4 >= len(c.Code) {
-		builder.WriteString(fmt.Sprintf("%s (missing operands)\n", name))
+func (c *Chunk) enterFinallyInstruction(builder *strings.Builder, offset int) int {
+	end := offset + 7 // OpCode + 2 registers + 32-bit offset
+	if end > len(c.Code) {
+		builder.WriteString("OpEnterFinally (missing operands)\n")
 		return offset + 1
 	}
-	targetOffset := readInt32BE(c.Code[offset+1 : offset+5])
-	targetPC := offset + 5 + int(targetOffset)
-	builder.WriteString(fmt.Sprintf("%-16s %d (to %04d)\n", name, targetOffset, targetPC))
-	return offset + 5 // Opcode + 4 bytes for offset
+	jump := int(readInt32BE(c.Code[offset+3 : end]))
+	builder.WriteString(fmt.Sprintf("%-16s R%d, R%d, %d (to %04d)\n", OpEnterFinally, c.Code[offset+1], c.Code[offset+2], jump, end+jump))
+	return end
 }
 
+// constantInstruction16 handles OpCode ConstIdx(16bit) - for instructions that only take a constant index
 func (c *Chunk) constantInstruction16(builder *strings.Builder, name string, offset int) int {
 	if offset+2 >= len(c.Code) {
 		builder.WriteString(fmt.Sprintf("%s (missing operands)\n", name))

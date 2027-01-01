@@ -60,16 +60,11 @@ type PromiseObject struct {
 	RejectReactions  []PromiseReaction
 
 	// For async functions: suspended execution state
-	Frame     *SuspendedFrame // Execution frame (nil if not an async function promise)
-	Function  Value           // The async function (for resumption)
-	ThisValue Value           // The 'this' value when async function was called
-	// asyncPending is the body's own pending completion (a throw or return
-	// waiting for the finally block it is suspended in), stashed at await and
-	// put back on resume - see enterAsyncBody.
-	asyncPending asyncGenPending
-
-	prototype  Value        // Per-instance [[Prototype]] override for subclassing; Undefined = intrinsic
-	Properties *PlainObject // User-defined properties on the Promise object (e.g. `class X extends Promise { constructor() { super(...); this.foo = 1; } }`)
+	Frame      *SuspendedFrame // Execution frame (nil if not an async function promise)
+	Function   Value           // The async function (for resumption)
+	ThisValue  Value           // The 'this' value when async function was called
+	prototype  Value           // Per-instance [[Prototype]] override for subclassing; Undefined = intrinsic
+	Properties *PlainObject    // User-defined properties on the Promise object (e.g. `class X extends Promise { constructor() { super(...); this.foo = 1; } }`)
 }
 
 func (p *PromiseObject) GetPrototype() Value  { return p.prototype }

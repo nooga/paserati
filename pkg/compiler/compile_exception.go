@@ -35,387 +35,185 @@ func (c *Compiler) predefineBlockLexicals(stmts []parser.Statement) {
 	}
 }
 
-// compileTryStatement compiles a try/catch/finally statement (Phase 3 design)
+// compileTryStatement compiles a try/catch/finally statement.
+//
+//	    try block
+//	    jump done          (without finally; else to normal)
+//	    catch block
+//	normal:
+//	    kind = undefined
+//	finally:
+//	    finally block
+//	    handle pending (kind, value)
+//	done:
 func (c *Compiler) compileTryStatement(node *parser.TryStatement, hint Register) (Register, errors.PaseratiError) {
+	line := node.Token.Line
 	tryStart := len(c.chunk.Code)
 	tryWithDepth, tryWithCount := c.currentFuncWithDepth, c.currentFuncWithCount
 
-	// Note: tryDepth is only incremented during the try body, NOT catch/finally
-	// This allows tail call optimization in catch and finally blocks per ECMAScript spec
-
-	// Track finally depth for return statement handling
-	// Also push a FinallyContext so break/continue/return know where to jump
-	var finallyCtx *FinallyContext
+	ctx := &TryContext{LoopDepth: len(c.loopContextStack), KindReg: BadRegister, ValueReg: BadRegister}
 	if node.FinallyBlock != nil {
-		c.tryFinallyDepth++
-		// Push finally context with placeholder PC (will be filled in later)
-		finallyCtx = &FinallyContext{
-			FinallyPC:                 -1, // Placeholder, will be set when compiling finally block
-			JumpToFinallyPlaceholders: make([]int, 0),
-			LoopStackDepthAtCreation:  len(c.loopContextStack), // Record current loop depth
-			WithDepth:                 c.currentFuncWithDepth,
-		}
-		c.finallyContextStack = append(c.finallyContextStack, finallyCtx)
-		defer func() {
-			c.tryFinallyDepth--
-			// Pop finally context
-			c.finallyContextStack = c.finallyContextStack[:len(c.finallyContextStack)-1]
-		}()
+		// Allocated before the blocks are compiled, since a throw, return or
+		// break anywhere in them writes these registers.
+		ctx.KindReg, ctx.ValueReg = c.regAlloc.Alloc(), c.regAlloc.Alloc()
+		defer c.regAlloc.Free(ctx.KindReg)
+		defer c.regAlloc.Free(ctx.ValueReg)
 	}
+	tries := len(c.tryContextStack)
+	c.tryContextStack = append(c.tryContextStack, ctx)
+	defer func() { c.tryContextStack = c.tryContextStack[:tries] }()
 
-	// Per ECMAScript spec, try statement completion value is undefined if the block is empty
-	// or the last statement doesn't produce a value. Load undefined as the default.
-	c.emitLoadUndefined(hint, node.Token.Line)
+	// The statement's value is undefined if the block has none.
+	c.emitLoadUndefined(hint, line)
 
-	// Compile try body - we need to track completion values from statements
-	// instead of using the block compilation which discards them
-	// Also need to preserve block scoping for let/const declarations
 	if node.Body != nil {
-		// Create enclosed scope for the try block (like BlockStatement does)
-		previousSymbolTable := c.currentSymbolTable
-		c.currentSymbolTable = NewEnclosedSymbolTable(previousSymbolTable)
-
-		// Pre-define let/const variables in the block scope
-		c.predefineBlockLexicals(node.Body.Statements)
-
-		// Increment tryDepth only for the try body - not for catch/finally
-		// This allows TCO in catch/finally blocks per ECMAScript spec
+		// No tail calls in the try block: its handlers must stay active.
 		c.tryDepth++
-
-		// Compile statements
-		for _, stmt := range node.Body.Statements {
-			stmtReg, err := c.compileNode(stmt, hint)
-			if err != nil {
-				c.tryDepth--
-				c.currentSymbolTable = previousSymbolTable
-				return BadRegister, err
-			}
-			// If the statement produced a value (expression statement), it's in hint
-			// If not (declaration, etc.), hint still has the previous value or undefined
-			if stmtReg != BadRegister && stmtReg != hint {
-				// Move the result to hint if it ended up in a different register
-				c.emitMove(hint, stmtReg, node.Token.Line)
-			}
-		}
-
-		// Decrement tryDepth after try body - catch/finally can now use TCO
+		err := c.compileTryBlock(node.Body.Statements, nil, hint, line)
 		c.tryDepth--
-
-		// Restore previous scope
-		c.currentSymbolTable = previousSymbolTable
+		if err != nil {
+			return BadRegister, err
+		}
 	}
 
-	// Strategy: If finally exists, ALL exits must go through it
-	var finallyPC int
-	var catchAfterJump int
-	var normalExitJump int
+	normalExit := c.emitPlaceholderJump(vm.OpJump, 0, line)
+	tryEnd := len(c.chunk.Code)
 
-	if node.FinallyBlock != nil {
-		// With finally: try → catch (if present) → finally → continue
-		normalExitJump = c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-		tryEnd := len(c.chunk.Code)
-
-		// Compile catch if present
-		if node.CatchClause != nil {
-			catchPC := len(c.chunk.Code)
-			c.emitWithTruncate(tryWithDepth, tryWithCount, node.Token.Line)
-
-			// Allocate register for exception
-			catchReg := c.regAlloc.Alloc()
-			defer c.regAlloc.Free(catchReg)
-
-			if node.CatchClause.Parameter != nil {
-				// Create an enclosed scope for the catch parameter
-				// This ensures the catch parameter shadows (but doesn't replace) any outer variable with the same name
-				previousSymbolTable := c.currentSymbolTable
-				c.currentSymbolTable = NewEnclosedSymbolTable(previousSymbolTable)
-
-				// Define catch parameter in the catch scope
-				switch param := node.CatchClause.Parameter.(type) {
-				case *parser.Identifier:
-					// In strict mode, 'eval' and 'arguments' cannot be used as catch parameter names
-					if c.chunk.IsStrict && (param.Value == "eval" || param.Value == "arguments") {
-						c.currentSymbolTable = previousSymbolTable
-						return BadRegister, NewCompileError(node, fmt.Sprintf("Unexpected %s in strict mode", param.Value))
-					}
-					c.currentSymbolTable.Define(param.Value, catchReg)
-				case *parser.ArrayParameterPattern:
-					// Convert ArrayParameterPattern to ArrayDestructuringDeclaration
-					decl := &parser.ArrayDestructuringDeclaration{
-						Token:    param.Token,
-						IsConst:  false, // catch parameters are not const
-						Elements: param.Elements,
-						Value:    nil, // value already in catchReg
-					}
-					// Use iterator protocol for array destructuring in catch parameters
-					// This is required for ECMAScript compliance - calling Symbol.iterator on the value
-					if err := c.compileArrayDestructuringIteratorPath(decl, false, catchReg, node.Token.Line); err != nil {
-						c.currentSymbolTable = previousSymbolTable
-						return BadRegister, err
-					}
-				case *parser.ObjectParameterPattern:
-					// Convert ObjectParameterPattern to ObjectDestructuringDeclaration
-					decl := &parser.ObjectDestructuringDeclaration{
-						Token:        param.Token,
-						IsConst:      false, // catch parameters are not const
-						Properties:   param.Properties,
-						RestProperty: param.RestProperty,
-						Value:        nil, // value already in catchReg
-					}
-					if err := c.compileObjectDestructuringDeclarationWithValueReg(decl, false, catchReg, node.Token.Line); err != nil {
-						c.currentSymbolTable = previousSymbolTable
-						return BadRegister, err
-					}
-				default:
-					c.currentSymbolTable = previousSymbolTable
-					return BadRegister, NewCompileError(node, fmt.Sprintf("unexpected catch parameter type: %T", param))
-				}
-
-				// Pre-define let/const in the catch scope before compiling statements
-				c.predefineBlockLexicals(node.CatchClause.Body.Statements)
-
-				// Compile catch body - track completion value in hint
-				for _, stmt := range node.CatchClause.Body.Statements {
-					stmtReg, err := c.compileNode(stmt, hint)
-					if err != nil {
-						c.currentSymbolTable = previousSymbolTable
-						return BadRegister, err
-					}
-					if stmtReg != BadRegister && stmtReg != hint {
-						c.emitMove(hint, stmtReg, node.Token.Line)
-					}
-				}
-
-				// Restore the previous symbol table
-				c.currentSymbolTable = previousSymbolTable
-			} else {
-				// Catch without parameter (ES2019+) - still need enclosed scope for block scoping
-				catchScopePrev := c.currentSymbolTable
-				c.currentSymbolTable = NewEnclosedSymbolTable(catchScopePrev)
-
-				// Pre-define let/const in the catch scope
-				c.predefineBlockLexicals(node.CatchClause.Body.Statements)
-
-				// Compile catch body
-				for _, stmt := range node.CatchClause.Body.Statements {
-					stmtReg, err := c.compileNode(stmt, hint)
-					if err != nil {
-						c.currentSymbolTable = catchScopePrev
-						return BadRegister, err
-					}
-					if stmtReg != BadRegister && stmtReg != hint {
-						c.emitMove(hint, stmtReg, node.Token.Line)
-					}
-				}
-
-				// Restore scope
-				c.currentSymbolTable = catchScopePrev
-			}
-
-			// After catch, jump to finally
-			catchAfterJump = c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-
-			// Add catch handler to exception table
-			catchHandler := vm.ExceptionHandler{
-				TryStart:   tryStart,
-				TryEnd:     tryEnd,
-				HandlerPC:  catchPC,
-				CatchReg:   int(catchReg),
-				IsCatch:    true,
-				IsFinally:  false,
-				FinallyReg: -1,
-			}
-			c.chunk.ExceptionTable = append(c.chunk.ExceptionTable, catchHandler)
+	if node.CatchClause != nil {
+		if !ctx.hasFinally() {
+			c.tryContextStack = c.tryContextStack[:tries]
 		}
+		left := ctx.Left
+		catchPC := len(c.chunk.Code)
+		c.emitWithTruncate(tryWithDepth, tryWithCount, line)
 
-		// Compile finally block
-		finallyPC = len(c.chunk.Code)
-		c.emitWithTruncate(tryWithDepth, tryWithCount, node.Token.Line)
-
-		// Update the FinallyContext with the actual finally block PC
-		if finallyCtx != nil {
-			finallyCtx.FinallyPC = finallyPC
-			// Patch all jumps from break/continue/return statements to point to finally
-			for _, placeholderPos := range finallyCtx.JumpToFinallyPlaceholders {
-				// Use the existing patch logic which calculates the offset
-				// to patch the jump to the finallyPC
-				c.patchJumpToTarget(placeholderPos, finallyPC)
-			}
-		}
-
-		// Patch jumps to finally BEFORE compiling the finally block
-		c.patchJump(normalExitJump)
-		if catchAfterJump != 0 {
-			c.patchJump(catchAfterJump)
-		}
-
-		// Set finally block context before compilation
-		prevInFinally := c.inFinallyBlock
-		c.inFinallyBlock = true
-
-		// Per ECMAScript spec:
-		// - If finally completes normally, the try/catch completion value is used
-		// - If finally completes abnormally (break/continue/return/throw), the finally's
-		//   completion value (with UpdateEmpty applied) becomes the result
-		//
-		// Save try/catch completion value, then initialize hint to undefined for finally's
-		// own statement list evaluation (UpdateEmpty semantics).
-		tryCatchValueReg := c.regAlloc.Alloc()
-		c.emitMove(tryCatchValueReg, hint, node.Token.Line)
-		c.emitLoadUndefined(hint, node.Token.Line)
-
-		// Compile finally block with hint for its own completion tracking
-		_, err := c.compileNode(node.FinallyBlock, hint)
-		c.inFinallyBlock = prevInFinally // Restore previous context
-
-		if err != nil {
-			c.regAlloc.Free(tryCatchValueReg)
+		catchReg := c.regAlloc.Alloc()
+		defer c.regAlloc.Free(catchReg)
+		bind := func() errors.PaseratiError { return c.bindCatchParameter(node, catchReg) }
+		if err := c.compileTryBlock(node.CatchClause.Body.Statements, bind, hint, line); err != nil {
 			return BadRegister, err
 		}
 
-		// If we reach here, finally completed normally (no break/continue/return/throw)
-		// Restore the try/catch completion value per ECMAScript spec
-		c.emitMove(hint, tryCatchValueReg, node.Token.Line)
-		c.regAlloc.Free(tryCatchValueReg)
-
-		// ALWAYS emit instruction to handle pending actions after finally block
-		// This ensures that even empty finally blocks properly handle pending returns/throws
-		c.emitHandlePendingAction(node.Token.Line)
-
-		// The finally handler should cover the try/catch blocks but NOT the finally block itself
-		// This ensures that exceptions in try/catch trigger finally, but exceptions in finally
-		// don't recursively trigger the same finally block
-
-		// Add finally handler to exception table (covers try/catch but not finally itself)
-		finallyHandler := vm.ExceptionHandler{
+		c.addHandler(vm.ExceptionHandler{
 			TryStart:   tryStart,
-			TryEnd:     finallyPC, // Only cover up to start of finally block
-			HandlerPC:  finallyPC,
-			CatchReg:   -1,
-			IsCatch:    false,
-			IsFinally:  true,
-			FinallyReg: -1, // For now, no pending action storage
-		}
-		c.chunk.ExceptionTable = append(c.chunk.ExceptionTable, finallyHandler)
-	} else {
-		// Without finally: Original Phase 1 logic
-		normalExitJump = c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-		tryEnd := len(c.chunk.Code)
-
-		// Compile catch if present
-		if node.CatchClause != nil {
-			catchPC := len(c.chunk.Code)
-			c.emitWithTruncate(tryWithDepth, tryWithCount, node.Token.Line)
-
-			// Allocate register for exception
-			catchReg := c.regAlloc.Alloc()
-			defer c.regAlloc.Free(catchReg)
-
-			if node.CatchClause.Parameter != nil {
-				// Create an enclosed scope for the catch parameter
-				// This ensures the catch parameter shadows (but doesn't replace) any outer variable with the same name
-				previousSymbolTable := c.currentSymbolTable
-				c.currentSymbolTable = NewEnclosedSymbolTable(previousSymbolTable)
-
-				// Define catch parameter in the catch scope
-				switch param := node.CatchClause.Parameter.(type) {
-				case *parser.Identifier:
-					// In strict mode, 'eval' and 'arguments' cannot be used as catch parameter names
-					if c.chunk.IsStrict && (param.Value == "eval" || param.Value == "arguments") {
-						c.currentSymbolTable = previousSymbolTable
-						return BadRegister, NewCompileError(node, fmt.Sprintf("Unexpected %s in strict mode", param.Value))
-					}
-					c.currentSymbolTable.Define(param.Value, catchReg)
-				case *parser.ArrayParameterPattern:
-					// Convert ArrayParameterPattern to ArrayDestructuringDeclaration
-					decl := &parser.ArrayDestructuringDeclaration{
-						Token:    param.Token,
-						IsConst:  false, // catch parameters are not const
-						Elements: param.Elements,
-						Value:    nil, // value already in catchReg
-					}
-					// Use iterator protocol for array destructuring in catch parameters
-					// This is required for ECMAScript compliance - calling Symbol.iterator on the value
-					if err := c.compileArrayDestructuringIteratorPath(decl, false, catchReg, node.Token.Line); err != nil {
-						c.currentSymbolTable = previousSymbolTable
-						return BadRegister, err
-					}
-				case *parser.ObjectParameterPattern:
-					// Convert ObjectParameterPattern to ObjectDestructuringDeclaration
-					decl := &parser.ObjectDestructuringDeclaration{
-						Token:        param.Token,
-						IsConst:      false, // catch parameters are not const
-						Properties:   param.Properties,
-						RestProperty: param.RestProperty,
-						Value:        nil, // value already in catchReg
-					}
-					if err := c.compileObjectDestructuringDeclarationWithValueReg(decl, false, catchReg, node.Token.Line); err != nil {
-						c.currentSymbolTable = previousSymbolTable
-						return BadRegister, err
-					}
-				default:
-					c.currentSymbolTable = previousSymbolTable
-					return BadRegister, NewCompileError(node, fmt.Sprintf("unexpected catch parameter type: %T", param))
-				}
-
-				// Pre-define let/const in the catch scope before compiling statements
-				c.predefineBlockLexicals(node.CatchClause.Body.Statements)
-
-				// Compile catch body - track completion value in hint
-				for _, stmt := range node.CatchClause.Body.Statements {
-					stmtReg, err := c.compileNode(stmt, hint)
-					if err != nil {
-						c.currentSymbolTable = previousSymbolTable
-						return BadRegister, err
-					}
-					if stmtReg != BadRegister && stmtReg != hint {
-						c.emitMove(hint, stmtReg, node.Token.Line)
-					}
-				}
-
-				// Restore the previous symbol table
-				c.currentSymbolTable = previousSymbolTable
-			} else {
-				// Catch without parameter (ES2019+) - still need enclosed scope for block scoping
-				catchScopePrev := c.currentSymbolTable
-				c.currentSymbolTable = NewEnclosedSymbolTable(catchScopePrev)
-
-				// Pre-define let/const in the catch scope
-				c.predefineBlockLexicals(node.CatchClause.Body.Statements)
-
-				// Compile catch body
-				for _, stmt := range node.CatchClause.Body.Statements {
-					stmtReg, err := c.compileNode(stmt, hint)
-					if err != nil {
-						c.currentSymbolTable = catchScopePrev
-						return BadRegister, err
-					}
-					if stmtReg != BadRegister && stmtReg != hint {
-						c.emitMove(hint, stmtReg, node.Token.Line)
-					}
-				}
-
-				// Restore scope
-				c.currentSymbolTable = catchScopePrev
-			}
-
-			// Add catch handler to exception table
-			catchHandler := vm.ExceptionHandler{
-				TryStart:   tryStart,
-				TryEnd:     tryEnd,
-				HandlerPC:  catchPC,
-				CatchReg:   int(catchReg),
-				IsCatch:    true,
-				IsFinally:  false,
-				FinallyReg: -1,
-			}
-			c.chunk.ExceptionTable = append(c.chunk.ExceptionTable, catchHandler)
-		}
-
-		c.patchJump(normalExitJump)
+			TryEnd:     tryEnd,
+			HandlerPC:  catchPC,
+			CatchReg:   int(catchReg),
+			IsCatch:    true,
+			FinallyReg: -1,
+		}, left)
 	}
 
+	c.patchJump(normalExit)
+	if node.FinallyBlock == nil {
+		return hint, nil
+	}
+
+	// The finally block is outside the statement: what leaves it only leaves
+	// the statements around.
+	c.tryContextStack = c.tryContextStack[:tries]
+	finallyStart := len(c.chunk.Code)
+	c.emitLoadUndefined(ctx.KindReg, line)
+	finallyPC := len(c.chunk.Code)
+	for _, pos := range ctx.EnterFinally {
+		c.patchJumpToTarget(pos, finallyPC)
+	}
+	c.emitWithTruncate(tryWithDepth, tryWithCount, line)
+
+	// If the finally block completes normally, the statement's value is that of
+	// the try or catch block. If it does not, it is the finally block's own,
+	// which starts as undefined.
+	savedValue := c.regAlloc.Alloc()
+	defer c.regAlloc.Free(savedValue)
+	c.emitMove(savedValue, hint, line)
+	c.emitLoadUndefined(hint, line)
+	if _, err := c.compileNode(node.FinallyBlock, hint); err != nil {
+		return BadRegister, err
+	}
+	c.emitMove(hint, savedValue, line)
+	c.emitHandlePending(ctx.KindReg, ctx.ValueReg, line)
+
+	// Covers the try and catch blocks, not the finally block itself.
+	c.addHandler(vm.ExceptionHandler{
+		TryStart:   tryStart,
+		TryEnd:     finallyStart,
+		HandlerPC:  finallyPC,
+		CatchReg:   int(ctx.ValueReg),
+		IsFinally:  true,
+		FinallyReg: int(ctx.KindReg),
+	}, ctx.Left)
 	return hint, nil
+}
+
+// compileTryBlock compiles the statements of a try or catch block in a scope of
+// their own, leaving the block's value in hint. bind, if not nil, defines the
+// catch parameter first.
+func (c *Compiler) compileTryBlock(stmts []parser.Statement, bind func() errors.PaseratiError, hint Register, line int) errors.PaseratiError {
+	outer := c.currentSymbolTable
+	c.currentSymbolTable = NewEnclosedSymbolTable(outer)
+	defer func() { c.currentSymbolTable = outer }()
+
+	if bind != nil {
+		if err := bind(); err != nil {
+			return err
+		}
+	}
+	c.predefineBlockLexicals(stmts)
+	for _, stmt := range stmts {
+		reg, err := c.compileNode(stmt, hint)
+		if err != nil {
+			return err
+		}
+		if reg != BadRegister && reg != hint {
+			c.emitMove(hint, reg, line)
+		}
+	}
+	return nil
+}
+
+// bindCatchParameter defines the parameter of node's catch clause, if it has
+// one, for the exception in catchReg.
+func (c *Compiler) bindCatchParameter(node *parser.TryStatement, catchReg Register) errors.PaseratiError {
+	clause, line := node.CatchClause, node.Token.Line
+	if clause.Parameter == nil {
+		return nil
+	}
+	switch param := clause.Parameter.(type) {
+	case *parser.Identifier:
+		// In strict mode, 'eval' and 'arguments' cannot be used as catch parameter names
+		if c.chunk.IsStrict && (param.Value == "eval" || param.Value == "arguments") {
+			return NewCompileError(node, fmt.Sprintf("Unexpected %s in strict mode", param.Value))
+		}
+		c.currentSymbolTable.Define(param.Value, catchReg)
+	case *parser.ArrayParameterPattern:
+		// Convert ArrayParameterPattern to ArrayDestructuringDeclaration
+		decl := &parser.ArrayDestructuringDeclaration{
+			Token:    param.Token,
+			IsConst:  false, // catch parameters are not const
+			Elements: param.Elements,
+			Value:    nil, // value already in catchReg
+		}
+		// Use iterator protocol for array destructuring in catch parameters
+		// This is required for ECMAScript compliance - calling Symbol.iterator on the value
+		if err := c.compileArrayDestructuringIteratorPath(decl, false, catchReg, line); err != nil {
+			return err
+		}
+	case *parser.ObjectParameterPattern:
+		// Convert ObjectParameterPattern to ObjectDestructuringDeclaration
+		decl := &parser.ObjectDestructuringDeclaration{
+			Token:        param.Token,
+			IsConst:      false, // catch parameters are not const
+			Properties:   param.Properties,
+			RestProperty: param.RestProperty,
+			Value:        nil, // value already in catchReg
+		}
+		if err := c.compileObjectDestructuringDeclarationWithValueReg(decl, false, catchReg, line); err != nil {
+			return err
+		}
+	default:
+		return NewCompileError(node, fmt.Sprintf("unexpected catch parameter type: %T", param))
+	}
+	return nil
 }
 
 // compileThrowStatement compiles a throw statement

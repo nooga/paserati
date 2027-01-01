@@ -171,9 +171,8 @@ func (c *Compiler) compileForOfStatementLabeled(node *parser.ForOfStatement, lab
 		BreakPlaceholderPosList:    make([]int, 0),
 		ContinuePlaceholderPosList: make([]int, 0),
 		IteratorCleanup: &IteratorCleanupInfo{
-			IteratorReg:          iteratorObjReg,
-			UsesIteratorProtocol: true,
-			IsAsync:              node.IsAsync,
+			IteratorReg: iteratorObjReg,
+			IsAsync:     node.IsAsync,
 		},
 		CompletionReg: hint, // For break/continue to update via UpdateEmpty
 	}
@@ -501,7 +500,10 @@ func (c *Compiler) compileForOfStatementLabeled(node *parser.ForOfStatement, lab
 	skipHandlerJump := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
 
 	// Exception handler code: call iterator.return() with error suppression, then re-throw
+	// The registers of the iteration step are free for its completion: they are
+	// not used after the variable is assigned.
 	iteratorCleanupHandlerPC := len(c.chunk.Code)
+	kindReg, completionReg := notDoneReg, valueReg
 	if node.IsAsync {
 		// AsyncIteratorClose: await return()'s result before the pending
 		// completion goes on (so an async generator's finally runs before
@@ -512,35 +514,45 @@ func (c *Compiler) compileForOfStatementLabeled(node *parser.ForOfStatement, lab
 		c.emitByte(byte(iteratorObjReg))
 		c.emitByte(byte(resultReg))
 		c.emitByte(byte(flagReg))
+		c.emitByte(byte(kindReg))
+		c.emitByte(byte(completionReg))
 		skipAwait := c.emitPlaceholderJump(vm.OpJumpIfFalse, flagReg, node.Token.Line)
+		awaitStart := len(c.chunk.Code)
 		c.emitOpCode(vm.OpAwait, node.Token.Line)
 		c.emitByte(byte(resultReg))
 		c.emitByte(byte(resultReg))
 		c.emitTypeGuardIteratorReturn(resultReg, node.Token.Line)
+		awaitEnd := len(c.chunk.Code)
+		skipFailed := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
+		c.addHandler(vm.ExceptionHandler{
+			TryStart:   awaitStart,
+			TryEnd:     awaitEnd,
+			HandlerPC:  len(c.chunk.Code),
+			CatchReg:   int(resultReg),
+			IsCatch:    true,
+			FinallyReg: -1,
+		}, nil)
+		c.emitOpCode(vm.OpAsyncIteratorCloseFailed, node.Token.Line)
+		c.emitByte(byte(resultReg))
+		c.emitByte(byte(kindReg))
+		c.emitByte(byte(completionReg))
+		c.patchJump(skipFailed)
 		c.patchJump(skipAwait)
 		c.regAlloc.Free(flagReg)
 		c.regAlloc.Free(resultReg)
 	} else {
-		c.emitIteratorCleanupAbrupt(iteratorObjReg, node.Token.Line)
+		c.emitOpCode(vm.OpIteratorCleanupAbrupt, node.Token.Line)
+		c.emitByte(byte(iteratorObjReg))
+		c.emitByte(byte(kindReg))
+		c.emitByte(byte(completionReg))
 	}
-	c.emitHandlePendingAction(node.Token.Line)
+	c.emitHandlePending(kindReg, completionReg, node.Token.Line)
 
 	// Patch the skip jump to land after the handler
 	c.patchJump(skipHandlerJump)
 
-	// Add the exception handler to the exception table
-	// This is an iterator cleanup handler - only triggered by exceptions, not returns
-	iteratorCleanupHandler := vm.ExceptionHandler{
-		TryStart:          iteratorCleanupTryStart,
-		TryEnd:            iteratorCleanupTryEnd,
-		HandlerPC:         iteratorCleanupHandlerPC,
-		CatchReg:          -1,
-		IsCatch:           false,
-		IsFinally:         false, // NOT a regular finally - shouldn't intercept returns
-		IsIteratorCleanup: true,  // Special handler for iterator cleanup on exception
-		FinallyReg:        -1,
-	}
-	c.chunk.ExceptionTable = append(c.chunk.ExceptionTable, iteratorCleanupHandler)
+	c.addHandler(iteratorCleanupHandler(iteratorCleanupTryStart, iteratorCleanupTryEnd, iteratorCleanupHandlerPC, kindReg, completionReg),
+		loopContext.IteratorCleanup.Left)
 
 	// 19. Clean up loop context and patch break jumps
 	poppedContext := c.loopContextStack[len(c.loopContextStack)-1]
@@ -669,39 +681,9 @@ func (c *Compiler) compileForOfArrayAssignmentWithIterator(arrayLit *parser.Arra
 	// Call iterator cleanup (this will validate return() result is an object) - normal path
 	c.emitIteratorCleanupWithDone(iteratorObjReg, doneReg, line)
 
-	// Mark end of try region for iterator cleanup AFTER normal cleanup code
-	// This ensures the try region covers the resume point after a yield, since
-	// generators save the PC of the next instruction (not the yield itself)
-	iteratorCleanupTryEnd := len(c.chunk.Code)
-
-	// Add exception handler for iterator cleanup when exception propagates out
-	// Per ECMAScript spec, when an exception/return propagates out during destructuring,
-	// iterator.return() must be called with error suppression.
-	// Jump over the handler code in normal flow
-	skipHandlerJump := c.emitPlaceholderJump(vm.OpJump, 0, line)
-
-	// Exception handler code: call iterator.return() if not done, with error suppression, then re-throw
-	// Using IfNotDone variant ensures we don't call return() when next() throws (done is already true)
-	iteratorCleanupHandlerPC := len(c.chunk.Code)
-	c.emitIteratorCleanupAbruptIfNotDone(iteratorObjReg, doneReg, line)
-	c.emitHandlePendingAction(line)
-
-	// Patch the skip jump to land after the handler
-	c.patchJump(skipHandlerJump)
-
-	// Add the exception handler to the exception table
-	// This is an iterator cleanup handler - only triggered by exceptions/returns, not normal flow
-	iteratorCleanupHandler := vm.ExceptionHandler{
-		TryStart:          iteratorCleanupTryStart,
-		TryEnd:            iteratorCleanupTryEnd,
-		HandlerPC:         iteratorCleanupHandlerPC,
-		CatchReg:          -1,
-		IsCatch:           false,
-		IsFinally:         false, // NOT a regular finally - shouldn't intercept normal returns
-		IsIteratorCleanup: true,  // Special handler for iterator cleanup on exception
-		FinallyReg:        -1,
-	}
-	c.chunk.ExceptionTable = append(c.chunk.ExceptionTable, iteratorCleanupHandler)
+	// The region includes the normal cleanup, so that it covers the resume point
+	// after a yield in the last element.
+	c.endIteratorCleanupRegion(iteratorCleanupTryStart, iteratorObjReg, doneReg, line)
 
 	return nil
 }
@@ -815,39 +797,9 @@ func (c *Compiler) compileForOfArrayDestructuring(arrayDestr *parser.ArrayDestru
 	// Close the iterator if not done (normal path)
 	c.emitIteratorCleanupWithDone(iteratorObjReg, doneReg, line)
 
-	// Mark end of try region for iterator cleanup AFTER normal cleanup code
-	// This ensures the try region covers the resume point after a yield, since
-	// generators save the PC of the next instruction (not the yield itself)
-	iteratorCleanupTryEnd := len(c.chunk.Code)
-
-	// Add exception handler for iterator cleanup when exception propagates out
-	// Per ECMAScript spec, when an exception/return propagates out during destructuring,
-	// iterator.return() must be called with error suppression.
-	// Jump over the handler code in normal flow
-	skipHandlerJump := c.emitPlaceholderJump(vm.OpJump, 0, line)
-
-	// Exception handler code: call iterator.return() if not done, with error suppression, then re-throw
-	// Using IfNotDone variant ensures we don't call return() when next() throws (done is already true)
-	iteratorCleanupHandlerPC := len(c.chunk.Code)
-	c.emitIteratorCleanupAbruptIfNotDone(iteratorObjReg, doneReg, line)
-	c.emitHandlePendingAction(line)
-
-	// Patch the skip jump to land after the handler
-	c.patchJump(skipHandlerJump)
-
-	// Add the exception handler to the exception table
-	// This is an iterator cleanup handler - only triggered by exceptions/returns, not normal flow
-	iteratorCleanupHandler := vm.ExceptionHandler{
-		TryStart:          iteratorCleanupTryStart,
-		TryEnd:            iteratorCleanupTryEnd,
-		HandlerPC:         iteratorCleanupHandlerPC,
-		CatchReg:          -1,
-		IsCatch:           false,
-		IsFinally:         false, // NOT a regular finally - shouldn't intercept normal returns
-		IsIteratorCleanup: true,  // Special handler for iterator cleanup on exception
-		FinallyReg:        -1,
-	}
-	c.chunk.ExceptionTable = append(c.chunk.ExceptionTable, iteratorCleanupHandler)
+	// The region includes the normal cleanup, so that it covers the resume point
+	// after a yield in the last element.
+	c.endIteratorCleanupRegion(iteratorCleanupTryStart, iteratorObjReg, doneReg, line)
 
 	return nil
 }

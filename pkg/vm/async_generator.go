@@ -36,15 +36,6 @@ type asyncGenRequest struct {
 	promise *PromiseObject
 }
 
-// asyncGenPending is the finally-block bookkeeping (vm.pendingAction and
-// friends) that belongs to a suspended async generator body. Those are VM
-// globals, so they are swapped in and out around every run of the body.
-type asyncGenPending struct {
-	action       PendingAction
-	value        Value
-	finallyDepth int
-}
-
 func isObjectLike(v Value) bool { return v.IsObject() || v.IsCallable() }
 
 func (vm *VM) newIntrinsicPromise() *PromiseObject {
@@ -235,7 +226,6 @@ func (vm *VM) agFinishBody(g *GeneratorObject) {
 	g.asyncDelegate = Undefined
 	g.asyncDelegateNext = Undefined
 	g.asyncDelegating = false
-	g.asyncPending = asyncGenPending{}
 }
 
 // agResume resumes a suspended-start or suspended-yield generator with a
@@ -285,7 +275,6 @@ func (vm *VM) agAwaitThen(g *GeneratorObject, v Value, onFulfilled, onRejected f
 func (vm *VM) agRun(g *GeneratorObject, kind asyncGenKind, value Value) {
 	g.asyncState = agExecuting
 
-	callerPending := vm.enterGeneratorBody(g)
 	fc, mark := vm.frameCount, vm.regDir.mark()
 
 	var result Value
@@ -300,7 +289,6 @@ func (vm *VM) agRun(g *GeneratorObject, kind asyncGenKind, value Value) {
 	}
 
 	vm.endResumedFrames(fc, mark)
-	vm.leaveGeneratorBody(g, callerPending, err)
 
 	if err != nil {
 		vm.ClearUnwindingState()

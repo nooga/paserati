@@ -112,17 +112,6 @@ func (c *Compiler) emitReturn(src Register, line int) {
 	c.emitByte(byte(src))
 }
 
-// emitReturnFinally emits OpReturnFinally for returns in finally blocks
-func (c *Compiler) emitReturnFinally(src Register, line int) {
-	c.emitOpCode(vm.OpReturnFinally, line)
-	c.emitByte(byte(src))
-}
-
-// emitHandlePendingAction emits OpHandlePending to handle pending actions after finally
-func (c *Compiler) emitHandlePendingAction(line int) {
-	c.emitOpCode(vm.OpHandlePending, line)
-}
-
 func (c *Compiler) emitNegate(dest, src Register, line int) {
 	c.emitOpCode(vm.OpNegate, line)
 	c.emitByte(byte(dest))
@@ -997,23 +986,6 @@ func (c *Compiler) emitCloseUpvalueSpill(spillIdx uint16, line int) {
 		c.emitByte(byte(spillIdx >> 8))   // High byte
 		c.emitByte(byte(spillIdx & 0xFF)) // Low byte
 	}
-}
-
-// emitIteratorCleanupAbrupt emits OpIteratorCleanupAbrupt for exception-triggered iterator cleanup.
-// Per ECMAScript spec, when an exception propagates out of a for-of loop, iterator.return()
-// must be called with error suppression - any errors from getting/calling return are ignored.
-func (c *Compiler) emitIteratorCleanupAbrupt(iteratorReg Register, line int) {
-	c.emitOpCode(vm.OpIteratorCleanupAbrupt, line)
-	c.emitByte(byte(iteratorReg))
-}
-
-// emitIteratorCleanupAbruptIfNotDone emits OpIteratorCleanupAbruptIfNotDone for exception cleanup
-// that checks the done flag first. Per ECMAScript spec, when iterator.next() throws, we don't
-// call iterator.return() because the iterator is considered already "done" due to the throw.
-func (c *Compiler) emitIteratorCleanupAbruptIfNotDone(iteratorReg Register, doneReg Register, line int) {
-	c.emitOpCode(vm.OpIteratorCleanupAbruptIfNotDone, line)
-	c.emitByte(byte(iteratorReg))
-	c.emitByte(byte(doneReg))
 }
 
 // emitThrowNewError emits `throw new <ctorName>(msg)` for a global error

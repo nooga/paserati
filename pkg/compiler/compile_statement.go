@@ -1044,9 +1044,10 @@ func nodePropagatesTailPosition(node parser.Node) bool {
 func (c *Compiler) compileReturnStatement(node *parser.ReturnStatement, hint Register) (Register, errors.PaseratiError) {
 	if node.ReturnValue != nil {
 		// Enable tail position only if the return value can be in tail position
-		// (never in an async generator, which awaits the value first)
+		// (never in an async generator, which awaits the value first, nor if
+		// finally blocks or iterators have to be run or closed after it)
 		asyncGen := c.isAsync && c.isGenerator
-		if !asyncGen && c.isExpressionInTailPosition(node.ReturnValue) {
+		if !asyncGen && !c.returnNeedsCleanup() && c.isExpressionInTailPosition(node.ReturnValue) {
 			oldTailPos := c.inTailPosition
 			c.inTailPosition = true
 			defer func() { c.inTailPosition = oldTailPos }()
@@ -1091,40 +1092,14 @@ func (c *Compiler) compileReturnStatement(node *parser.ReturnStatement, hint Reg
 			c.emitByte(byte(returnReg))
 			c.emitByte(byte(returnReg))
 		}
-		// Clean up any active iterators before returning from within a loop
-		for i := len(c.loopContextStack) - 1; i >= 0; i-- {
-			ctx := c.loopContextStack[i]
-			if ctx.IteratorCleanup != nil && ctx.IteratorCleanup.UsesIteratorProtocol {
-				c.emitIteratorCleanup(ctx.IteratorCleanup.IteratorReg, ctx.IteratorCleanup.IsAsync, node.Token.Line)
-			}
-		}
-
-		// Emit return using the register holding the final value (closure or other expression result)
-		// Choose opcode based on whether we're in a finally block or try-with-finally context
-		if c.inFinallyBlock || c.tryFinallyDepth > 0 {
-			c.emitReturnFinally(returnReg, node.Token.Line)
-		} else {
-			c.emitReturn(returnReg, node.Token.Line)
-		}
+		c.emitLeavingReturn(returnReg, node.Token.Line)
 		return returnReg, nil // Return the register containing the returned value
 	} else {
-		// Clean up any active iterators before returning from within a loop
-		for i := len(c.loopContextStack) - 1; i >= 0; i-- {
-			ctx := c.loopContextStack[i]
-			if ctx.IteratorCleanup != nil && ctx.IteratorCleanup.UsesIteratorProtocol {
-				c.emitIteratorCleanup(ctx.IteratorCleanup.IteratorReg, ctx.IteratorCleanup.IsAsync, node.Token.Line)
-			}
-		}
-
-		// Return undefined implicitly using the optimized opcode
-		if c.inFinallyBlock || c.tryFinallyDepth > 0 {
-			// For finally blocks or try-with-finally contexts, we need to use OpReturnFinally even for undefined returns
-			// Allocate a temporary register for undefined
+		if c.returnNeedsCleanup() {
 			undefinedReg := c.regAlloc.Alloc()
 			defer c.regAlloc.Free(undefinedReg)
-			c.emitOpCode(vm.OpLoadUndefined, node.Token.Line)
-			c.emitByte(byte(undefinedReg))
-			c.emitReturnFinally(undefinedReg, node.Token.Line)
+			c.emitLoadUndefined(undefinedReg, node.Token.Line)
+			c.emitLeavingReturn(undefinedReg, node.Token.Line)
 		} else {
 			c.emitOpCode(vm.OpReturnUndefined, node.Token.Line)
 		}
@@ -1568,30 +1543,24 @@ func (c *Compiler) compileBreakStatement(node *parser.BreakStatement, hint Regis
 		return BadRegister, NewCompileError(node, "break statement not within a loop")
 	}
 
-	var targetContext *LoopContext
-
+	target := len(c.loopContextStack) - 1
 	if node.Label != nil {
-		// Find the labeled context
-		found := false
-		for i := len(c.loopContextStack) - 1; i >= 0; i-- {
-			if c.loopContextStack[i].Label == node.Label.Value {
-				targetContext = c.loopContextStack[i]
-				found = true
-				break
-			}
+		for target >= 0 && c.loopContextStack[target].Label != node.Label.Value {
+			target--
 		}
-		if !found {
+		if target < 0 {
 			return BadRegister, NewCompileError(node, fmt.Sprintf("label '%s' not found", node.Label.Value))
 		}
 	} else {
-		// Get current loop context (top of stack)
-		targetContext = c.loopContextStack[len(c.loopContextStack)-1]
+		// Only a loop or a switch is the target of a break without a label.
+		for target >= 0 && c.loopContextStack[target].IsLabeledBlock {
+			target--
+		}
+		if target < 0 {
+			return BadRegister, NewCompileError(node, "break statement not within a loop")
+		}
 	}
-
-	// Check if we need to emit iterator cleanup code before breaking
-	if targetContext.IteratorCleanup != nil && targetContext.IteratorCleanup.UsesIteratorProtocol {
-		c.emitIteratorCleanup(targetContext.IteratorCleanup.IteratorReg, targetContext.IteratorCleanup.IsAsync, node.Token.Line)
-	}
+	targetContext := c.loopContextStack[target]
 
 	// Per ECMAScript spec, break has an empty completion value.
 	// When break is inside nested structures (like if statements), the current
@@ -1614,44 +1583,9 @@ func (c *Compiler) compileBreakStatement(node *parser.BreakStatement, hint Regis
 		}
 	}
 
-	// Check if we're inside a try-finally block AND the break targets a loop outside it
-	// BUT NOT if we're already inside the finally block itself - in that case, just emit direct jump
-	if len(c.finallyContextStack) > 0 && !c.inFinallyBlock {
-		finallyCtx := c.finallyContextStack[len(c.finallyContextStack)-1]
-
-		// Find the index of the target loop in the stack
-		targetLoopIndex := -1
-		for i, ctx := range c.loopContextStack {
-			if ctx == targetContext {
-				targetLoopIndex = i
-				break
-			}
-		}
-
-		// Only jump to finally if the target loop was on the stack BEFORE the finally context was created
-		// This means the break would exit the try-finally block
-		if targetLoopIndex >= 0 && targetLoopIndex < finallyCtx.LoopStackDepthAtCreation {
-			// Break targets a loop outside try-finally: push completion and jump to finally
-			opcodePos := len(c.chunk.Code)
-			c.emitOpCode(vm.OpPushBreak, node.Token.Line)
-			c.emitUint32(0xFFFFFFFF) // Placeholder for target PC offset
-
-			// Add opcode position to loop's break list (will be patched when loop finishes)
-			targetContext.BreakPlaceholderPosList = append(targetContext.BreakPlaceholderPosList, opcodePos)
-
-			// Emit jump to finally block
-			jumpPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-			finallyCtx.JumpToFinallyPlaceholders = append(finallyCtx.JumpToFinallyPlaceholders, jumpPos)
-		} else {
-			// Break targets a loop inside try block: emit normal break jump
-			placeholderPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-			targetContext.BreakPlaceholderPosList = append(targetContext.BreakPlaceholderPosList, placeholderPos)
-		}
-	} else {
-		// Not in try-finally: emit normal break jump
-		placeholderPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-		targetContext.BreakPlaceholderPosList = append(targetContext.BreakPlaceholderPosList, placeholderPos)
-	}
+	done := c.leaveStatements(target, true, node.Token.Line)
+	targetContext.BreakPlaceholderPosList = append(targetContext.BreakPlaceholderPosList, c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line))
+	done()
 
 	return BadRegister, nil
 }
@@ -1667,63 +1601,32 @@ func (c *Compiler) compileContinueStatement(node *parser.ContinueStatement, hint
 		return BadRegister, NewCompileError(node, "continue statement not within a loop")
 	}
 
-	var targetContext *LoopContext
-
+	target := len(c.loopContextStack) - 1
 	if node.Label != nil {
-		// Find the labeled context
-		found := false
-		targetIndex := -1
-		for i := len(c.loopContextStack) - 1; i >= 0; i-- {
-			if c.loopContextStack[i].Label == node.Label.Value {
-				targetContext = c.loopContextStack[i]
-				targetIndex = i
-				found = true
-				break
-			}
+		for target >= 0 && c.loopContextStack[target].Label != node.Label.Value {
+			target--
 		}
-		if !found {
+		if target < 0 {
 			return BadRegister, NewCompileError(node, fmt.Sprintf("label '%s' not found", node.Label.Value))
 		}
-
-		// Check that the target is actually a loop (continue only works with loops)
-		// If this label wraps a nested labeled statement that contains a loop,
-		// find the actual loop context deeper in the stack
-		if targetContext.ContinueTargetPos == -1 {
-			foundLoop := false
-			for j := targetIndex + 1; j < len(c.loopContextStack); j++ {
-				if c.loopContextStack[j].ContinueTargetPos != -1 {
-					targetContext = c.loopContextStack[j]
-					foundLoop = true
-					break
-				}
-			}
-			if !foundLoop {
-				return BadRegister, NewCompileError(node, fmt.Sprintf("continue statement cannot target non-loop label '%s'", node.Label.Value))
-			}
+		// The label may be one of several on the same loop, whose contexts are
+		// inside each other.
+		for target < len(c.loopContextStack) && c.loopContextStack[target].ContinueTargetPos == -1 {
+			target++
 		}
-
-		// If continuing to an outer loop, need to close any inner loop iterators
-		// Walk from current context backwards to target context
-		for i := len(c.loopContextStack) - 1; i > targetIndex; i-- {
-			ctx := c.loopContextStack[i]
-			if ctx.IteratorCleanup != nil && ctx.IteratorCleanup.UsesIteratorProtocol {
-				c.emitIteratorCleanup(ctx.IteratorCleanup.IteratorReg, ctx.IteratorCleanup.IsAsync, node.Token.Line)
-			}
+		if target == len(c.loopContextStack) {
+			return BadRegister, NewCompileError(node, fmt.Sprintf("continue statement cannot target non-loop label '%s'", node.Label.Value))
 		}
 	} else {
-		// Find the nearest enclosing loop context that supports continue
-		// (switch statements push contexts with ContinueTargetPos = -1)
-		for i := len(c.loopContextStack) - 1; i >= 0; i-- {
-			ctx := c.loopContextStack[i]
-			if ctx.ContinueTargetPos != -1 {
-				targetContext = ctx
-				break
-			}
+		// Skip the contexts of switch statements and labeled blocks.
+		for target >= 0 && c.loopContextStack[target].ContinueTargetPos == -1 {
+			target--
 		}
-		if targetContext == nil {
+		if target < 0 {
 			return BadRegister, NewCompileError(node, "continue statement not within a loop")
 		}
 	}
+	targetContext := c.loopContextStack[target]
 
 	// Per ECMAScript spec, continue has an empty completion value.
 	// When continue is inside nested structures (like if statements), the current
@@ -1746,60 +1649,12 @@ func (c *Compiler) compileContinueStatement(node *parser.ContinueStatement, hint
 		}
 	}
 
-	// Leave the `with` bodies between here and the loop. Routed through a
-	// finally, keep those enclosing the try: the finally body still sees them,
-	// and the loop's continue landing drops them afterwards.
-	if keep := targetContext.WithDepth; c.currentFuncWithDepth > keep {
-		if len(c.finallyContextStack) > 0 && !c.inFinallyBlock {
-			if fd := c.finallyContextStack[len(c.finallyContextStack)-1].WithDepth; fd > keep {
-				keep = fd
-			}
-		}
-		if c.currentFuncWithDepth > keep {
-			c.emitTruncateWith(keep, node.Token.Line)
-		}
+	done := c.leaveStatements(target, false, node.Token.Line)
+	if c.currentFuncWithDepth > targetContext.WithDepth {
+		c.emitTruncateWith(targetContext.WithDepth, node.Token.Line)
 	}
-
-	// Check if we're inside a try-finally block
-	// BUT NOT if we're already inside the finally block itself - in that case, just emit direct jump
-	if len(c.finallyContextStack) > 0 && !c.inFinallyBlock {
-		finallyCtx := c.finallyContextStack[len(c.finallyContextStack)-1]
-
-		// Find which loop index the target context is at
-		targetLoopIndex := -1
-		for i, ctx := range c.loopContextStack {
-			if ctx == targetContext {
-				targetLoopIndex = i
-				break
-			}
-		}
-
-		// Only route through finally if the target loop existed BEFORE the try-finally context
-		// This means the continue exits the try-finally block
-		if targetLoopIndex >= 0 && targetLoopIndex < finallyCtx.LoopStackDepthAtCreation {
-			// Continue exits try-finally: push completion and jump to finally
-			// Emit: OpPushContinue <placeholder>
-			opcodePos := len(c.chunk.Code)
-			c.emitOpCode(vm.OpPushContinue, node.Token.Line)
-			c.emitUint32(0xFFFFFFFF) // Placeholder for target PC offset
-
-			// Add opcode position to loop's continue list (will be patched when loop finishes)
-			targetContext.ContinuePlaceholderPosList = append(targetContext.ContinuePlaceholderPosList, opcodePos)
-
-			// Emit jump to finally block
-			jumpPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-			finallyCtx.JumpToFinallyPlaceholders = append(finallyCtx.JumpToFinallyPlaceholders, jumpPos)
-		} else {
-			// Continue is for a loop inside try block, doesn't exit try-finally
-			// Emit normal continue jump (no finally routing needed)
-			placeholderPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-			targetContext.ContinuePlaceholderPosList = append(targetContext.ContinuePlaceholderPosList, placeholderPos)
-		}
-	} else {
-		// Not in try-finally: emit normal continue jump
-		placeholderPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-		targetContext.ContinuePlaceholderPosList = append(targetContext.ContinuePlaceholderPosList, placeholderPos)
-	}
+	targetContext.ContinuePlaceholderPosList = append(targetContext.ContinuePlaceholderPosList, c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line))
+	done()
 
 	return BadRegister, nil
 }
@@ -1828,6 +1683,7 @@ func (c *Compiler) compileLabeledStatement(node *parser.LabeledStatement, hint R
 		// in case there are break statements that refer to this label
 		labelContext := &LoopContext{
 			Label:                      node.Label.Value,
+			IsLabeledBlock:             true,
 			LoopStartPos:               -1, // Not applicable for non-loops
 			ContinueTargetPos:          -1, // Not applicable for non-loops
 			BreakPlaceholderPosList:    make([]int, 0),

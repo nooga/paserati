@@ -44,35 +44,6 @@ func (vm *VM) findAllExceptionHandlers(pc int) []*ExceptionHandler {
 	return handlers
 }
 
-// findPendingHandler returns the first handler in exception-table order that
-// covers pc and is a finally block (or, when includeIterCleanup is set, an
-// iterator-cleanup block). It selects the same handler the
-// OpReturn/OpReturnUndefined/OpReturnFinally/OpHandlePending sites used to
-// pick, but without allocating a slice — this runs on every return, where the
-// common case is an empty table.
-//
-// Not a drop-in for every findAllExceptionHandlers caller: the generator-resume
-// path keeps the LAST covering finally and prefers a finally over an earlier
-// iterator-cleanup handler, which is not "first match". That site stays on
-// findAllExceptionHandlers deliberately.
-func (vm *VM) findPendingHandler(pc int, includeIterCleanup bool) *ExceptionHandler {
-	if vm.frameCount == 0 {
-		return nil
-	}
-	frame := &vm.frames[vm.frameCount-1]
-	if frame.closure == nil {
-		return nil
-	}
-	table := frame.closure.Fn.Chunk.ExceptionTable
-	for i := range table {
-		h := &table[i]
-		if pc >= h.TryStart && pc < h.TryEnd && (h.IsFinally || (includeIterCleanup && h.IsIteratorCleanup)) {
-			return h
-		}
-	}
-	return nil
-}
-
 // throwException initiates exception unwinding with the given value
 func (vm *VM) throwException(value Value) {
 	if debugExceptions {
@@ -113,14 +84,6 @@ func (vm *VM) throwException(value Value) {
 	vm.setException(value)
 	vm.unwinding = true
 	vm.lastThrownException = value
-
-	// If we're inside a finally block (finallyDepth > 0), a new exception thrown
-	// here overrides any pending exception from the original try/catch block.
-	// Per ECMAScript spec, the new exception takes precedence.
-	if vm.finallyDepth > 0 && vm.pendingAction == ActionThrow {
-		vm.pendingAction = ActionNone
-		vm.pendingValue = Undefined
-	}
 
 	// Start unwinding from current frame
 	handlerFound := vm.unwindException()
@@ -215,28 +178,9 @@ func (vm *VM) unwindException() bool {
 				// Found a catch handler - execute it
 				vm.handleCatchBlock(handler)
 				return true
-			} else if handler.IsFinally {
-				// fmt.Printf("[DEBUG] unwindException: Found finally handler at PC %d\n", handler.HandlerPC)
-				// Found a finally handler - execute it and continue unwinding if needed
+			} else if handler.IsFinally || handler.IsIteratorCleanup {
 				vm.handleFinallyBlock(handler)
-				// If exception was not cleared (no pending action override), continue unwinding
-				if vm.unwinding {
-					// fmt.Printf("[DEBUG] unwindException: Still unwinding after finally, continuing\n")
-					continue // Continue looking for catch handlers
-				} else {
-					// fmt.Printf("[DEBUG] unwindException: Finally handled the situation\n")
-					return true // Finally handled the situation
-				}
-			} else if handler.IsIteratorCleanup {
-				// Iterator cleanup handler - like finally but ONLY for exceptions
-				// This is used by for-of loops to call iterator.return() when exception propagates out
-				vm.handleFinallyBlock(handler)
-				// Continue unwinding after iterator cleanup - the exception is re-thrown via OpHandlePendingAction
-				if vm.unwinding {
-					continue
-				} else {
-					return true
-				}
+				return true
 			}
 		}
 
@@ -407,41 +351,19 @@ func (vm *VM) throwIntoBody(value Value) {
 	vm.helperCallDepth = helperCallDepth
 }
 
-// handleFinallyBlock transfers control to a finally block
+// handleFinallyBlock transfers control to a finally block or an iterator
+// cleanup handler, which throws the current exception again when it ends.
 func (vm *VM) handleFinallyBlock(handler *ExceptionHandler) {
-	frame := &vm.frames[vm.frameCount-1]
-
-	// fmt.Printf("[DEBUG] handleFinallyBlock: Entering finally handler at PC %d\n", handler.HandlerPC)
-
-	// Save current exception state if unwinding
-	if vm.unwinding {
-		// fmt.Printf("[DEBUG] handleFinallyBlock: Saving exception %s as pending action\n", vm.currentException.ToString())
-		// Save the exception for later re-throwing
-		vm.pendingAction = ActionThrow
-		vm.pendingValue = vm.currentException
-		// Temporarily clear unwinding so finally block executes normally
-		vm.unwinding = false
-		vm.clearException()
-		// As in handleCatchBlock: whoever called the helper that threw has to
-		// go on in the finally block.
-		if vm.helperCallDepth > 0 {
-			vm.handlerFound = true
-		}
-	} else {
-		// fmt.Printf("[DEBUG] handleFinallyBlock: Not unwinding, just jumping to finally\n")
-	}
-
-	// Jump to finally handler
-	frame.ip = handler.HandlerPC
-	vm.finallyDepth++
-
-	// Reclaim register windows of any frames unwindException popped to get here.
+	enterHandler(&vm.frames[vm.frameCount-1], handler, ActionThrow, vm.currentException)
 	vm.reclaimUnwoundRegisters()
-
-	// fmt.Printf("[DEBUG] handleFinallyBlock: Set IP to %d, finallyDepth=%d\n", handler.HandlerPC, vm.finallyDepth)
-
-	// Note: After the finally block executes, the main VM loop will
-	// check for pending actions and execute them appropriately.
+	vm.clearException()
+	vm.unwinding = false
+	vm.unwindingCrossedNative = false
+	// As in handleCatchBlock: whoever called the helper that threw has to go on
+	// in the handler.
+	if vm.helperCallDepth > 0 {
+		vm.handlerFound = true
+	}
 }
 
 // frameSource returns the source file the frame's bytecode was compiled from,
