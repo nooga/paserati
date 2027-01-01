@@ -6154,10 +6154,8 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 			node.SetComputedType(c.templateExpressionType(node))
 		}
 	case *parser.InfixExpression:
-		// The expected type only ever reaches the operand that decides the
-		// expression's value in context: for `&&`/`||`/`??` that is the right
-		// operand, since the left operand's type is fixed by its own
-		// expression and is never a hole the context could fill.
+		// The expected type only reaches the operands the expression's value
+		// may be: both of `||` and `??`, and the right one of `&&`.
 		switch node.Operator {
 		case "&&", "||", "??":
 			c.checkInfixExpression(node, context)
