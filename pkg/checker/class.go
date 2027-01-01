@@ -633,6 +633,7 @@ func (c *Checker) checkClassDeclaration(node *parser.ClassDeclaration) {
 	// Note: createInstanceType will populate the same ObjectType reference
 	c.classNameNode = node.Name
 	instanceType := c.withComputedKeyOwnTypeParams(nil, func() *types.ObjectType {
+		placeholderType.ClassMeta.InGeneric = c.inTypeParameterScope()
 		return c.createInstanceTypeInPlace(node.Name.Value, node.Body, heritageRef(node.SuperClass, node.SuperTypeArgs), node.Implements, placeholderType)
 	})
 	placeholderType.Pending = false
