@@ -196,6 +196,7 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 		newFrame.isConstructorCall = true
 		newFrame.isDirectCall = false    // Not a direct call (spread new)
 		newFrame.isSentinelFrame = false // Clear sentinel flag when reusing frame
+		newFrame.clearSuspendable()
 		// Clear any stale open-upvalue chain left by a prior occupant of this
 		// frame slot - every other frame-setup site does this (OpNew at
 		// vm.go, prepareCall's regular path at call.go), and this one didn't.
@@ -333,6 +334,7 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 		newFrame.isConstructorCall = true
 		newFrame.isDirectCall = false    // Not a direct call (spread new)
 		newFrame.isSentinelFrame = false // Clear sentinel flag when reusing frame
+		newFrame.clearSuspendable()
 		// Clear any stale open-upvalue chain left by a prior occupant of this
 		// frame slot - every other frame-setup site does this (OpNew at
 		// vm.go, prepareCall's regular path at call.go), and this one didn't.
