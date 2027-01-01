@@ -553,7 +553,7 @@ func (c *Checker) detectReferenceGuard(condition parser.Expression) *TypeGuard {
 							if objType, ok := ctorType.(*types.ObjectType); ok {
 								// Prefer ConstructSignatures, fall back to CallSignatures
 								if len(objType.ConstructSigs()) > 0 {
-									instanceType := objType.ConstructSigs()[0].ReturnType
+									instanceType := c.anyInstanceOf(objType.ConstructSigs()[0])
 									if instanceType != nil {
 										return &TypeGuard{
 											VariableName: key,

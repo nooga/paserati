@@ -26,7 +26,7 @@ chk("number is not an Object", !((5 as any) instanceof Object));
 chk("string is not an Object", !(("s" as any) instanceof Object));
 
 // Promise.resolve uses `this` as the constructor.
-class SubPromise extends Promise {}
+class SubPromise extends Promise<any> {}
 chk("subclass resolve", (SubPromise as any).resolve(1) instanceof SubPromise);
 chk("subclass statics reachable", typeof (SubPromise as any).resolve === "function");
 

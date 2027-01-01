@@ -146,6 +146,10 @@ func (c *Checker) reportArity(node parser.Node, args []parser.Expression, min, m
 		c.addErrorAtStart(args[max], errors.TS2554, message)
 		return
 	}
+	if min == 1 && max == 1 && actual == 0 && c.missingVoid(node) {
+		c.addErrorAtCallee(node, errors.TS2794, "Expected 1 arguments, but got 0. Did you forget to include 'void' in your type argument to 'Promise'?")
+		return
+	}
 	c.addErrorAtCallee(node, errors.TS2554, message)
 }
 

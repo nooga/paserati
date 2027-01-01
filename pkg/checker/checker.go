@@ -830,6 +830,11 @@ type Checker struct {
 	noImplicitReturns          bool
 	noFallthroughCasesInSwitch bool
 
+	// voidPromiseBody says that the function being checked is async and its
+	// context one that returns a promise of void, see voidPromiseContext.
+	voidPromiseBody bool
+	// promiseExecutorParams: see enterPromiseExecutor.
+	promiseExecutorParams []string
 	// noUnusedLocals / noUnusedParameters: see unused_names.go.
 	noUnusedLocals     bool
 	noUnusedParameters bool
@@ -3897,6 +3902,8 @@ func (c *Checker) visit(node parser.Node) {
 					ExpectedType: contextType,
 					OfParameter:  c.returnsOfParameter,
 				})
+			} else if c.returnsVoidPromise(node.ReturnValue) {
+				c.visitWithContext(node.ReturnValue, &ContextualType{ExpectedType: voidOrPromise()})
 			} else {
 				c.visit(node.ReturnValue)
 			}
@@ -6377,6 +6384,7 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 				AllowOverloadCompletion:  false,
 				ContextualParameterTypes: ctxParamTypes,        // Pass contextual parameter types
 				ContextualReturnType:     contextualReturnType, // Only pass non-generic return types
+				VoidPromiseContext:       node.ReturnTypeAnnotation == nil && node.IsAsync && c.voidPromiseContext(contextualReturnType),
 			}
 
 			// 1. Resolve parameters with contextual types
@@ -6441,7 +6449,7 @@ func (c *Checker) checkArrowFunctionLiteralWithContext(node *parser.ArrowFunctio
 				var ofParameter bool
 				context := expectedReturnTypeForBodyCheck
 				expectedReturnTypeForBodyCheck, ofParameter = c.contextualBodyReturn(context, true, false)
-				if expectedReturnTypeForBodyCheck == nil && c.returnContextArrows[node] && context != types.Any && context != types.Unknown && context != types.Void {
+				if expectedReturnTypeForBodyCheck == nil && context != nil && c.returnContextArrows[node] && context != types.Any && context != types.Unknown && context != types.Void {
 					// The U of map<U> guessed from the type the call is to
 					// have: the arrow's result is awaited all the same.
 					expectedReturnTypeForBodyCheck = c.getAwaitedType(context)

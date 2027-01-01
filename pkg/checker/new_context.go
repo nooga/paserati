@@ -1,6 +1,8 @@
 package checker
 
 import (
+	"slices"
+
 	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
 )
@@ -17,6 +19,45 @@ func (c *Checker) passNewContext(node *parser.NewExpression, call *parser.CallEx
 	}
 	c.returnContexts[call] = expected
 	return func() { delete(c.returnContexts, call) }
+}
+
+// anyInstanceOf is what sig, a construct signature, makes, with any for its
+// own type parameters (the type of a constructor's prototype in tsc).
+func (c *Checker) anyInstanceOf(sig *types.Signature) types.Type {
+	if sig.ReturnType == nil || len(sig.TypeParameters) == 0 {
+		return sig.ReturnType
+	}
+	open := make(map[string]types.Type, len(sig.TypeParameters))
+	for _, tp := range sig.TypeParameters {
+		open[tp.Name] = types.Any
+	}
+	return c.substituteTypes(sig.ReturnType, open)
+}
+
+// enterPromiseExecutor notes the parameters of the function node, if it is
+// `new Promise(function)`, is given, until the function returned is called.
+func (c *Checker) enterPromiseExecutor(node *parser.NewExpression) func() {
+	outer := c.promiseExecutorParams
+	if id, ok := node.Constructor.(*parser.Identifier); ok && id.Value == "Promise" && len(node.Arguments) > 0 {
+		params, _ := functionParameters(node.Arguments[0])
+		for _, p := range params {
+			if p != nil && p.Name != nil {
+				c.promiseExecutorParams = append(slices.Clip(c.promiseExecutorParams), p.Name.Value)
+			}
+		}
+	}
+	return func() { c.promiseExecutorParams = outer }
+}
+
+// missingVoid reports whether a call that lacks an argument is one of a
+// promise executor's `resolve` (tsc's isPromiseResolveArityError).
+func (c *Checker) missingVoid(node parser.Node) bool {
+	call, ok := node.(*parser.CallExpression)
+	if !ok {
+		return false
+	}
+	id, ok := call.Function.(*parser.Identifier)
+	return ok && slices.Contains(c.promiseExecutorParams, id.Value)
 }
 
 // builtinInstanceOf is the generic type ctor, a built-in constructor with a

@@ -613,6 +613,11 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 					}
 					if len(constructSigs) > 0 {
 						returnType := constructSigs[0].ReturnType
+						if inst, ok := returnType.(*types.InstantiatedType); ok && len(constructSigs[0].TypeParameters) > 0 {
+							// `Promise` without its type argument.
+							c.typeRefNode = node
+							return c.instantiateGenericType(inst.Generic, []types.Type{}, []parser.Expression{})
+						}
 						debugPrintf("// [Checker resolveTypeAnno Ident] Found constructor type '%s', using return type: %T\n", node.Value, returnType)
 						return returnType
 					}

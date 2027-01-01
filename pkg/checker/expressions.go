@@ -3271,28 +3271,34 @@ func (c *Checker) newThroughConstructSignatures(node *parser.NewExpression, ctor
 	savedCallee, savedType := c.presetCallee, c.presetCalleeType
 	c.presetCallee, c.presetCalleeType = node.Constructor, callee
 	defer c.passNewContext(node, call)()
+	leave := c.enterPromiseExecutor(node)
 	c.checkCallExpression(call)
+	leave()
 	c.presetCallee, c.presetCalleeType = savedCallee, savedType
 	result := call.GetComputedType()
 	if result == nil {
 		result = types.Any
 	}
 	if g, ok := ctor.(*types.GenericType); ok {
-		result = c.withoutOpenParameters(result, g)
+		result = c.withoutOpenParameters(result, g.TypeParameters)
+	} else {
+		for _, sig := range sigs {
+			result = c.withoutOpenParameters(result, sig.TypeParameters)
+		}
 	}
 	node.SetComputedType(result)
 	return true
 }
 
-// withoutOpenParameters is t, a new instance of the class g, with unknown (or
-// the constraint) for each type parameter of g that nothing inferred.
-func (c *Checker) withoutOpenParameters(t types.Type, g *types.GenericType) types.Type {
+// withoutOpenParameters is t, what `new` makes, with unknown (or the
+// constraint) for each type parameter of the constructor that nothing inferred.
+func (c *Checker) withoutOpenParameters(t types.Type, params []*types.TypeParameter) types.Type {
 	var open map[string]types.Type
-	for _, tp := range g.TypeParameters {
+	for _, tp := range params {
 		if c.isTypeParameterInScope(tp) || !types.MentionsTypeParameter(t, tp) {
 			continue
 		}
-		fill := c.uninferredType(tp, &types.Signature{TypeParameters: g.TypeParameters}, open)
+		fill := c.uninferredType(tp, &types.Signature{TypeParameters: params}, open)
 		if fill == nil {
 			fill = types.Any // constrained by parameters that are open too
 		}

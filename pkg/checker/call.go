@@ -778,6 +778,26 @@ func (c *Checker) callTargetAcceptsTypeArguments(funcNodeType types.Type) bool {
 	}
 }
 
+// firstOverloadContext is the contextual type of the i-th argument of node, a
+// call with the overloads of callee, if it is an arrow function without
+// parameters: what it returns is checked once, for the first overload the
+// call may mean. The arrow is nil for other arguments.
+func (c *Checker) firstOverloadContext(node *parser.CallExpression, callee *types.ObjectType, i int) (*parser.ArrowFunctionLiteral, types.Type) {
+	arrow, ok := node.Arguments[i].(*parser.ArrowFunctionLiteral)
+	if !ok || len(arrow.Parameters) > 0 || arrow.RestParameter != nil || arrow.ReturnTypeAnnotation != nil {
+		return nil, nil
+	}
+	for _, sig := range callee.CallSigs() {
+		if acceptsArgumentCount(sig, node.Arguments) {
+			if t, ok := parameterTypeAt(sig, i).(*types.ObjectType); ok && len(t.CallSigs()) == 1 && !c.typeContainsTypeParameter(t) {
+				return arrow, t
+			}
+			break
+		}
+	}
+	return nil, nil
+}
+
 // checkOverloadedCallUnified handles function calls to overloaded functions using unified ObjectType
 func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objType *types.ObjectType) {
 	outerCallbacks := c.typedCallbacks
@@ -793,6 +813,10 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 		if c.isContextSensitiveArg(argNode) {
 			sensitive[i] = true
 			c.speculate(func() { c.visit(argNode) })
+		} else if arrow, context := c.firstOverloadContext(node, objType, i); arrow != nil {
+			done := c.inferFromArrow(arrow, true)
+			c.visitWithContext(arrow, &ContextualType{ExpectedType: context, IsContextual: true})
+			done()
 		} else {
 			c.visit(argNode)
 		}
@@ -1976,7 +2000,11 @@ func (c *Checker) inferFromExpected(callNode *parser.CallExpression, genericSig 
 			if tp != types.PolymorphicThis && !slices.Contains(genericSig.TypeParameters, tp) {
 				continue
 			}
-			if _, have := solution[tp]; !have {
+			have, ok := solution[tp]
+			if self, isParam := have.(*types.TypeParameterType); isParam && self.Parameter == tp && !c.isTypeParameterInScope(tp) {
+				ok = false // a callback typed by it while it was open
+			}
+			if !ok {
 				solution[tp] = t
 			}
 		}

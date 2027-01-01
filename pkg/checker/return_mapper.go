@@ -55,7 +55,26 @@ func (c *Checker) inferFromReturnType(sig *types.Signature, expected types.Type)
 		own.TypeParameters = nil
 		expected = types.NewFunctionType(&own)
 	}
-	return c.solveTypeParameterConstraints(c.collectTypeParameterConstraints(retSig, []types.Type{stripReadonlyArrays(expected)}))
+	constraints := c.collectTypeParameterConstraints(retSig, []types.Type{stripReadonlyArrays(expected)})
+	// What an enclosing call is yet to infer says nothing about this one:
+	// the TResult1 of `p.then(() => new Promise(r => r(1)))`.
+	constraints = slices.DeleteFunc(constraints, func(tc TypeParameterConstraint) bool { return c.mentionsInferring(tc.InferredType) })
+	return c.solveTypeParameterConstraints(constraints)
+}
+
+// mentionsInferring reports whether t refers to a type parameter of a call
+// whose arguments are being checked to infer it.
+func (c *Checker) mentionsInferring(t types.Type) bool {
+	if len(c.inferringParams) == 0 || t == nil {
+		return false
+	}
+	open := make(map[*types.TypeParameter]types.Type, len(c.inferringParams))
+	for _, tp := range c.inferringParams {
+		if !c.isTypeParameterInScope(tp) { // (a function calling itself)
+			open[tp] = nil
+		}
+	}
+	return len(open) > 0 && types.MentionsAnyTypeParameter(t, open)
 }
 
 func containsTypeParameter(list []*types.TypeParameter, tp *types.TypeParameter) bool {
@@ -205,10 +224,39 @@ func (c *Checker) keepContextLiterals(t, context types.Type, depth int) types.Ty
 // where value can be one.
 func (c *Checker) asyncReturnContext(value parser.Expression, rt types.Type) types.Type {
 	awaited := c.getAwaitedType(rt)
-	if _, isCall := value.(*parser.CallExpression); !isCall || awaited == nil || awaited == types.Any || awaited == types.Unknown || awaited == types.Void {
+	isCall := false
+	switch value.(type) {
+	case *parser.NewExpression:
+		if awaited == types.Void {
+			return voidOrPromise()
+		}
+		isCall = true
+	case *parser.CallExpression:
+		isCall = true
+	}
+	if !isCall || awaited == nil || awaited == types.Any || awaited == types.Unknown || awaited == types.Void {
 		return awaited
 	}
 	return types.NewUnionType(awaited, types.NewInstantiatedType(types.PromiseLikeGeneric, []types.Type{awaited}))
+}
+
+// voidPromiseContext reports whether the contextual return type rt of an async
+// function is void or a promise of it. What the function returns is not
+// checked against it, but it says what `return new Promise(...)` makes.
+func (c *Checker) voidPromiseContext(rt types.Type) bool {
+	return rt != nil && c.getAwaitedType(rt) == types.Void
+}
+
+// returnsVoidPromise reports whether value, returned by the function being
+// checked, is a `new` expression voidPromiseContext types.
+func (c *Checker) returnsVoidPromise(value parser.Expression) bool {
+	_, isNew := value.(*parser.NewExpression)
+	return isNew && c.voidPromiseBody
+}
+
+// voidOrPromise is void | PromiseLike<void>.
+func voidOrPromise() types.Type {
+	return types.NewUnionType(types.Void, types.NewInstantiatedType(types.PromiseLikeGeneric, []types.Type{types.Void}))
 }
 
 // inferFromArrow marks arrow as an argument type parameters are inferred

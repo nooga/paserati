@@ -16,42 +16,26 @@ func (p *PromiseInitializer) Priority() int {
 }
 
 func (p *PromiseInitializer) InitTypes(ctx *TypeContext) error {
-	// Create Promise.prototype type (simplified for now)
-	promiseProtoType := types.NewObjectType().
-		WithProperty("then", types.NewSimpleFunction(
-			[]types.Type{types.Any, types.Any},
-			types.Any,
-		)).
-		WithProperty("catch", types.NewSimpleFunction(
-			[]types.Type{types.Any},
-			types.Any,
-		)).
-		WithProperty("finally", types.NewSimpleFunction(
-			[]types.Type{types.Any},
-			types.Any,
-		))
-
 	// Create Promise constructor type
 	promiseCtorType := types.NewObjectType().
-		WithProperty("prototype", promiseProtoType)
+		WithProperty("prototype", anyInstance(types.PromiseGeneric))
 	withResolvers := makePromiseWithResolvers()
 	addPromiseStatics(promiseCtorType, withResolvers)
 
-	// Add call signature for Promise constructor
 	// new <T>(executor: (resolve: (value: T | PromiseLike<T>) => void,
 	//   reject: (reason?: any) => void) => void): Promise<T>
-	promiseT := &types.TypeParameterType{Parameter: types.PromiseGeneric.TypeParameters[0]}
-	resolveType := types.NewSimpleFunction(
-		[]types.Type{types.NewUnionType(promiseT, types.NewInstantiatedType(types.PromiseLikeGeneric, []types.Type{promiseT}))},
-		types.Void,
-	)
-	rejectType := types.NewOptionalFunction([]types.Type{types.Any}, types.Void, []bool{true})
-	executorType := types.NewFunctionType(&types.Signature{
-		ParameterNames: []string{"resolve", "reject"},
-		ParameterTypes: []types.Type{resolveType, rejectType},
-		ReturnType:     types.Void,
-	})
-	promiseCtorType = promiseCtorType.WithSimpleCallSignature([]types.Type{executorType}, types.PromiseGeneric)
+	t := &types.TypeParameter{Name: "T"}
+	made := &types.TypeParameterType{Parameter: t}
+	promiseCtorType.WithConstructSignature(generic(types.Sig([]types.Type{
+		types.NewFunctionType(&types.Signature{
+			ParameterNames: []string{"resolve", "reject"},
+			ParameterTypes: []types.Type{
+				types.NewSimpleFunction([]types.Type{orPromiseLike(made)}, types.Void),
+				types.NewOptionalFunction([]types.Type{types.Any}, types.Void, []bool{true}),
+			},
+			ReturnType: types.Void,
+		}),
+	}, promiseOf(made)), []string{"executor"}, t))
 
 	if err := ctx.DefineTypeAlias("PromiseWithResolvers", withResolvers); err != nil {
 		return err
