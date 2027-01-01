@@ -21,7 +21,7 @@ func (i *TypedArrayInitializer) Priority() int {
 
 func (i *TypedArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create TypedArray.prototype type with all common methods
-	typedArrayProtoType := typedArrayInstanceType(ctx, types.Any)
+	typedArrayProtoType := typedArrayInstanceType(ctx, types.NewObjectType(), types.Any)
 
 	// Create TypedArray constructor type (abstract - cannot be called directly)
 	typedArrayCtorType := types.NewObjectType().

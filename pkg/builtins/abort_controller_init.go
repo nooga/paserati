@@ -27,7 +27,7 @@ func (a *AbortControllerInitializer) InitTypes(ctx *TypeContext) error {
 	}
 
 	// AbortSignal type
-	abortSignalType := types.NewObjectType().
+	abortSignalType := ctx.instance("AbortSignal").
 		WithProperty("aborted", types.Boolean).
 		WithProperty("reason", types.Any).
 		WithProperty("onabort", types.Any).
@@ -39,7 +39,7 @@ func (a *AbortControllerInitializer) InitTypes(ctx *TypeContext) error {
 	abortSignalConstructorType := types.NewObjectType().
 		WithProperty("abort", types.NewOptionalFunction([]types.Type{types.Any}, abortSignalType, []bool{true})).
 		WithProperty("timeout", types.NewSimpleFunction([]types.Type{types.Number}, abortSignalType)).
-		WithProperty("any", types.NewSimpleFunction([]types.Type{types.Any}, abortSignalType)). // signals array
+		WithProperty("any", types.NewSimpleFunction([]types.Type{iterableOf(abortSignalType)}, abortSignalType)).
 		WithProperty("prototype", abortSignalType)
 
 	if err := ctx.DefineGlobal("AbortSignal", abortSignalConstructorType); err != nil {
@@ -52,13 +52,13 @@ func (a *AbortControllerInitializer) InitTypes(ctx *TypeContext) error {
 	}
 
 	// AbortController type
-	abortControllerType := types.NewObjectType().
+	abortControllerType := ctx.instance("AbortController").
 		WithProperty("signal", abortSignalType).
 		WithProperty("abort", types.NewOptionalFunction([]types.Type{types.Any}, types.Undefined, []bool{true}))
 
 	// AbortController constructor
 	abortControllerConstructorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{}, abortControllerType).
+		WithSimpleConstructSignature(nil, abortControllerType).
 		WithProperty("prototype", abortControllerType)
 
 	return ctx.DefineGlobal("AbortController", abortControllerConstructorType)

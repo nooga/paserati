@@ -532,6 +532,11 @@ func (c *Checker) detectReferenceGuard(condition parser.Expression) *TypeGuard {
 							IsNegated:    false,
 							Instanceof:   true,
 						}
+					case "Function":
+						if infix.Left.GetComputedType() == types.Any {
+							return nil // as for Object, any stays any
+						}
+						fallthrough
 					default:
 						// Generic constructor lookup: resolve the constructor from the environment
 						// and use its call/construct signature return type as the narrowed type

@@ -20,23 +20,16 @@ func (u *Uint8ArrayInitializer) Priority() int {
 
 func (u *Uint8ArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Uint8Array.prototype type
-	uint8ArrayProtoType := typedArrayInstanceType(ctx, types.Number).
+	uint8ArrayProtoType := typedArrayInstanceType(ctx, ctx.instance("Uint8Array"), types.Number).
 		WithProperty("toBase64", types.NewOptionalFunction([]types.Type{types.Any}, types.String, []bool{true})).
 		WithProperty("toHex", types.NewSimpleFunction([]types.Type{}, types.String)).
 		WithProperty("setFromBase64", types.NewOptionalFunction([]types.Type{types.String, types.Any}, types.Any, []bool{false, true})).
 		WithProperty("setFromHex", types.NewSimpleFunction([]types.Type{types.String}, types.Any))
 
 	// Create Uint8Array constructor type with multiple overloads
-	uint8ArrayCtorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Number}, uint8ArrayProtoType).                                // Uint8Array(length)
-		WithSimpleCallSignature([]types.Type{types.Any}, uint8ArrayProtoType).                                   // Uint8Array(buffer, byteOffset?, length?)
-		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, uint8ArrayProtoType). // Uint8Array(array)
-		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, uint8ArrayProtoType, []bool{false, true, true})).
+	uint8ArrayCtorType := typedArrayConstructor(ctx, types.Number, uint8ArrayProtoType).
 		WithProperty("fromBase64", types.NewOptionalFunction([]types.Type{types.String, types.Any}, uint8ArrayProtoType, []bool{false, true})).
-		WithProperty("fromHex", types.NewSimpleFunction([]types.Type{types.String}, uint8ArrayProtoType)).
-		WithProperty("of", types.NewVariadicFunction([]types.Type{}, uint8ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("prototype", uint8ArrayProtoType)
+		WithProperty("fromHex", types.NewSimpleFunction([]types.Type{types.String}, uint8ArrayProtoType))
 
 	return ctx.DefineGlobal("Uint8Array", uint8ArrayCtorType)
 }

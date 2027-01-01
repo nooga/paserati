@@ -17,17 +17,10 @@ func (u *Uint16ArrayInitializer) Priority() int {
 
 func (u *Uint16ArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Uint16Array.prototype type
-	uint16ArrayProtoType := typedArrayInstanceType(ctx, types.Number)
+	uint16ArrayProtoType := typedArrayInstanceType(ctx, ctx.instance("Uint16Array"), types.Number)
 
 	// Create Uint16Array constructor type with multiple overloads
-	uint16ArrayCtorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Number}, uint16ArrayProtoType).                                // Uint16Array(length)
-		WithSimpleCallSignature([]types.Type{types.Any}, uint16ArrayProtoType).                                   // Uint16Array(buffer, byteOffset?, length?)
-		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, uint16ArrayProtoType). // Uint16Array(array)
-		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, uint16ArrayProtoType, []bool{false, true, true})).
-		WithProperty("of", types.NewVariadicFunction([]types.Type{}, uint16ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("prototype", uint16ArrayProtoType)
+	uint16ArrayCtorType := typedArrayConstructor(ctx, types.Number, uint16ArrayProtoType)
 
 	return ctx.DefineGlobal("Uint16Array", uint16ArrayCtorType)
 }

@@ -17,17 +17,10 @@ func (u *Uint8ClampedArrayInitializer) Priority() int {
 
 func (u *Uint8ClampedArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create Uint8ClampedArray.prototype type
-	uint8ClampedArrayProtoType := typedArrayInstanceType(ctx, types.Number)
+	uint8ClampedArrayProtoType := typedArrayInstanceType(ctx, ctx.instance("Uint8ClampedArray"), types.Number)
 
 	// Create Uint8ClampedArray constructor type with multiple overloads
-	uint8ClampedArrayCtorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Number}, uint8ClampedArrayProtoType).                                // Uint8ClampedArray(length)
-		WithSimpleCallSignature([]types.Type{types.Any}, uint8ClampedArrayProtoType).                                   // Uint8ClampedArray(buffer, byteOffset?, length?)
-		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.Number}}, uint8ClampedArrayProtoType). // Uint8ClampedArray(array)
-		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, uint8ClampedArrayProtoType, []bool{false, true, true})).
-		WithProperty("of", types.NewVariadicFunction([]types.Type{}, uint8ClampedArrayProtoType, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("prototype", uint8ClampedArrayProtoType)
+	uint8ClampedArrayCtorType := typedArrayConstructor(ctx, types.Number, uint8ClampedArrayProtoType)
 
 	return ctx.DefineGlobal("Uint8ClampedArray", uint8ClampedArrayCtorType)
 }

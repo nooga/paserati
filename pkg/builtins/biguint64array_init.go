@@ -17,17 +17,10 @@ func (i *BigUint64ArrayInitializer) Priority() int {
 
 func (i *BigUint64ArrayInitializer) InitTypes(ctx *TypeContext) error {
 	// Create BigUint64Array.prototype type
-	bigUint64ArrayProtoType := typedArrayInstanceType(ctx, types.BigInt)
+	bigUint64ArrayProtoType := typedArrayInstanceType(ctx, ctx.instance("BigUint64Array"), types.BigInt)
 
 	// Create BigUint64Array constructor type with multiple overloads
-	bigUint64ArrayCtorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{types.Number}, bigUint64ArrayProtoType).                                // BigUint64Array(length)
-		WithSimpleCallSignature([]types.Type{types.Any}, bigUint64ArrayProtoType).                                   // BigUint64Array(buffer, byteOffset?, length?)
-		WithSimpleCallSignature([]types.Type{&types.ArrayType{ElementType: types.BigInt}}, bigUint64ArrayProtoType). // BigUint64Array(array)
-		WithProperty("BYTES_PER_ELEMENT", types.Number).
-		WithProperty("from", types.NewOptionalFunction([]types.Type{types.Any, types.Any, types.Any}, bigUint64ArrayProtoType, []bool{false, true, true})).
-		WithProperty("of", types.NewVariadicFunction([]types.Type{}, bigUint64ArrayProtoType, &types.ArrayType{ElementType: types.Any})).
-		WithProperty("prototype", bigUint64ArrayProtoType)
+	bigUint64ArrayCtorType := typedArrayConstructor(ctx, types.BigInt, bigUint64ArrayProtoType)
 
 	return ctx.DefineGlobal("BigUint64Array", bigUint64ArrayCtorType)
 }

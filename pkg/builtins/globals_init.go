@@ -96,13 +96,13 @@ func (g *GlobalsInitializer) InitTypes(ctx *TypeContext) error {
 	}
 
 	// Add isNaN function
-	isNaNFunctionType := types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)
+	isNaNFunctionType := types.NewSimpleFunction([]types.Type{types.Number}, types.Boolean)
 	if err := ctx.DefineGlobal("isNaN", isNaNFunctionType); err != nil {
 		return err
 	}
 
 	// Add isFinite function
-	isFiniteFunctionType := types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)
+	isFiniteFunctionType := types.NewSimpleFunction([]types.Type{types.Number}, types.Boolean)
 	if err := ctx.DefineGlobal("isFinite", isFiniteFunctionType); err != nil {
 		return err
 	}

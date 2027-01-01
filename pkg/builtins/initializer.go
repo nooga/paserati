@@ -50,6 +50,8 @@ type TypeContext struct {
 	matchArray, execArray types.Type
 
 	streamAliasesDefined bool
+
+	instances map[string]*types.ObjectType // see instance
 }
 
 // iterators are the iterator types of the built-in collections.

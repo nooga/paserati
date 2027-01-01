@@ -17,12 +17,13 @@ func (s *SharedArrayBufferInitializer) Priority() int {
 
 func (s *SharedArrayBufferInitializer) InitTypes(ctx *TypeContext) error {
 	// Create SharedArrayBuffer.prototype type
-	sharedArrayBufferProtoType := types.NewObjectType().
+	sharedArrayBufferProtoType := ctx.instance("SharedArrayBuffer").
 		WithProperty("byteLength", types.Number).
 		WithProperty("maxByteLength", types.Number).
 		WithProperty("growable", types.Boolean).
-		WithProperty("grow", types.NewSimpleFunction([]types.Type{types.Number}, types.Undefined)).
-		WithProperty("slice", types.NewOptionalFunction([]types.Type{types.Number, types.Number}, types.Any, []bool{true, true})) // Returns new SharedArrayBuffer
+		WithProperty("grow", types.NewSimpleFunction([]types.Type{types.Number}, types.Undefined))
+	sharedArrayBufferProtoType.WithProperty("slice",
+		types.NewOptionalFunction([]types.Type{types.Number, types.Number}, sharedArrayBufferProtoType, []bool{true, true}))
 
 	// Create SharedArrayBuffer constructor type: new SharedArrayBuffer(length, options?)
 	ctorSig := &types.Signature{
@@ -31,7 +32,7 @@ func (s *SharedArrayBufferInitializer) InitTypes(ctx *TypeContext) error {
 		OptionalParams: []bool{false, true},
 	}
 	sharedArrayBufferCtorType := types.NewObjectType().
-		WithCallSignature(ctorSig).
+		WithConstructSignature(ctorSig).
 		WithProperty("prototype", sharedArrayBufferProtoType)
 
 	return ctx.DefineGlobal("SharedArrayBuffer", sharedArrayBufferCtorType)

@@ -94,23 +94,16 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 	}
 
 	// Response type with all standard properties and methods
-	responseType := types.NewObjectType().
+	responseType := ctx.instance("Response").
 		WithProperty("ok", types.Boolean).
 		WithProperty("status", types.Number).
 		WithProperty("statusText", types.String).
 		WithProperty("url", types.String).
 		WithProperty("headers", headersType).
-		WithProperty("body", types.Any). // ReadableStream or null (#205)
-		WithProperty("bodyUsed", types.Boolean).
 		WithProperty("redirected", types.Boolean).
 		WithProperty("type", types.String).
-		WithProperty("text", types.NewSimpleFunction([]types.Type{}, types.Any)).        // Returns Promise<string>
-		WithProperty("json", types.NewSimpleFunction([]types.Type{}, types.Any)).        // Returns Promise<any>
-		WithProperty("blob", types.NewSimpleFunction([]types.Type{}, types.Any)).        // Returns Promise<Blob>
-		WithProperty("arrayBuffer", types.NewSimpleFunction([]types.Type{}, types.Any)). // Returns Promise<ArrayBuffer>
-		WithProperty("bytes", types.NewSimpleFunction([]types.Type{}, types.Any)).       // Returns Promise<Uint8Array>
-		WithProperty("formData", types.NewSimpleFunction([]types.Type{}, types.Any)).    // Returns Promise<FormData>
-		WithProperty("clone", types.NewSimpleFunction([]types.Type{}, types.Any))        // Returns Response
+		WithProperty("clone", types.NewSimpleFunction(nil, ctx.instance("Response")))
+	withBody(ctx, responseType)
 
 	// ResponseInit type
 	responseInitType := types.NewObjectType().
@@ -120,9 +113,8 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 
 	// Response constructor type
 	responseConstructorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{}, responseType).                            // Response()
-		WithSimpleCallSignature([]types.Type{types.Any}, responseType).                   // Response(body)
-		WithSimpleCallSignature([]types.Type{types.Any, responseInitType}, responseType). // Response(body, init)
+		WithConstructSignature(generic(types.SigOptional([]types.Type{types.Any, responseInitType}, responseType, []bool{true, true}),
+			[]string{"body", "init"})).
 		WithProperty("prototype", responseType).
 		WithProperty("error", types.NewSimpleFunction([]types.Type{}, responseType)).                                                     // Response.error()
 		WithProperty("redirect", types.NewOptionalFunction([]types.Type{types.String, types.Number}, responseType, []bool{false, true})). // Response.redirect(url, status?)
@@ -137,7 +129,7 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 		WithOptionalProperty("method", types.String).
 		WithOptionalProperty("headers", headersInitType).
 		WithOptionalProperty("body", types.NewUnionType(types.String, types.NewObjectType(), types.Null)).
-		WithOptionalProperty("signal", types.Any).         // AbortSignal
+		WithOptionalProperty("signal", types.NewUnionType(ctx.instance("AbortSignal"), types.Null)).
 		WithOptionalProperty("redirect", types.String).    // "follow" | "error" | "manual"
 		WithOptionalProperty("credentials", types.String). // "omit" | "same-origin" | "include"
 		WithOptionalProperty("cache", types.String).       // cache mode
@@ -148,12 +140,10 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 		WithOptionalProperty("keepalive", types.Boolean)
 
 	// Request type with all standard properties and methods
-	requestType := types.NewObjectType().
+	requestType := ctx.instance("Request").
 		WithProperty("method", types.String).
 		WithProperty("url", types.String).
 		WithProperty("headers", headersType).
-		WithProperty("body", types.Any). // ReadableStream or null
-		WithProperty("bodyUsed", types.Boolean).
 		WithProperty("cache", types.String).
 		WithProperty("credentials", types.String).
 		WithProperty("destination", types.String).
@@ -163,24 +153,16 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("redirect", types.String).
 		WithProperty("referrer", types.String).
 		WithProperty("referrerPolicy", types.String).
-		WithProperty("signal", types.Any).                                               // AbortSignal
-		WithProperty("clone", types.NewSimpleFunction([]types.Type{}, types.Any)).       // Returns Request
-		WithProperty("arrayBuffer", types.NewSimpleFunction([]types.Type{}, types.Any)). // Returns Promise<ArrayBuffer>
-		WithProperty("blob", types.NewSimpleFunction([]types.Type{}, types.Any)).        // Returns Promise<Blob>
-		WithProperty("bytes", types.NewSimpleFunction([]types.Type{}, types.Any)).       // Returns Promise<Uint8Array>
-		WithProperty("formData", types.NewSimpleFunction([]types.Type{}, types.Any)).    // Returns Promise<FormData>
-		WithProperty("json", types.NewSimpleFunction([]types.Type{}, types.Any)).        // Returns Promise<any>
-		WithProperty("text", types.NewSimpleFunction([]types.Type{}, types.Any))         // Returns Promise<string>
+		WithProperty("signal", ctx.instance("AbortSignal")).
+		WithProperty("clone", types.NewSimpleFunction(nil, ctx.instance("Request")))
+	withBody(ctx, requestType)
 
 	_, urlType := urlTypes()
-	stringOrURL := types.NewUnionType(types.String, urlType)
 
 	// Request constructor type
 	requestConstructorType := types.NewObjectType().
-		WithSimpleCallSignature([]types.Type{stringOrURL}, requestType).                  // Request(url)
-		WithSimpleCallSignature([]types.Type{stringOrURL, requestInitType}, requestType). // Request(url, init)
-		WithSimpleCallSignature([]types.Type{requestType}, requestType).                  // Request(request)
-		WithSimpleCallSignature([]types.Type{requestType, requestInitType}, requestType). // Request(request, init)
+		WithConstructSignature(generic(types.SigOptional([]types.Type{types.NewUnionType(types.String, urlType, requestType), requestInitType},
+			requestType, []bool{false, true}), []string{"input", "init"})).
 		WithProperty("prototype", requestType)
 
 	if err := ctx.DefineGlobal("Request", requestConstructorType); err != nil {
@@ -191,7 +173,7 @@ func (f *FetchInitializer) InitTypes(ctx *TypeContext) error {
 	// Second parameter is optional
 	fetchType := types.NewOptionalFunction(
 		[]types.Type{types.NewUnionType(types.String, urlType, requestType), requestInitType},
-		types.Any,
+		promiseOf(responseType),
 		[]bool{false, true}, // url/request is required, init is optional
 	)
 

@@ -187,10 +187,10 @@ func (n *NumberInitializer) InitTypes(ctx *TypeContext) error {
 		WithProperty("MAX_SAFE_INTEGER", types.Number).
 		WithProperty("MIN_SAFE_INTEGER", types.Number).
 		WithProperty("EPSILON", types.Number).
-		WithProperty("isNaN", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
-		WithProperty("isFinite", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
-		WithProperty("isInteger", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
-		WithProperty("isSafeInteger", types.NewSimpleFunction([]types.Type{types.Any}, types.Boolean)).
+		WithProperty("isNaN", types.NewSimpleFunction([]types.Type{types.Unknown}, types.Boolean)).
+		WithProperty("isFinite", types.NewSimpleFunction([]types.Type{types.Unknown}, types.Boolean)).
+		WithProperty("isInteger", types.NewSimpleFunction([]types.Type{types.Unknown}, types.Boolean)).
+		WithProperty("isSafeInteger", types.NewSimpleFunction([]types.Type{types.Unknown}, types.Boolean)).
 		WithProperty("parseFloat", types.NewSimpleFunction([]types.Type{types.String}, types.Number)).
 		WithProperty("parseInt", types.NewOptionalFunction([]types.Type{types.String, types.Number}, types.Number, []bool{false, true}))
 
@@ -215,7 +215,8 @@ func (n *NumberInitializer) InitTypes(ctx *TypeContext) error {
 	}
 
 	// Add prototype property to constructor
-	numberCtorType = numberCtorType.WithProperty("prototype", numberProtoType)
+	numberCtorType = numberCtorType.WithProperty("prototype", numberProtoType).
+		WithConstructSignature(wrapperSignature(numberProtoType))
 
 	// Define Number constructor in global environment
 	return ctx.DefineGlobal("Number", numberCtorType)

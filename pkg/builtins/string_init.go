@@ -359,7 +359,8 @@ func (s *StringInitializer) InitTypes(ctx *TypeContext) error {
 	}
 
 	// Add prototype property to constructor
-	stringCtorType = stringCtorType.WithProperty("prototype", stringProtoType)
+	stringCtorType = stringCtorType.WithProperty("prototype", stringProtoType).
+		WithConstructSignature(wrapperSignature(stringProtoType))
 
 	// Define String constructor in global environment
 	return ctx.DefineGlobal("String", stringCtorType)
