@@ -4849,7 +4849,9 @@ func (c *Checker) withReturnContextInferences(callNode *parser.CallExpression, g
 	}
 	subst := map[string]types.Type{}
 	for tp, t := range c.inferFromReturnType(genericSig, expected) {
-		if _, fixed := solved[tp]; !fixed && t != nil && t != types.Any {
+		// (Not those of a method met on the way: a Promise's then has a
+		// TResult1 too.)
+		if _, fixed := solved[tp]; !fixed && t != nil && t != types.Any && containsTypeParameter(genericSig.TypeParameters, tp) {
 			subst[tp.Name] = t
 		}
 	}

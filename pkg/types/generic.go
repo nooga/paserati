@@ -398,7 +398,8 @@ func substituteTypeMemo(t Type, substitutions map[*TypeParameter]Type, memo map[
 	case *GenericType:
 		// Substitute the outer parameters inside a generic method's body; its
 		// own type parameters stay generic.
-		return &GenericType{Name: t.Name, TypeParameters: t.TypeParameters, Body: substituteTypeMemo(t.Body, substitutions, memo)}
+		params, substitutions, memo := withOwnDefaults(t.TypeParameters, substitutions, memo)
+		return &GenericType{Name: t.Name, TypeParameters: params, Body: substituteTypeMemo(t.Body, substitutions, memo)}
 	case *TemplateLiteralType:
 		parts := make([]TemplateLiteralPart, len(t.Parts))
 		for i, part := range t.Parts {
@@ -413,6 +414,29 @@ func substituteTypeMemo(t Type, substitutions map[*TypeParameter]Type, memo map[
 	default:
 		return t
 	}
+}
+
+// withOwnDefaults is params, a generic method's own type parameters, with the
+// outer ones substituted in their defaults: then<TResult1 = T> of a
+// Promise<string> is then<TResult1 = string>. Such a parameter is a fresh
+// copy, which the substitution returned puts in the method's body.
+func withOwnDefaults(params []*TypeParameter, substitutions map[*TypeParameter]Type, memo map[*ObjectType]*ObjectType) ([]*TypeParameter, map[*TypeParameter]Type, map[*ObjectType]*ObjectType) {
+	own := params
+	for i, tp := range params {
+		if tp == nil || tp.Default == nil || !mentionsTypeParameter(tp.Default, substitutions, make(map[Type]bool)) {
+			continue
+		}
+		fresh := *tp
+		fresh.Default = substituteTypeMemo(tp.Default, substitutions, memo)
+		if &own[0] == &params[0] {
+			own = slices.Clone(params)
+			substitutions = maps.Clone(substitutions)
+			memo = make(map[*ObjectType]*ObjectType)
+		}
+		own[i] = &fresh
+		substitutions[tp] = &TypeParameterType{Parameter: &fresh}
+	}
+	return own, substitutions, memo
 }
 
 // Helper functions for creating generic types
