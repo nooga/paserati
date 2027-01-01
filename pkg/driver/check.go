@@ -47,6 +47,10 @@ type CheckOptions struct {
 	NoPropertyAccessFromIndexSignature bool
 	NoImplicitReturns                  bool
 	NoFallthroughCasesInSwitch         bool
+	// NoUnusedLocals and NoUnusedParameters report the names a file
+	// declares and never uses (TS6133 and its relatives).
+	NoUnusedLocals     bool
+	NoUnusedParameters bool
 	// Target is --target as a year (3 and 5 for ES3 and ES5, 2015 for ES6,
 	// 9999 for ESNext); 0 is tsc's default, ES2025.
 	Target int
@@ -135,6 +139,8 @@ func (o CheckOptions) apply(c *checker.Checker) {
 	c.SetNoPropertyAccessFromIndexSignature(o.NoPropertyAccessFromIndexSignature)
 	c.SetNoImplicitReturns(o.NoImplicitReturns)
 	c.SetNoFallthroughCasesInSwitch(o.NoFallthroughCasesInSwitch)
+	c.SetNoUnusedLocals(o.NoUnusedLocals)
+	c.SetNoUnusedParameters(o.NoUnusedParameters)
 	c.SetTarget(o.target())
 	c.SetModuleKind(o.Module)
 	c.SetLegacyModuleFormat(LegacyModuleFormat(o.Module))
@@ -204,6 +210,7 @@ func (p *Paserati) CheckFilesWithOptions(files []string, opts CheckOptions) []Fi
 	defer p.moduleLoader.SetParserOptions(nil)
 	loader := p.moduleLoader
 	globals := checker.NewGlobalDeclarations()
+	globals.SeveralFiles = len(files) > 1
 	initializers := opts.Initializers
 	if initializers == nil {
 		initializers = builtins.GetStandardInitializers()

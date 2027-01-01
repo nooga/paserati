@@ -692,7 +692,8 @@ func TestCheckFilesExportStarAs(t *testing.T) {
 
 // TestCheckMatchesTsc checks the programs in testdata/tsc against the errors
 // tsc 6.0.3 (--strict, target and module esnext) reports for them, kept next
-// to each as "line code".
+// to each as "line code". A program whose first line is "// @unused" is
+// checked with --noUnusedLocals and --noUnusedParameters.
 func TestCheckMatchesTsc(t *testing.T) {
 	programs, err := filepath.Glob("testdata/tsc/*.ts")
 	if err != nil || len(programs) == 0 {
@@ -705,7 +706,15 @@ func TestCheckMatchesTsc(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got []string
-			for _, r := range NewPaserati().CheckFiles([]string{program}) {
+			source, err := os.ReadFile(program)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := DefaultCheckOptions()
+			if strings.HasPrefix(string(source), "// @unused\n") {
+				opts.NoUnusedLocals, opts.NoUnusedParameters = true, true
+			}
+			for _, r := range NewPaserati().CheckFilesWithOptions([]string{program}, opts) {
 				for _, d := range r.Diagnostics {
 					got = append(got, fmt.Sprintf("%d %s", d.Pos().Line, d.Code()))
 				}

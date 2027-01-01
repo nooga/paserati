@@ -448,7 +448,13 @@ type TypeParameter struct {
 	IsConst        bool         // Whether it has the `const` modifier
 	IsIn           bool         // Whether it has the `in` variance annotation
 	IsOut          bool         // Whether it has the `out` variance annotation
+	// JSDoc is where a JSDoc @template tag declares it, nil otherwise.
+	JSDoc *TemplateTagPosition
 }
+
+// TemplateTagPosition has the source offsets of a @template tag and of the
+// name of one of the type parameters it declares.
+type TemplateTagPosition struct{ Tag, Name int }
 
 func (tp *TypeParameter) expressionNode()      {}
 func (tp *TypeParameter) TokenLiteral() string { return tp.Token.Literal }

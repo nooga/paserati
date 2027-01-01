@@ -19,6 +19,9 @@ type GlobalDeclarations struct {
 	values map[string]types.Type
 	types  map[string]types.Type
 
+	// SeveralFiles says that the program has more files than one to check.
+	SeveralFiles bool
+
 	lateBases []lateBase
 	derived   map[*types.ObjectType][]*types.ObjectType
 	// declarations are the declarations of each interface, by its type or a

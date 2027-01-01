@@ -826,6 +826,12 @@ type Checker struct {
 	// SetNoImplicitReturns and SetNoFallthroughCasesInSwitch.
 	noImplicitReturns          bool
 	noFallthroughCasesInSwitch bool
+
+	// noUnusedLocals / noUnusedParameters: see unused_names.go.
+	noUnusedLocals     bool
+	noUnusedParameters bool
+	// privateAccesses are the private members the file names, by where.
+	privateAccesses map[int]privateMember
 	// contextualThisBodies: see hasContextualThis.
 	contextualThisBodies  map[parser.Node]bool
 	contextualThisProgram *parser.Program
@@ -3082,6 +3088,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	c.checkCircularTypeParameterConstraints(program)
 	c.checkExternalModuleExports(program)
 	c.reportImplicitAnyParameters()
+	c.checkUnusedNames(program)
 
 	c.applyModuleAugmentations()
 	c.publishUMDGlobals(program)
