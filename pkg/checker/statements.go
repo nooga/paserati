@@ -1590,11 +1590,10 @@ func (c *Checker) checkForOfStatement(node *parser.ForOfStatement) {
 			} else if arrayDestr, ok := node.Variable.(*parser.ArrayDestructuringDeclaration); ok {
 				// Array destructuring: for(const [x, y] of arr)
 				// Define each destructured variable with its type from the element
-				c.reportNotIterable(arrayDestr, elementType)
-				c.checkArrayDestructuringInForLoop(arrayDestr, elementType)
+				c.bindLoopPattern(arrayDestr, elementType)
 			} else if objDestr, ok := node.Variable.(*parser.ObjectDestructuringDeclaration); ok {
 				// Object destructuring: for(const {x, y} of arr)
-				c.checkObjectDestructuringInForLoop(objDestr, elementType)
+				c.bindLoopPattern(objDestr, elementType)
 			} else if exprStmt, ok := node.Variable.(*parser.ExpressionStatement); ok {
 				// This is an existing variable being assigned to
 				if exprStmt.Expression != nil {
@@ -1641,156 +1640,24 @@ func (c *Checker) checkForOfStatement(node *parser.ForOfStatement) {
 
 }
 
-// checkArrayDestructuringInForLoop type-checks array destructuring patterns in for-of/for-in loops
-func (c *Checker) checkArrayDestructuringInForLoop(node *parser.ArrayDestructuringDeclaration, sourceType types.Type) {
-	isVar := node.Token != nil && node.Token.Literal == "var"
-	// For each element in the destructuring pattern, extract its type and define it
-	for i, element := range node.Elements {
-		var elemType types.Type
+// loopPatternSource names the value that the pattern in the head of a for-of or
+// for-in loop takes apart. It is not a name a program can write.
+const loopPatternSource = "...loop"
 
-		// Try to extract element type from source (tuple or array)
-		if tupleType, ok := sourceType.(*types.TupleType); ok && i < len(tupleType.ElementTypes) {
-			elemType = tupleType.ElementTypes[i]
-		} else if arrayType, ok := sourceType.(*types.ArrayType); ok {
-			elemType = arrayType.ElementType
-		} else {
-			elemType = types.Any
-		}
-
-		// Handle rest elements
-		if element.IsRest {
-			// Rest elements get array type
-			elemType = &types.ArrayType{ElementType: elemType}
-		}
-
-		// Apply default value type if present
-		if element.Default != nil {
-			c.visit(element.Default)
-			defaultType := element.Default.GetComputedType()
-			if defaultType != nil {
-				elemType = defaultType
-			}
-		}
-
-		// Define the variable(s) from the target
-		c.defineDestructuringTarget(element.Target, elemType, node.IsConst, isVar)
-	}
-}
-
-// checkObjectDestructuringInForLoop type-checks object destructuring patterns in for-of/for-in loops
-func (c *Checker) checkObjectDestructuringInForLoop(node *parser.ObjectDestructuringDeclaration, sourceType types.Type) {
-	isVar := node.Token != nil && node.Token.Literal == "var"
-	// For each property in the destructuring pattern, extract its type and define it
-	for _, prop := range node.Properties {
-		var propType types.Type
-
-		// Try to extract property type from source object
-		if keyIdent, ok := prop.Key.(*parser.Identifier); ok {
-			propKey := keyIdent.Value
-			if isPrimitiveDestructuringSource(sourceType) {
-				if pt := c.getPropertyTypeFromType(sourceType, propKey, false); pt != nil && pt != types.Never {
-					propType = pt
-				} else {
-					c.addErrorWithCode(prop.Key, errors.TS2339, fmt.Sprintf("Property '%s' does not exist on type '%s'.", propKey, primitiveApparentName(sourceType)))
-					propType = types.Any
-				}
-			} else if objType, ok := sourceType.(*types.ObjectType); ok {
-				if pt, exists := c.resolveObjectMemberForDestructuring(objType, propKey); exists {
-					propType = c.withOptionalUndefined(objType, propKey, pt)
-				} else {
-					propType = types.Any
-				}
-			} else {
-				propType = types.Any
-			}
-		} else {
-			// Computed property - can't check statically
-			propType = types.Any
-		}
-
-		// Apply default value type if present
-		if prop.Default != nil {
-			c.visit(prop.Default)
-			defaultType := prop.Default.GetComputedType()
-			if defaultType != nil && propType == types.Any {
-				propType = defaultType
-			} else if defaultType != nil {
-				propType = c.typeWithPatternDefault(propType, defaultType)
-			}
-		}
-
-		// Define the variable from the target
-		c.defineDestructuringTarget(prop.Target, propType, node.IsConst, isVar)
-	}
-
-	// Handle rest property
-	if node.RestProperty != nil {
-		c.defineDestructuringTarget(node.RestProperty.Target, c.objectRestType(sourceType, declaredPatternKeys(node.Properties)), node.IsConst, isVar)
-	}
-}
-
-// defineDestructuringTarget defines variables from a destructuring target (handles nested patterns)
-// defineDestructuringTarget defines the bindings of a for-of/for-in head's
-// destructuring pattern. isVar routes them to the function scope, since `var` is
-// function-scoped however deep the loop sits (see declarationEnv).
-//
-// Note this walker is shallower than checkDestructuringTargetForDeclaration: for
-// a nested object pattern it reads prop.Key only, so a nested *renamed* target
-// (`{f: {g: h}}`) binds g rather than h. Pre-existing, and not about scope.
-func (c *Checker) defineDestructuringTarget(target parser.Expression, typ types.Type, isConst bool, isVar bool) {
-	// A nested default or rest wraps the binding - see
-	// unwrapNestedPatternTarget. Without this, `for (const [[x, ...ys]] of xs)`
-	// and `for (const {a: [q = 5]} of xs)` silently bound nothing (this walk's
-	// default case skips quietly), so the later read was TS2304.
-	target, typ = c.unwrapNestedPatternTarget(target, typ)
-	env := c.declarationEnv(isVar)
-	switch t := target.(type) {
-	case *parser.Identifier:
-		// Simple identifier - define it
-		env.Define(t.Value, typ, isConst)
-		t.SetComputedType(typ)
-	case *parser.ArrayLiteral:
-		// Nested array destructuring - recursively handle
-		for i, elem := range t.Elements {
-			var elemType types.Type
-			if tupleType, ok := typ.(*types.TupleType); ok && i < len(tupleType.ElementTypes) {
-				elemType = tupleType.ElementTypes[i]
-			} else if arrayType, ok := typ.(*types.ArrayType); ok {
-				elemType = arrayType.ElementType
-			} else {
-				elemType = types.Any
-			}
-			c.defineDestructuringTarget(elem, elemType, isConst, isVar)
-		}
-	case *parser.ObjectLiteral:
-		// Nested object destructuring - recursively handle
-		for _, prop := range t.Properties {
-			// A rest element nested inside the pattern (`{a: {b, ...rr}}`)
-			// arrives as a SpreadElement in Key, so the identifier check below
-			// would skip it silently and the later read would be "Cannot find
-			// name 'rr'".
-			if spread, isRest := prop.Key.(*parser.SpreadElement); isRest {
-				c.defineDestructuringTarget(spread.Argument, c.nestedObjectPatternRestType(typ, t), isConst, isVar)
-				continue
-			}
-			// Extract key name from the property
-			if ident, ok := prop.Key.(*parser.Identifier); ok {
-				var propType types.Type
-				if objType, ok := typ.(*types.ObjectType); ok {
-					if pt, exists := objType.Props()[ident.Value]; exists {
-						propType = pt
-					} else {
-						propType = types.Any
-					}
-				} else {
-					propType = types.Any
-				}
-				env.Define(ident.Value, propType, isConst)
-				ident.SetComputedType(propType)
-			}
-		}
-	default:
-		// Unsupported target type - just skip
+// bindLoopPattern declares the names that the pattern in the head of a loop
+// binds, in the loop's scope: a declaration of the pattern from a value of the
+// type t that each iteration gives.
+func (c *Checker) bindLoopPattern(pattern parser.Node, t types.Type) {
+	c.env.Define(loopPatternSource, t, true)
+	switch decl := pattern.(type) {
+	case *parser.ArrayDestructuringDeclaration:
+		cp := *decl
+		cp.Value, cp.TypeAnnotation = &parser.Identifier{Token: decl.Token, Value: loopPatternSource}, nil
+		c.checkArrayDestructuringDeclaration(&cp)
+	case *parser.ObjectDestructuringDeclaration:
+		cp := *decl
+		cp.Value, cp.TypeAnnotation = &parser.Identifier{Token: decl.Token, Value: loopPatternSource}, nil
+		c.checkObjectDestructuringDeclaration(&cp)
 	}
 }
 
@@ -1866,10 +1733,10 @@ func (c *Checker) checkForInStatement(node *parser.ForInStatement) {
 				}
 			} else if arrayDestr, ok := node.Variable.(*parser.ArrayDestructuringDeclaration); ok {
 				// Array destructuring: for(const [x, y] in obj)
-				c.checkArrayDestructuringInForLoop(arrayDestr, elementType)
+				c.bindLoopPattern(arrayDestr, elementType)
 			} else if objDestr, ok := node.Variable.(*parser.ObjectDestructuringDeclaration); ok {
 				// Object destructuring: for(const {x, y} in obj)
-				c.checkObjectDestructuringInForLoop(objDestr, elementType)
+				c.bindLoopPattern(objDestr, elementType)
 			} else if constStmt, ok := node.Variable.(*parser.ConstStatement); ok {
 				// Define the loop variable with string type (property names)
 				if constStmt.Name != nil {
