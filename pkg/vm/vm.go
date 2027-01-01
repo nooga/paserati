@@ -2091,8 +2091,15 @@ func (vm *VM) run() (status InterpretResult, resultValue Value) {
 	// code of its own: an exception caught in it is no news to that opcode.
 	helperCallDepth := vm.helperCallDepth
 	vm.helperCallDepth = 0
+	// Nor is the code called with `new` if the native that had it run was: a
+	// script, a module or a callback calls natives of its own, and the opcodes
+	// for an ordinary call leave these fields alone. (new.target of a function
+	// is in its frame.)
+	newTarget, inConstructorCall := vm.currentNewTarget, vm.inConstructorCall
+	vm.currentNewTarget, vm.inConstructorCall = Undefined, false
 	defer func() {
 		vm.helperCallDepth = helperCallDepth
+		vm.currentNewTarget, vm.inConstructorCall = newTarget, inConstructorCall
 		if r := recover(); r != nil {
 			status = vm.handleRunPanic(r)
 			resultValue = Undefined
@@ -11625,12 +11632,7 @@ startExecution:
 					newTargetForNative = frame.newTargetValue
 				}
 				frame.ip = callerIP
-				prevNewTarget := vm.currentNewTarget
-				vm.currentNewTarget = newTargetForNative
-				vm.inConstructorCall = true
-				result, err := builtin.Fn(args)
-				vm.inConstructorCall = false
-				vm.currentNewTarget = prevNewTarget
+				result, err := vm.constructNative(builtin.Fn, args, newTargetForNative)
 				if err != nil {
 					// Check if this is an ExceptionError (already has an exception value)
 					if ee, ok := err.(ExceptionError); ok {
@@ -11693,7 +11695,7 @@ startExecution:
 					// already reported it and zeroed frameCount to stop execution,
 					// so there is no frame for the loop to resume into and
 					// `continue` would decode the dead frame's bytecode (#156).
-					if vm.frameCount == 0 {
+					if vm.frameCount == 0 || vm.unwindingCrossedNative {
 						return InterpretRuntimeError, vm.currentException
 					}
 					continue // Let exception handling take over
@@ -11757,12 +11759,7 @@ startExecution:
 					newTargetForNative = frame.newTargetValue
 				}
 				frame.ip = callerIP
-				prevNewTarget := vm.currentNewTarget
-				vm.currentNewTarget = newTargetForNative
-				vm.inConstructorCall = true
-				result, err := builtinWithProps.Fn(args)
-				vm.inConstructorCall = false
-				vm.currentNewTarget = prevNewTarget
+				result, err := vm.constructNative(builtinWithProps.Fn, args, newTargetForNative)
 				if err != nil {
 					// Check if this is an ExceptionError (already has an exception value)
 					if ee, ok := err.(ExceptionError); ok {
@@ -11850,7 +11847,7 @@ startExecution:
 					// already reported it and zeroed frameCount to stop execution,
 					// so there is no frame for the loop to resume into and
 					// `continue` would decode the dead frame's bytecode (#156).
-					if vm.frameCount == 0 {
+					if vm.frameCount == 0 || vm.unwindingCrossedNative {
 						return InterpretRuntimeError, vm.currentException
 					}
 					continue // Let exception handling take over
@@ -12086,12 +12083,7 @@ startExecution:
 						newTargetForNative = frame.newTargetValue
 					}
 					frame.ip = callerIP
-					prevNewTarget := vm.currentNewTarget
-					vm.currentNewTarget = newTargetForNative
-					vm.inConstructorCall = true
-					result, err := nf.Fn(finalArgs)
-					vm.inConstructorCall = false
-					vm.currentNewTarget = prevNewTarget
+					result, err := vm.constructNative(nf.Fn, finalArgs, newTargetForNative)
 					if err != nil {
 						// Check if this is an ExceptionError (already has an exception value)
 						if ee, ok := err.(ExceptionError); ok {
@@ -12137,11 +12129,15 @@ startExecution:
 						ip = frame.ip
 						continue
 					}
+					if vm.handlerFound {
+						vm.handlerFound = false
+						goto reloadFrame
+					}
 					if vm.unwinding {
 						// See #156: with no frames left there is nothing to
 						// resume into, and `continue` would run the dead frame's
 						// bytecode.
-						if vm.frameCount == 0 {
+						if vm.frameCount == 0 || vm.unwindingCrossedNative {
 							return InterpretRuntimeError, vm.currentException
 						}
 						continue
@@ -12173,12 +12169,7 @@ startExecution:
 						newTargetForNative = frame.newTargetValue
 					}
 					frame.ip = callerIP
-					prevNewTarget := vm.currentNewTarget
-					vm.currentNewTarget = newTargetForNative
-					vm.inConstructorCall = true
-					result, err := nfp.Fn(finalArgs)
-					vm.inConstructorCall = false
-					vm.currentNewTarget = prevNewTarget
+					result, err := vm.constructNative(nfp.Fn, finalArgs, newTargetForNative)
 					if err != nil {
 						if ee, ok := err.(ExceptionError); ok {
 							vm.throwException(ee.GetExceptionValue())
@@ -12223,11 +12214,15 @@ startExecution:
 						ip = frame.ip
 						continue
 					}
+					if vm.handlerFound {
+						vm.handlerFound = false
+						goto reloadFrame
+					}
 					if vm.unwinding {
 						// See #156: with no frames left there is nothing to
 						// resume into, and `continue` would run the dead frame's
 						// bytecode.
-						if vm.frameCount == 0 {
+						if vm.frameCount == 0 || vm.unwindingCrossedNative {
 							return InterpretRuntimeError, vm.currentException
 						}
 						continue

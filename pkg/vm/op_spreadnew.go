@@ -413,12 +413,7 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 			newTargetForNative = frame.newTargetValue
 		}
 		frame.ip = callerIP
-		prevNewTarget := vm.currentNewTarget
-		vm.currentNewTarget = newTargetForNative
-		vm.inConstructorCall = true
-		result, nativeErr := fn(spreadArgs)
-		vm.inConstructorCall = false
-		vm.currentNewTarget = prevNewTarget
+		result, nativeErr := vm.constructNative(fn, spreadArgs, newTargetForNative)
 		if nativeErr != nil {
 			if ee, ok := nativeErr.(ExceptionError); ok {
 				vm.throwException(ee.GetExceptionValue())
@@ -429,6 +424,15 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 			}
 			status := vm.runtimeError("Native constructor error: %s", nativeErr.Error())
 			return status, Undefined
+		}
+
+		// An exception the native saw thrown, and left to us.
+		if vm.handlerFound {
+			vm.handlerFound = false
+			return InterpretOK, Undefined
+		}
+		if vm.unwinding {
+			return InterpretRuntimeError, Undefined
 		}
 
 		// Subclass-of-native: when super(...args) reaches a native ctor that built
