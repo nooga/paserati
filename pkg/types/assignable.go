@@ -269,6 +269,11 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	target = simplifyMappedType(target)
 	source = simplifyKeyof(source)
 	target = simplifyKeyof(target)
+	if enum, ok := source.(*EnumType); ok {
+		if to, ok := target.(*ObjectType); ok && len(to.IndexSigs()) > 0 {
+			source = enum.AsObject()
+		}
+	}
 	// S is assignable to keyof T if it is to keyof C, C the constraint of T:
 	// whatever T is, it has at least the keys of C.
 	if kt, ok := target.(*KeyofType); ok {
