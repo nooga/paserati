@@ -2483,12 +2483,12 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 	}
 	if pIsInst || aIsInst {
 		if pIsInst {
-			if body := pInst.Substitute(); body != nil {
+			if body := c.rel.InstanceOf(pInst); body != nil {
 				paramType = body
 			}
 		}
 		if aIsInst {
-			if body := aInst.Substitute(); body != nil {
+			if body := c.rel.InstanceOf(aInst); body != nil {
 				argType = body
 			}
 		}

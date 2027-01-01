@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"reflect"
+	"slices"
 
 	"github.com/nooga/paserati/pkg/vm"
 )
@@ -17,6 +18,8 @@ import (
 type instances struct {
 	first map[string]Type // the first instance met with a key
 	of    map[*ObjectType]Type
+	// made are the first instantiations met, by generic and arguments.
+	made map[string]*InstantiatedType
 }
 
 // maxInterned bounds the instances kept: what is dropped is met again.
@@ -38,6 +41,7 @@ func (in *instances) identity(t Type) Type {
 	}
 	if in.of == nil || len(in.of) >= maxInterned {
 		in.first, in.of = map[string]Type{}, map[*ObjectType]Type{}
+		in.made = nil // its keys name the instances dropped
 	}
 	first, ok := in.first[string(key)]
 	if !ok {
@@ -46,6 +50,29 @@ func (in *instances) identity(t Type) Type {
 	}
 	in.of[obj] = first
 	return first
+}
+
+// InstanceOf is what inst is an instantiation as, which others of the same
+// generic with the same arguments share.
+func (r *Relation) InstanceOf(inst *InstantiatedType) Type {
+	if inst.substituted != nil {
+		return inst.substituted
+	}
+	in := &r.instances
+	key, ok := in.appendKey(nil, inst, 0)
+	if !ok {
+		return inst.Substitute()
+	}
+	if first, ok := in.made[string(key)]; ok {
+		inst.substituted = first.substituted
+		return inst.substituted
+	}
+	body := inst.Substitute()
+	if in.made == nil || len(in.made) >= maxInterned {
+		in.made = map[string]*InstantiatedType{}
+	}
+	in.made[string(key)] = inst // (its arguments stay alive, so the key does too)
+	return body
 }
 
 func (in *instances) instanceKey(key []byte, obj *ObjectType, depth int) ([]byte, bool) {
@@ -95,10 +122,17 @@ func (in *instances) appendKey(key []byte, t Type, depth int) (_ []byte, ok bool
 		case tt.Value.IsNumber():
 			return binary.BigEndian.AppendUint64(append(key, 'N'), math.Float64bits(tt.Value.ToFloat())), true
 		}
+	case *InstantiatedType:
+		key = appendPointer(append(key, 'G'), tt.Generic)
+		return parts('(', tt.TypeArguments)
 	case *ArrayType:
 		return parts('A', []Type{tt.ElementType})
 	case *ReadonlyType:
 		return parts('R', []Type{tt.InnerType})
+	case *TupleType:
+		if tt.RestElementType == nil && len(tt.Trailing) == 0 && len(tt.Variadic) == 0 && !slices.Contains(tt.OptionalElements, true) {
+			return parts('L', tt.ElementTypes)
+		}
 	case *UnionType:
 		return parts('U', tt.Types)
 	case *IntersectionType:

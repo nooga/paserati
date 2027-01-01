@@ -621,14 +621,14 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 	if sourceInst, ok := source.(*InstantiatedType); ok {
 		if done, ok := r.enterInstantiation(sourceInst.Generic); ok {
 			defer done()
-			return r.isAssignable(sourceInst.Substitute(), target)
+			return r.isAssignable(r.InstanceOf(sourceInst), target)
 		}
 		return true
 	}
 	if targetInst, ok := target.(*InstantiatedType); ok {
 		if done, ok := r.enterInstantiation(targetInst.Generic); ok {
 			defer done()
-			return r.isAssignable(source, targetInst.Substitute())
+			return r.isAssignable(source, r.InstanceOf(targetInst))
 		}
 		return true
 	}
