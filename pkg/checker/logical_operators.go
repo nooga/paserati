@@ -9,13 +9,18 @@ import (
 	"github.com/nooga/paserati/pkg/vm"
 )
 
-// checkInfixExpression type-checks a binary expression. rightContext, when
+// checkInfixExpression type-checks a binary expression. context, when
 // non-nil, is contextual type information to apply to the right operand —
 // used so that e.g. `flag && (s => s)` infers its arrow parameter type from
 // a surrounding call argument's expected type, the same way the arrow would
-// if it were the argument directly.
-func (c *Checker) checkInfixExpression(node *parser.InfixExpression, rightContext *ContextualType) {
-	c.visit(node.Left)
+// if it were the argument directly. The left operand of || and ?? may be the
+// value as well, and has the same context.
+func (c *Checker) checkInfixExpression(node *parser.InfixExpression, context *ContextualType) {
+	if context != nil && (node.Operator == "||" || node.Operator == "??") {
+		c.visitWithContext(node.Left, context)
+	} else {
+		c.visit(node.Left)
+	}
 	if c.noImplicitAny && (node.Operator == "||" || node.Operator == "??") {
 		// `f || (x => ...)`: the left operand types the right one.
 		if lt := node.Left.GetComputedType(); lt != nil && lt != types.Any && c.parameterTypeIsFunctionLike(types.RemoveNullishTypes(lt)) {
@@ -62,8 +67,16 @@ func (c *Checker) checkInfixExpression(node *parser.InfixExpression, rightContex
 		}
 	}
 
-	if rightContext != nil {
-		c.visitWithContext(node.Right, rightContext)
+	if context == nil && (node.Operator == "||" || node.Operator == "??") {
+		// `sets.get(k) ?? new Set()`: what the left operand is types the right.
+		if left := node.Left.GetComputedType(); left != nil && left != types.Any {
+			if rest := types.RemoveNullishTypes(left); rest != types.Never && rest != types.Unknown {
+				context = &ContextualType{ExpectedType: rest, IsContextual: true}
+			}
+		}
+	}
+	if context != nil {
+		c.visitWithContext(node.Right, context)
 	} else {
 		c.visit(node.Right)
 	}
