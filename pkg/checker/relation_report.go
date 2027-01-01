@@ -386,7 +386,10 @@ func elementTargetType(target types.Type, i int) types.Type {
 		if i < len(t.ElementTypes) {
 			return t.ElementTypes[i]
 		}
-		return t.RestElementType
+		if t.RestElementType == nil {
+			return nil
+		}
+		return tupleRestElement(t)
 	case *types.UnionType:
 		var found []types.Type
 		for _, m := range t.Types {
@@ -695,6 +698,7 @@ func (c *Checker) weakTarget(t types.Type) (*types.ObjectType, bool) {
 // the failure on the offending property, element or return expression
 // (elaborateError). It reports whether any diagnostic was produced.
 func (c *Checker) elaborate(expr parser.Expression, source, target types.Type, head relHead) bool {
+	target = readAlias(target)
 	if c.didYouMeanToCall(source, target) {
 		// elaborateDidYouMeanToCallOrConstruct: calling the source would
 		// have worked, so the head error is reported on the expression.
@@ -754,6 +758,9 @@ func (c *Checker) elaborate(expr parser.Expression, source, target types.Type, h
 		for i, el := range e.Elements {
 			if _, spread := el.(*parser.SpreadElement); spread || el == nil {
 				continue
+			}
+			if tuple, ok := target.(*types.TupleType); ok && i >= len(tuple.ElementTypes) {
+				continue // elaborateElementwise: a rest has no property "2"
 			}
 			et := elementTargetType(target, i)
 			sp := el.GetComputedType()

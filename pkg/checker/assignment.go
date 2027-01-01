@@ -720,6 +720,38 @@ func resolvedAliasRef(t types.Type) types.Type {
 	return t
 }
 
+// readAliases resolves what the type of a value just read refers to by name: a
+// member of an alias typed by that alias, `type List = null | { next: List }`,
+// was declared before the alias stood for anything.
+func readAliases(node parser.Expression) {
+	t := node.GetComputedType()
+	if known := readAlias(t); known != t {
+		node.SetComputedType(known)
+	}
+}
+
+// readAlias is t with a reference to an alias, or one in a union, resolved.
+func readAlias(t types.Type) types.Type {
+	union, ok := t.(*types.UnionType)
+	if !ok {
+		return resolvedAliasRef(t)
+	}
+	var known []types.Type
+	for i, m := range union.Types {
+		r := resolvedAliasRef(m)
+		if r != m && known == nil {
+			known = append([]types.Type{}, union.Types...)
+		}
+		if known != nil {
+			known[i] = r
+		}
+	}
+	if known == nil {
+		return t
+	}
+	return types.NewUnionType(known...)
+}
+
 // hasNarrowingInChain reports whether some enclosing scope narrows key.
 func (c *Checker) hasNarrowingInChain(key string) bool {
 	for e := c.env; e != nil; e = e.outer {

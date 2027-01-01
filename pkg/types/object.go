@@ -645,6 +645,11 @@ func (ot *ObjectType) equalsIn(other Type, s *equalsState) bool {
 	if ot == otherOt {
 		return true
 	}
+	if ot.Pending || otherOt.Pending {
+		// Interfaces without their members yet would all look the same, and
+		// a union of two would keep one.
+		return false
+	}
 
 	if ot.Instantiates != nil && ot.Instantiates == otherOt.Instantiates &&
 		len(ot.GenericArgs) == len(otherOt.GenericArgs) {

@@ -3960,6 +3960,7 @@ func (c *Checker) visit(node parser.Node) {
 		debugPrintf("// [Checker Visit Block] Created Block Env: %p (outer: %p)\n", c.env, originalEnv) // DEBUG
 
 		c.preRegisterBlockScoped(node.Statements)
+		c.noteLaterTypes(node.Statements)
 
 		// --- NEW: Process Hoisted Declarations for this block FIRST ---
 		if len(node.HoistedDeclarations) > 0 {
@@ -4847,6 +4848,7 @@ func (c *Checker) visit(node parser.Node) {
 
 	case *parser.CallExpression:
 		c.checkCallExpression(node)
+		readAliases(node)
 		// A type guard's call is a boolean; the condition it stands in reads
 		// the predicate from the callee.
 		if pred, ok := node.GetComputedType().(*types.TypePredicateType); ok && !pred.Asserts {
@@ -4864,6 +4866,7 @@ func (c *Checker) visit(node parser.Node) {
 
 	case *parser.AwaitExpression:
 		c.checkAwaitExpression(node)
+		readAliases(node)
 
 	case *parser.AssignmentExpression:
 		c.checkAssignmentExpression(node)
@@ -4899,10 +4902,12 @@ func (c *Checker) visit(node parser.Node) {
 
 	case *parser.IndexExpression:
 		c.checkIndexExpression(node)
+		readAliases(node)
 
 	// --- NEW: Member Expression Type Checking ---
 	case *parser.MemberExpression:
 		c.checkMemberExpression(node)
+		readAliases(node)
 		if t := node.GetComputedType(); len(c.lateReturns) > 0 {
 			if settled := c.settleReturn(t, c.lateCallee == parser.Expression(node)); settled != t {
 				node.SetComputedType(settled)
@@ -5936,6 +5941,9 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 		return
 	}
 
+	if known := readAlias(context.ExpectedType); known != context.ExpectedType {
+		context = context.retyped(known)
+	}
 	if ia, ok := context.ExpectedType.(*types.IndexedAccessType); ok {
 		// A literal or function is typed by what every T[K] is.
 		switch node.(type) {

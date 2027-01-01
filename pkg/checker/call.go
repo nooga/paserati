@@ -2544,8 +2544,9 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 				constraints = append(constraints, restConstraints...)
 			}
 			if rest, ok := pType.RestElementType.(*types.ArrayType); ok && len(pType.Trailing) == 0 {
-				for _, e := range aTuple.ElementTypes[minLen:] {
-					constraints = append(constraints, c.collectConstraintsFromTypeSeen(rest.ElementType, e, seen)...)
+				// The rest takes the remaining elements as one array.
+				if left := aTuple.ElementTypes[minLen:]; len(left) > 0 {
+					constraints = append(constraints, c.collectConstraintsFromTypeSeen(rest.ElementType, types.NewUnionType(left...), seen)...)
 				}
 			}
 		}

@@ -137,11 +137,44 @@ func (c *Checker) declareInterfaceLater(node *parser.InterfaceDeclaration, expor
 // once that is checked.
 func (e *Environment) referenceTo(name string) *types.GenericTypeAliasForwardReference {
 	return &types.GenericTypeAliasForwardReference{AliasName: name, Scope: func(n string) (types.Type, bool) {
-		if e.laterInterfaces[n] {
+		if e.laterInterfaces[n] || e.typeAliases[n] == nil && e.declaresLater(n) {
 			return nil, false
 		}
 		return e.ResolveType(n)
 	}}
+}
+
+// noteLaterTypes makes the types a block declares known in all of it.
+func (c *Checker) noteLaterTypes(stmts []parser.Statement) {
+	for _, stmt := range stmts {
+		name := declaredTypeName(stmt)
+		if name == "" {
+			continue
+		}
+		switch s := stmt.(type) {
+		case *parser.NamespaceDeclaration:
+		case *parser.TypeAliasStatement:
+			c.declareOnDemand(name, func() { c.checkTypeAliasStatement(s) })
+		default:
+			if c.env.laterTypes == nil {
+				c.env.laterTypes = map[string]bool{}
+			}
+			c.env.laterTypes[name] = true
+		}
+	}
+}
+
+// declaresLater reports whether this scope declares a type name whose
+// declaration has not been checked yet, and which hides one from outside it.
+func (e *Environment) declaresLater(name string) bool {
+	if !e.laterTypes[name] && e.pendingClasses[name] == nil || e.outer == nil {
+		return false
+	}
+	if _, found := e.outer.ResolveType(name); found {
+		return true
+	}
+	_, _, found := e.outer.Resolve(name)
+	return found
 }
 
 // notReached reports whether t stands for a type whose declaration has not

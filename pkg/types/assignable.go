@@ -355,35 +355,26 @@ func (r *Relation) isAssignableStep(source, target Type) bool {
 		}
 	}
 
-	// Handle forward references - they should be treated as equivalent to each other
-	// This is a simple approach for now - in a full implementation, we'd resolve them properly
-	if sourceRef, ok := source.(*TypeAliasForwardReference); ok {
-		if targetRef, ok := target.(*TypeAliasForwardReference); ok {
-			if sourceRef.AliasName == targetRef.AliasName {
-				return true
-			}
-			// Two recursive aliases (`type A = [string, A]`, `type B =
-			// [string, B]`) relate structurally; the pair is assumed
-			// related while their bodies are compared.
-			if sourceRef.Resolve != nil && targetRef.Resolve != nil {
-				rs, rt := sourceRef.Resolve(), targetRef.Resolve()
-				if rs != nil && rt != nil && rs != source && rt != target {
-					if _, isRef := rs.(*TypeAliasForwardReference); !isRef {
-						if _, isRef := rt.(*TypeAliasForwardReference); !isRef {
-							return r.isAssignable(rs, rt)
-						}
-					}
-				}
-			}
-			return false
-		}
-		// For now, we'll be permissive with forward references in one direction
-		// In a full implementation, we'd resolve the forward reference first
+	// A type alias named by its own declaration relates as what it stands for;
+	// the pair is assumed related while the bodies are compared. One that
+	// stands for nothing yet relates to anything.
+	sourceRef, sourceIsRef := source.(*TypeAliasForwardReference)
+	targetRef, targetIsRef := target.(*TypeAliasForwardReference)
+	if sourceIsRef && targetIsRef && sourceRef.AliasName == targetRef.AliasName {
 		return true
 	}
-	if _, ok := target.(*TypeAliasForwardReference); ok {
-		// Target is a forward reference - be permissive for now
-		return true
+	if sourceIsRef || targetIsRef {
+		s, t := source, target
+		if sourceIsRef {
+			s = sourceRef.standsFor()
+		}
+		if targetIsRef {
+			t = targetRef.standsFor()
+		}
+		if s == nil || t == nil {
+			return true
+		}
+		return r.isAssignable(s, t)
 	}
 
 	// NoInfer<X> (a lib intrinsic Paserati keeps as a reference) relates as X.
@@ -2154,7 +2145,7 @@ func (r *Relation) indexSignaturesRelatedBy(sourceObj, targetObj *ObjectType, so
 			}
 			// No implicit index signature: tolerate only when nothing is declared
 			// that could violate it (an empty source relates vacuously).
-			if len(sourceProps) == 0 {
+			if len(sourceProps) == 0 && len(sourceObj.CallSigs()) == 0 {
 				continue
 			}
 			return false
