@@ -117,10 +117,11 @@ func (c *Checker) errorPlaces(fn func()) []errors.Position {
 
 // addErrorAtCallee reports an error about a call as a whole where tsc does
 // (getDiagnosticSpanForCallNode): on the name of the method called, or the
-// start of any other callee.
+// start of any other callee. That of `new C()` is pointed at when no overload fits,
+// but not for the number of arguments.
 func (c *Checker) addErrorAtCallee(node parser.Node, code, message string) {
 	call, ok := node.(*parser.CallExpression)
-	if !ok || call.Function == nil || call.Token != nil && call.Token.Type == lexer.NEW {
+	if !ok || call.Function == nil || code != errors.TS2769 && call.Token != nil && call.Token.Type == lexer.NEW {
 		c.addErrorWithCode(node, code, message)
 		return
 	}

@@ -1,0 +1,25 @@
+interface Comp { el: string; init(): void; data: any; on(e: number): void }
+declare function reg2<T extends object>(name: string, c: T & Partial<Comp>): T;
+const r1 = reg2("a", { schema: 1, multiply: f => f, on(e) { e.toFixed(); } });
+const r2 = reg2("a", { schema: 1, on(e) { e.toFixed(); }, x: 2 }); const s2: never = r2;
+declare function reg3<T>(c: T & { on(e: number): void }): T;
+const r3 = reg3({ a: 1, on(e) { e.toFixed(); }, b: "x" }); const s3: never = r3;
+declare function reg4<T>(c: { s: T, on(e: number): void }): T;
+const r4 = reg4({ s: { a: 1 }, on(e) { e.toFixed(); } }); const s4: never = r4;
+declare function reg5<T>(c: { [K in keyof T]: { v: T[K]; cb?(e: number): void } }): T;
+const r5 = reg5({ a: { v: 1 }, b: { v: "x", cb(e) { e.toFixed(); } } }); const s5: never = r5;
+declare function reg6<T>(c: T & ThisType<T>): T;
+const r6 = reg6({ a: 1, m() { return this.a; }, n(x: number) { return this.m() + x; } }); const s6: never = r6;
+declare function reg7<D, M>(c: { data?: D; methods?: M & ThisType<D & M> }): D & M;
+const r7 = reg7({ data: { x: 1 }, methods: { m(d: number) { return this.x + d; }, n() { this.m(1); } } }); const s7: never = r7;
+declare function reg8<T>(c: T & { on(e: T): void }): T;
+declare function reg9<T>(c: T): T;
+const r9 = reg9({ a: 1, on(e: number) { }, b: "x" }); const s9: never = r9; const r10 = reg9({ a: 1, f: x => x, g() { return this.a; } }); const s10: never = r10;
+declare function reg10<T>(c: { [K in keyof T]: { v: T[K]; cb?(e: T[K]): void } }): T;
+const r11 = reg10({ a: { v: 1, cb(e) { const z: never = e; } }, b: { v: "x", cb(e) { const z: never = e; } } }); const s11: never = r11;
+declare function reg12<T>(a: T, c: T & { on(e: number): void }): T;
+const r12 = reg12({ a: 1 }, { a: 1, on(e) { e.toFixed(); } }); const s12: never = r12;
+declare function reg13<T>(c: Partial<T> & { on(e: number): void }): T;
+const r13 = reg13({ a: 1, on(e) { e.toFixed(); } }); const s13: never = r13;
+declare function reg14<T>(c: T | { on(e: number): void }): T;
+const r14 = reg14({ a: 1, on(e) { e.toFixed(); } }); const s14: never = r14;

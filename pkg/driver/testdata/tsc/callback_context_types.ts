@@ -1,0 +1,14 @@
+type BP = { locale: string };
+type Props<T extends BP> = { children: (props: T) => string } & T;
+declare function Comp<T extends BP>(props: Props<T>): T;
+const bp: BP = { locale: 'en' };
+Comp({ ...bp, children: (props) => props.zzz }).q;
+declare function C2<T extends BP>(props: T & { cb(x: T): void }): T;
+C2({ locale: "x", cb(x) { const q: never = x; } }).q;
+declare function C3<T extends BP>(props: { cb(x: T): void; v?: T }): T;
+C3({ cb(x) { const q: never = x; } }).q;
+declare function C4<T extends BP>(cb: (x: T) => void): T;
+C4((x) => { const q: never = x; }).q;
+declare function C5<T>(props: { cb(x: T): void; v?: T }): T;
+declare function C6<T extends BP>(props: { cb(x: T): void; v?: T }): T;
+C6({ cb(x) { const q: never = x; }, v: { locale: "s", b: 1 } }).q;

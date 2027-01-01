@@ -1,0 +1,10 @@
+type U = T1 | T2;
+type T1 = { type: 1 };
+type T2 = { type: 2 } | string;
+declare const v: Partial<U>;
+const x: {q: 1} = v;
+type V1 = { type: 1 };
+type V2 = { type: 2 } | string;
+type V = V1 | V2;
+declare const w: Partial<V>;
+const y: {q: 1} = w;

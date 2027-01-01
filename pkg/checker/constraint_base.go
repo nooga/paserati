@@ -356,6 +356,20 @@ func (c *Checker) apparentContextualType(t types.Type) types.Type {
 		if changed {
 			return types.NewUnionType(members...)
 		}
+	case *types.IntersectionType:
+		// `T & { on(e: number): void }`: T has what its constraint has.
+		var members []types.Type
+		for _, m := range tt.Types {
+			if tp, ok := m.(*types.TypeParameterType); ok && tp.ThisOf == nil {
+				if m = c.apparentContextualType(tp); m == tp || m == types.Any {
+					continue
+				}
+			}
+			members = append(members, m)
+		}
+		if len(members) > 0 && !slices.Equal(members, tt.Types) {
+			return types.NewIntersectionType(members...)
+		}
 	}
 	return t
 }
