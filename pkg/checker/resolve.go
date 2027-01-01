@@ -885,17 +885,17 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 
 	// --- NEW: Handle Literal Type Nodes ---
 	case *parser.StringLiteral:
-		return &types.LiteralType{Value: vm.String(node.Value)}
+		return &types.LiteralType{Value: vm.String(node.Value), Regular: true}
 	case *parser.NumberLiteral:
-		return &types.LiteralType{Value: vm.Number(node.Value)}
+		return &types.LiteralType{Value: vm.Number(node.Value), Regular: true}
 	case *parser.BigIntLiteral:
 		// A bigint literal type: `1n`.
 		if v, ok := new(big.Int).SetString(node.Value, 0); ok {
-			return &types.LiteralType{Value: vm.NewBigInt(v)}
+			return &types.LiteralType{Value: vm.NewBigInt(v), Regular: true}
 		}
 		return types.BigInt
 	case *parser.BooleanLiteral:
-		return &types.LiteralType{Value: vm.BooleanValue(node.Value)}
+		return &types.LiteralType{Value: vm.BooleanValue(node.Value), Regular: true}
 	case *parser.NullLiteral:
 		return types.Null
 	case *parser.UndefinedLiteral:
@@ -904,11 +904,11 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 	case *parser.PrefixExpression:
 		if node.Operator == "-" {
 			if numLit, ok := node.Right.(*parser.NumberLiteral); ok {
-				return &types.LiteralType{Value: vm.Number(-numLit.Value)}
+				return &types.LiteralType{Value: vm.Number(-numLit.Value), Regular: true}
 			}
 			if bigLit, ok := node.Right.(*parser.BigIntLiteral); ok {
 				if v, ok := new(big.Int).SetString(bigLit.Value, 0); ok {
-					return &types.LiteralType{Value: vm.NewBigInt(v.Neg(v))}
+					return &types.LiteralType{Value: vm.NewBigInt(v.Neg(v)), Regular: true}
 				}
 			}
 		}

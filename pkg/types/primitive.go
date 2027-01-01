@@ -61,6 +61,10 @@ type LiteralType struct {
 	// Regular marks the type of an object literal's property that does not
 	// widen (`{ kind: "a" as const }`). It is not part of the type's identity.
 	Regular bool
+	// Fresh marks the type of a literal expression, or one inferred from it:
+	// it widens wherever it initializes something mutable (tsc's fresh
+	// literal types). It is not part of the type's identity either.
+	Fresh bool
 }
 
 func (lt *LiteralType) isType()      {}

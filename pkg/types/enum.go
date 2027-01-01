@@ -38,6 +38,44 @@ type EnumMemberType struct {
 	MemberName string      // Member name
 	Value      interface{} // Runtime value (int, float64 or string)
 	Parent     *EnumType   // The enum this member belongs to (nil if unknown)
+	// Fresh marks the type of an expression that names the member, which
+	// widens to the enum where a literal's does (`{ mode: Mode.Idle }` has a
+	// Mode); the member as a written type does not. Not part of its identity.
+	Fresh bool
+	fresh *EnumMemberType
+}
+
+// NewEnumMemberType returns the type of a member of parent.
+func NewEnumMemberType(parent *EnumType, name string, value interface{}) *EnumMemberType {
+	em := &EnumMemberType{EnumName: parent.Name, MemberName: name, Value: value, Parent: parent}
+	fresh := *em
+	fresh.Fresh = true
+	em.fresh = &fresh
+	return em
+}
+
+// AsFresh is em as the type of an expression that names it.
+func (em *EnumMemberType) AsFresh() *EnumMemberType {
+	if em.fresh != nil {
+		return em.fresh
+	}
+	return em
+}
+
+// AsDeclared is em as a written type.
+func (em *EnumMemberType) AsDeclared() *EnumMemberType {
+	if em.Fresh && em.Parent != nil && em.Parent.Members[em.MemberName] != nil {
+		return em.Parent.Members[em.MemberName]
+	}
+	return em
+}
+
+// widened is the enum of a fresh member, else em.
+func (em *EnumMemberType) widened() Type {
+	if em.Fresh && em.Parent != nil {
+		return em.Parent.UnionOfMembers()
+	}
+	return em
 }
 
 // UnionOfMembers returns the enum as a type: the union of all its members.

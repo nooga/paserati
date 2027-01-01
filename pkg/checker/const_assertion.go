@@ -31,14 +31,14 @@ func (c *Checker) constAssertionType(expr parser.Expression, context types.Type)
 	}
 	switch e := expr.(type) {
 	case *parser.StringLiteral:
-		return &types.LiteralType{Value: vm.String(e.Value)}
+		return &types.LiteralType{Value: vm.String(e.Value), Regular: true}
 	case *parser.NumberLiteral:
-		return &types.LiteralType{Value: vm.Number(e.Value)}
+		return &types.LiteralType{Value: vm.Number(e.Value), Regular: true}
 	case *parser.BooleanLiteral:
-		return &types.LiteralType{Value: vm.BooleanValue(e.Value)}
+		return &types.LiteralType{Value: vm.BooleanValue(e.Value), Regular: true}
 	case *parser.PrefixExpression:
 		if num, ok := e.Right.(*parser.NumberLiteral); ok && e.Operator == "-" {
-			return &types.LiteralType{Value: vm.Number(-num.Value)}
+			return &types.LiteralType{Value: vm.Number(-num.Value), Regular: true}
 		}
 	case *parser.TemplateLiteral:
 		return c.templateExpressionType(e)
@@ -108,6 +108,9 @@ func (c *Checker) constAssertionType(expr parser.Expression, context types.Type)
 			out.ReadOnlyProps()[name] = true
 		}
 		return out
+	}
+	if member, ok := computed.(*types.EnumMemberType); ok {
+		return member.AsDeclared()
 	}
 	return computed
 }

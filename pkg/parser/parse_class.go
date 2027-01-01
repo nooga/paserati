@@ -797,11 +797,15 @@ func (p *Parser) parseClassBody() *ClassBody {
 				p.addGrammarErrorWithCode(p.curToken, "TS18010", "An accessibility modifier cannot be used with a private identifier.")
 			}
 
-			// Check if this is a private method (followed by '(') or private field
-			if p.peekTokenIs(lexer.LPAREN) {
-				// Private method: #methodName()
-				method := p.parsePrivateMethod(isStatic)
-				if method != nil {
+			// Check if this is a private method or private field
+			if p.peekTokenIs(lexer.LPAREN) || p.peekTokenIs(lexer.LT) {
+				// Private method: #methodName(), #methodName<T>() or an
+				// overload of one
+				switch method := p.parseMethod(isStatic, isPublic, isPrivate, isProtected, isAbstract, isOverride, false).(type) {
+				case *MethodSignature:
+					p.noteDecoratedSignature(memberDecorators)
+					methodSigs = append(methodSigs, method)
+				case *MethodDefinition:
 					attachDecorators(method)
 					methods = append(methods, method)
 				}

@@ -128,7 +128,7 @@ func overloadedConstructors(ctor types.Type) []*types.Signature {
 		ctor, params = g.Body, g.TypeParameters
 	}
 	obj, ok := ctor.(*types.ObjectType)
-	if !ok || len(obj.ConstructSigs()) < 2 || obj.ClassMeta == nil {
+	if !ok || len(obj.ConstructSigs()) < 1 || obj.ClassMeta == nil || len(obj.ConstructSigs()) == 1 && len(params) == 0 {
 		return nil
 	}
 	if len(params) == 0 {

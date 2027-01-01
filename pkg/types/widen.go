@@ -101,6 +101,9 @@ func (r *Relation) DeeplyWidenType(t Type) Type {
 		}
 		return NewIntersectionType(parts...)
 	}
+	if em, ok := t.(*EnumMemberType); ok {
+		return em.widened()
+	}
 	// Widen top-level literals first
 	widenedT := r.GetWidenedType(t)
 
@@ -183,8 +186,8 @@ func WidenEnumMember(t Type) Type {
 	if t == Null || t == Undefined {
 		return Any
 	}
-	if em, ok := t.(*EnumMemberType); ok && em.Parent != nil {
-		return em.Parent.UnionOfMembers()
+	if em, ok := t.(*EnumMemberType); ok {
+		return em.widened()
 	}
 	return t
 }
@@ -206,6 +209,30 @@ func SpreadMember(obj *ObjectType, member Type) Type {
 	return member
 }
 
+// WidenFreshMembers widens the members of u that are fresh literals or enum
+// members: `{ status: ok ? "done" : "failed" }` has a string.
+func (r *Relation) WidenFreshMembers(u *UnionType) Type {
+	parts := make([]Type, len(u.Types))
+	changed := false
+	for i, m := range u.Types {
+		parts[i] = m
+		switch tt := m.(type) {
+		case *LiteralType:
+			if tt.Fresh && !tt.Regular {
+				parts[i], changed = r.GetWidenedType(tt), true
+			}
+		case *EnumMemberType:
+			if tt.Fresh {
+				parts[i], changed = tt.widened(), true
+			}
+		}
+	}
+	if !changed {
+		return u
+	}
+	return NewUnionType(parts...)
+}
+
 // widenNested widens literal types in a property position: literals become
 // their base type and plain nested object (literal) types are widened the same
 // way. Callable types, class instances and everything else are left alone.
@@ -215,6 +242,12 @@ func (r *Relation) widenNested(t Type, depth int) Type {
 	}
 	if lit, ok := t.(*LiteralType); ok && lit.Regular || r.KeepsTypeParameter(t) {
 		return t
+	}
+	if em, ok := t.(*EnumMemberType); ok {
+		return em.widened()
+	}
+	if union, ok := t.(*UnionType); ok {
+		return r.WidenFreshMembers(union)
 	}
 	t = r.GetWidenedType(t)
 	obj, ok := t.(*ObjectType)

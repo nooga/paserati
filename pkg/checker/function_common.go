@@ -854,7 +854,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 					}
 				}
 			} else {
-				finalReturnType = bodyType
+				finalReturnType = c.widenedUnit(bodyType)
 			}
 		} else {
 			// Block body for arrow function - use normal inference
@@ -914,10 +914,10 @@ func (c *Checker) inferBodyReturnType(ctx *FunctionCheckContext, expectedReturnT
 			return types.Never
 		}
 	}
-	return c.inferFinalReturnType(expectedReturnType, ctx.FunctionName)
+	return c.inferFinalReturnType(expectedReturnType, ctx.FunctionName, ctx.Body)
 }
 
-func (c *Checker) inferFinalReturnType(expectedReturnType types.Type, functionName string) types.Type {
+func (c *Checker) inferFinalReturnType(expectedReturnType types.Type, functionName string, body parser.Node) types.Type {
 	if expectedReturnType != nil {
 		return expectedReturnType
 	}
@@ -928,7 +928,7 @@ func (c *Checker) inferFinalReturnType(expectedReturnType types.Type, functionNa
 	}
 
 	c.readJoined(c.currentInferredReturnTypes...)
-	finalType := returnTypeOfReturns(c.currentInferredReturnTypes)
+	finalType := c.returnTypeOfReturns(c.currentInferredReturnTypes, body)
 	if checkerDebug {
 		debugPrintf("// [Checker Function Common] Inferred return type for '%s': %s\n", functionName, finalType.String())
 	}
@@ -1182,7 +1182,7 @@ func (c *Checker) hasContextualThis(body parser.Node) bool {
 // returnTypeOfReturns is the type the returns of a function body make: bare
 // `return;` statements (recorded as void) make it void, or contribute
 // undefined beside returns with values, as in tsc.
-func returnTypeOfReturns(returned []types.Type) types.Type {
+func (c *Checker) returnTypeOfReturns(returned []types.Type, body parser.Node) types.Type {
 	allVoid := true
 	for _, t := range returned {
 		if t != types.Void {
@@ -1214,7 +1214,10 @@ func returnTypeOfReturns(returned []types.Type) types.Type {
 		}
 		normalized = append(normalized, t)
 	}
-	return types.NewUnionType(normalized...)
+	if block, ok := body.(*parser.BlockStatement); ok && c.strictNullChecks && !slices.ContainsFunc(normalized, func(t types.Type) bool { return t == types.Undefined || c.isJSInstance(t) }) && c.endReachable(block) {
+		normalized = append(normalized, types.Undefined) // it may end without a return
+	}
+	return c.widenedUnit(types.NewUnionType(c.withoutBasedLiterals(normalized)...))
 }
 
 // allParametersAnnotated reports whether every parameter of a function has a

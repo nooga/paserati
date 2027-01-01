@@ -64,13 +64,15 @@ func (c *Checker) checkFunctionLiteral(node *parser.FunctionLiteral) {
 	// Returns are contextually typed by a contextual return type, but not
 	// checked against it (see InferUnderContext).
 	var generatorContext types.Type
-	if rt, ok := c.functionLiteralReturnContext[node]; ok {
+	if noted, ok := c.functionLiteralReturnContext[node]; ok {
+		rt := noted.t
 		delete(c.functionLiteralReturnContext, node)
 		if node.ReturnTypeAnnotation == nil {
 			expectedReturnTypeForBody = rt
 			if node.IsGenerator || node.IsAsync {
 				expectedReturnTypeForBody, ctx.KeepBodyType = c.contextualBodyReturn(rt, node.IsAsync, node.IsGenerator)
 			}
+			ctx.KeepBodyType = ctx.KeepBodyType || noted.joined
 			ctx.InferUnderContext = true
 			if node.IsGenerator {
 				generatorContext = rt

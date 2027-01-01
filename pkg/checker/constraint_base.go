@@ -188,6 +188,14 @@ func (c *Checker) simplifiedIndexedAccess(ia *types.IndexedAccessType, depth int
 			return nil
 		}
 		value := c.substituteTypes(obj.ValueType, map[string]types.Type{obj.TypeParameter: ia.IndexType})
+		// Partial<Record<K, V>>[K] is Record<K, V>[K], which is V.
+		if inner, ok := value.(*types.IndexedAccessType); ok && depth < 10 {
+			if m, ok := inner.ObjectType.(*types.MappedType); ok && m.OptionalModifier != "-" {
+				if t := c.simplifiedIndexedAccess(inner, depth+1); t != nil {
+					value = t
+				}
+			}
+		}
 		if obj.OptionalModifier == "+" {
 			return types.NewUnionType(value, types.Undefined)
 		}

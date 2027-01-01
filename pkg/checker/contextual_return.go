@@ -119,20 +119,27 @@ func (c *Checker) noteImmediateReturnContext(call *parser.CallExpression) {
 			c.immediateReturnContext[fn] = expected
 		}
 	case *parser.FunctionLiteral:
-		c.noteFunctionReturnContext(fn, expected)
+		c.noteFunctionReturnContext(fn, expected, false)
 	}
 }
 
 // noteFunctionReturnContext records rt as the contextual return type of a
 // function expression about to be visited.
-func (c *Checker) noteFunctionReturnContext(fn *parser.FunctionLiteral, rt types.Type) {
+func (c *Checker) noteFunctionReturnContext(fn *parser.FunctionLiteral, rt types.Type, joined bool) {
 	if rt == nil || len(fn.TypeParameters) > 0 {
 		return
 	}
 	if c.functionLiteralReturnContext == nil {
-		c.functionLiteralReturnContext = map[*parser.FunctionLiteral]types.Type{}
+		c.functionLiteralReturnContext = map[*parser.FunctionLiteral]returnContext{}
 	}
-	c.functionLiteralReturnContext[fn] = rt
+	c.functionLiteralReturnContext[fn] = returnContext{rt, joined}
+}
+
+// returnContext is a contextual return type; joined says that it is made of
+// those of several signatures (see ContextualType.Joined).
+type returnContext struct {
+	t      types.Type
+	joined bool
 }
 
 // contextualYieldType is the type that contextually types the operand of a
@@ -151,4 +158,35 @@ func (c *Checker) keepYieldedLiteral(t, context types.Type) types.Type {
 		return c.rel.GetWidenedType(lit)
 	}
 	return t
+}
+
+// joinedSignature is the function type a union gives a function expression as
+// context (tsc's getContextualSignature): the one signature of each member
+// that has any, when they take the same parameters, returning what any of them
+// returns. nil when the members disagree, or when only one has a signature.
+func joinedSignature(union *types.UnionType) types.Type {
+	var joined *types.Signature
+	var returns []types.Type
+	for _, m := range union.Types {
+		obj, ok := m.(*types.ObjectType)
+		if !ok || len(obj.CallSigs()) == 0 {
+			continue
+		}
+		sig := obj.CallSigs()[0]
+		if len(obj.CallSigs()) != 1 || len(sig.TypeParameters) > 0 || sig.ReturnType == nil || sig.RestParameterType != nil {
+			return nil
+		}
+		if joined == nil {
+			joined = sig
+		} else if !sameParameterTypes(joined, sig) {
+			return nil
+		}
+		returns = append(returns, sig.ReturnType)
+	}
+	if len(returns) < 2 {
+		return nil
+	}
+	cp := *joined
+	cp.ReturnType = types.NewUnionType(returns...)
+	return types.NewFunctionType(&cp)
 }

@@ -414,6 +414,18 @@ func (e *Environment) DefineTypeAlias(name string, typ types.Type) bool {
 	return true
 }
 
+// defineDeclaredAlias is DefineTypeAlias for a type alias declaration. A
+// namespace of the name, declared before it or checked for the alias's own
+// sake (`type Id = Id.Raw | null; namespace Id { ... }`), merges with it.
+func (e *Environment) defineDeclaredAlias(name string, typ types.Type) bool {
+	if ns, ok := e.typeAliases[name].(*types.NamespaceType); ok {
+		e.recordMergedNamespace(name, ns)
+		e.typeAliases[name] = typ
+		return true
+	}
+	return e.DefineTypeAlias(name, typ)
+}
+
 // ReplaceTypeAliasLocal rebinds a type name in this scope, for a generic
 // interface declaration taking over a non-generic one of the same name.
 func (e *Environment) ReplaceTypeAliasLocal(name string, typ types.Type) {

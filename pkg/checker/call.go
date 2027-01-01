@@ -522,9 +522,7 @@ func (c *Checker) checkCallExpression(node *parser.CallExpression) {
 	}
 
 	// Check if this is a generic function call that needs type inference
-	c.fixInScopeTypeParams = true
-	isGeneric := c.isGenericSignature(funcSignature)
-	c.fixInScopeTypeParams = false
+	isGeneric := c.infersTypeArguments(funcSignature)
 	if checkerDebug {
 		debugPrintf("// [Checker CallExpr] isGenericSignature returned: %t for signature: %s\n", isGeneric, funcSignature.String())
 	}
@@ -850,7 +848,7 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 	if len(node.TypeArguments) == 0 {
 		var inferred []*types.Signature
 		for i, sig := range objType.CallSigs() {
-			if !c.isGenericSignature(sig) {
+			if !c.infersTypeArguments(sig) {
 				continue
 			}
 			savedSpreads := c.inferSpreadArgs
@@ -865,6 +863,9 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 			_, solution := c.inferFromGenericArguments(sig, inSig, slices.Clone(inSig), nil)
 			c.carriedTypeParams = carried
 			c.inferSpreadArgs = savedSpreads
+			maps.DeleteFunc(solution, func(tp *types.TypeParameter, _ types.Type) bool {
+				return !slices.Contains(sig.TypeParameters, tp) && c.isTypeParameterInScope(tp)
+			})
 			// An argument that violates a constraint does not fit the overload.
 			// One without inferences takes its default.
 			if solution == nil {
@@ -1015,7 +1016,7 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 
 	// Found a matching signature
 	matchedSignature := objType.CallSigs()[signatureIndex]
-	if original := candidates[signatureIndex]; len(node.TypeArguments) == 0 && c.isGenericSignature(original) {
+	if original := candidates[signatureIndex]; len(node.TypeArguments) == 0 && c.infersTypeArguments(original) {
 		// Its type parameters are inferred again with the callbacks
 		// contextually typed, as for a single generic signature (and an
 		// uninferred one takes its default).
@@ -1121,6 +1122,26 @@ func (c *Checker) visitFailedCallback(arg parser.Expression, paramType types.Typ
 	c.visitWithContext(arg, &ContextualType{ExpectedType: paramType})
 }
 
+// infersTypeArguments reports whether a call of sig infers type parameters. An
+// enclosing declaration's own is a type like any other there: the T of the
+// T[] that `xs.reduce((n, x) => n + 1, 0)` is called on does not become number.
+func (c *Checker) infersTypeArguments(sig *types.Signature) bool {
+	saved := c.fixInScopeTypeParams
+	c.fixInScopeTypeParams = true
+	defer func() { c.fixInScopeTypeParams = saved }()
+	return c.isGenericSignature(sig)
+}
+
+// isTypeParameterInScope reports whether the code being checked is inside the
+// declaration of tp.
+func (c *Checker) isTypeParameterInScope(tp *types.TypeParameter) bool {
+	if tp == nil {
+		return false
+	}
+	inScope, ok := c.env.ResolveTypeParameter(tp.Name)
+	return ok && inScope == tp
+}
+
 // isGenericSignature checks if a function signature contains unresolved type parameters
 func (c *Checker) isGenericSignature(sig *types.Signature) bool {
 	if len(sig.TypeParameters) > 0 {
@@ -1155,10 +1176,8 @@ func (c *Checker) isGenericSignature(sig *types.Signature) bool {
 			}
 			// The enclosing declaration's own type parameter is fixed at a
 			// call, not inferred from its arguments.
-			if c.fixInScopeTypeParams && typ.Parameter != nil {
-				if inScope, ok := c.env.ResolveTypeParameter(typ.Parameter.Name); ok && inScope == typ.Parameter {
-					return false
-				}
+			if c.fixInScopeTypeParams && c.isTypeParameterInScope(typ.Parameter) {
+				return false
 			}
 			return true
 		case *types.ReadonlyType:
@@ -1502,9 +1521,13 @@ func (c *Checker) collectTypeParameterConstraintsPhase1(sig *types.Signature, ar
 }
 
 // restArgsTuple is the tuple of the arguments bound to sig's rest parameter
-// when that parameter is typed by a bare type parameter and none of them is
-// a spread, else nil.
+// when that parameter is typed by a bare type parameter, or maps over one
+// (`...ps: { [K in keyof T]: Parser<T[K]> }`), and none of them is a spread,
+// else nil.
 func (c *Checker) restArgsTuple(sig *types.Signature, argTypes []types.Type) types.Type {
+	if mappedOverParameter(sig.RestParameterType) != nil {
+		return c.mappedRestTuple(sig, argTypes)
+	}
 	rest, ok := sig.RestParameterType.(*types.TypeParameterType)
 	if !ok {
 		return nil
@@ -1526,6 +1549,29 @@ func (c *Checker) restArgsTuple(sig *types.Signature, argTypes []types.Type) typ
 	tuple := &types.TupleType{ElementTypes: elems}
 	if rest.Parameter.Const && !hasMutableArrayLikeMember(c.baseConstraint(rest, 0)) {
 		return types.NewReadonlyType(tuple)
+	}
+	return tuple
+}
+
+// mappedRestTuple is restArgsTuple for a mapped type, which infers from the
+// arguments as they are. The array of a last spread is the tuple's rest.
+func (c *Checker) mappedRestTuple(sig *types.Signature, argTypes []types.Type) types.Type {
+	first := len(sig.ParameterTypes)
+	tuple := &types.TupleType{}
+	for i := first; i < len(argTypes); i++ {
+		spread, known := c.inferSpreadArgs[i]
+		switch {
+		case argTypes[i] == nil || !known:
+			return nil
+		case !spread:
+			tuple.ElementTypes = append(tuple.ElementTypes, argTypes[i])
+		default:
+			arr, ok := argTypes[i].(*types.ArrayType)
+			if !ok || i == first || i != len(argTypes)-1 {
+				return nil
+			}
+			tuple.RestElementType = arr
+		}
 	}
 	return tuple
 }
@@ -1664,11 +1710,14 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 			if t := argNode.GetComputedType(); t != nil {
 				argNode.SetComputedType(c.keepContextLiterals(t, context, 0))
 			}
+		} else if lit, ok := argNode.(*parser.ArrayLiteral); ok && i < len(genericSig.ParameterTypes) && mappedOverParameter(genericSig.ParameterTypes[i]) != nil {
+			// What maps over a type parameter may be a tuple.
+			c.checkTupleHintedLiteral(lit)
 		} else if tp, ok := parameterTypeAt(genericSig, i).(*types.TypeParameterType); ok && isArrayLiteralNode(argNode) {
 			// An array literal for a tuple-constrained type parameter is a
 			// tuple (see visitWithContext).
 			c.visitWithContext(argNode, &ContextualType{ExpectedType: tp, IsContextual: true})
-		} else if param := parameterTypeAt(genericSig, i); isArrayLiteralNode(argNode) && isArrayContext(param) {
+		} else if param := parameterTypeAt(genericSig, i); isArrayLiteralNode(argNode) && (isArrayContext(param) || iterableElementContext(param) != nil) {
 			// `["a", 1]` for a [K, V] is a tuple of its own elements, and
 			// `["a"]` for a K[] keeps the literal where K's constraint does.
 			c.visitWithContext(argNode, &ContextualType{ExpectedType: stripReadonlyArrays(param), IsContextual: true, OfParameter: true})
@@ -1911,7 +1960,11 @@ func (c *Checker) applyTypeParameterDefaults(sig *types.Signature, solution map[
 	// as T) and code relies on that; tsc infers T from the body instead.
 	for _, tp := range sig.TypeParameters {
 		if self, ok := solution[tp].(*types.TypeParameterType); ok && self.Parameter == tp && tp.Default != nil {
-			delete(solution, tp)
+			// (In the class that declares it, it is a type like any other:
+			// `new Box(u)` for a Box<U, R> in a method of Box<T, R = T>.)
+			if !c.isTypeParameterInScope(tp) {
+				delete(solution, tp)
+			}
 		}
 	}
 	// Only the declared parameters: walking the signature for others would
@@ -2378,9 +2431,18 @@ func (c *Checker) collectConstraintsFromTypeSeen(paramType, argType types.Type, 
 			// `T extends string` / `K extends keyof O` keep the literal
 			// ("a"), as tsc does for a primitive-constrained parameter.
 			inferredType = argType
+			if pType.Parameter.Const || hasPrimitiveConstraint(pType.Parameter.Constraint) {
+				inferredType = regularLiteral(argType)
+			}
 			keepsLiteral = true
 		} else if !isLit && isLiteralLike(argType) && hasPrimitiveConstraint(pType.Parameter.Constraint) {
 			inferredType = argType // Enum.A, or a union of literals
+			if member, ok := argType.(*types.EnumMemberType); ok {
+				inferredType = member.AsDeclared()
+			}
+			keepsLiteral = true
+		} else if member, ok := argType.(*types.EnumMemberType); ok && c.inferSig != nil && (!member.Fresh || c.keepsLiteralCandidate(pType.Parameter, paramType)) {
+			inferredType = argType
 			keepsLiteral = true
 		} else if u, isUnion := argType.(*types.UnionType); isUnion && isLiteralLike(u) && inferredType.Equals(argType) {
 			keepsLiteral = true // not the literals of an expression
@@ -4274,6 +4336,10 @@ func typeParamAtTopLevel(t types.Type, tp *types.TypeParameter) bool {
 				return true
 			}
 		}
+	case *types.ConditionalType:
+		return typeParamAtTopLevel(tt.TrueType, tp) || typeParamAtTopLevel(tt.FalseType, tp)
+	case *types.IntersectionType:
+		return slices.ContainsFunc(tt.Types, func(m types.Type) bool { return typeParamAtTopLevel(m, tp) })
 	}
 	return false
 }

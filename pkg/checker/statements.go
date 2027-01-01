@@ -67,7 +67,7 @@ func (c *Checker) checkTypeAliasStatement(node *parser.TypeAliasStatement) {
 		if _, stillPending := c.pendingAliases[node.Name.Value]; !stillPending {
 			// Already resolved on demand by an earlier reference.
 			if t, exists := c.env.ResolveTypeLocal(node.Name.Value); exists {
-				if _, fwd := t.(*types.TypeAliasForwardReference); !fwd {
+				if _, fwd := t.(*types.TypeAliasForwardReference); !fwd && !isNamespaceType(t) {
 					return
 				}
 			}
@@ -79,7 +79,7 @@ func (c *Checker) checkTypeAliasStatement(node *parser.TypeAliasStatement) {
 	// If the type exists but is a forward reference placeholder from Pass 0, we should continue
 	// to resolve the actual type
 	if existingType, exists := c.env.ResolveTypeLocal(node.Name.Value); exists {
-		if _, isForwardRef := existingType.(*types.TypeAliasForwardReference); !isForwardRef {
+		if _, isForwardRef := existingType.(*types.TypeAliasForwardReference); !isForwardRef && !isNamespaceType(existingType) {
 			debugPrintf("// [Checker TypeAlias P1] Alias '%s' already defined? Skipping.\n", node.Name.Value)
 			return // Should not happen if parser prevents duplicates
 		}
@@ -103,7 +103,7 @@ func (c *Checker) checkTypeAliasStatement(node *parser.TypeAliasStatement) {
 	aliasedType := c.resolveTypeAnnotation(node.Type) // Uses c.env (globalEnv)
 	if aliasedType == nil {
 		debugPrintf("// [Checker TypeAlias P1] Failed to resolve type for alias '%s'. Defining as Any.\n", node.Name.Value)
-		if !c.env.DefineTypeAlias(node.Name.Value, types.Any) {
+		if !c.env.defineDeclaredAlias(node.Name.Value, types.Any) {
 			debugPrintf("// [Checker TypeAlias P1] WARNING: DefineTypeAlias failed for '%s' (as Any).\n", node.Name.Value)
 		}
 		return
@@ -124,7 +124,7 @@ func (c *Checker) checkTypeAliasStatement(node *parser.TypeAliasStatement) {
 	}
 
 	// 5. Define the alias in the CURRENT (global) environment
-	if !c.env.DefineTypeAlias(node.Name.Value, aliasedType) {
+	if !c.env.defineDeclaredAlias(node.Name.Value, aliasedType) {
 		debugPrintf("// [Checker TypeAlias P1] WARNING: DefineTypeAlias failed for '%s'.\n", node.Name.Value)
 	} else {
 		if checkerDebug {
@@ -241,7 +241,7 @@ func (c *Checker) checkGenericTypeAliasStatement(node *parser.TypeAliasStatement
 	}
 
 	// 4. Define in environment
-	if !c.env.DefineTypeAlias(node.Name.Value, genericType) {
+	if !c.env.defineDeclaredAlias(node.Name.Value, genericType) {
 		debugPrintf("// [Checker TypeAlias P1] WARNING: DefineTypeAlias failed for generic type alias '%s'.\n", node.Name.Value)
 	} else {
 		if checkerDebug {
