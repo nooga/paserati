@@ -259,6 +259,38 @@ func voidOrPromise() types.Type {
 	return types.NewUnionType(types.Void, types.NewInstantiatedType(types.PromiseLikeGeneric, []types.Type{types.Void}))
 }
 
+// returnedPart is the part of context, a union such as U | readonly U[] with
+// a guessed U, that a function returning t returns: the members some member of
+// t fits. U is then inferred from it as it would be from t, and not from the
+// guess for the others. Any other context is returned as it is.
+func (c *Checker) returnedPart(context, t types.Type) types.Type {
+	u, ok := context.(*types.UnionType)
+	if !ok || !slices.ContainsFunc(u.Types, isReadonlyArray) {
+		return context
+	}
+	isEmpty := func(t types.Type) bool { // it fits any array
+		arr, ok := t.(*types.ArrayType)
+		return ok && arr.ElementType == types.Never
+	}
+	from := slices.DeleteFunc(slices.Clone(unionMembers(t)), isEmpty)
+	part := slices.DeleteFunc(slices.Clone(u.Types), func(m types.Type) bool {
+		return !slices.ContainsFunc(from, func(t types.Type) bool { return c.rel.IsAssignable(t, m) })
+	})
+	if len(part) == 0 {
+		return context
+	}
+	return types.NewUnionType(part...)
+}
+
+func isReadonlyArray(t types.Type) bool {
+	ro, ok := t.(*types.ReadonlyType)
+	if !ok {
+		return false
+	}
+	_, ok = ro.InnerType.(*types.ArrayType)
+	return ok
+}
+
 // inferFromArrow marks arrow as an argument type parameters are inferred
 // from until the function returned is called: what it returns is not checked
 // against a contextual type that names them still, nor, with
