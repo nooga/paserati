@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nooga/paserati/pkg/errors"
+	"github.com/nooga/paserati/pkg/lexer"
 	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
 	"github.com/nooga/paserati/pkg/vm"
@@ -2429,6 +2430,24 @@ func (c *Compiler) compileCallExpression(node *parser.CallExpression, hint Regis
 		// Fall through to treat as a regular call (indirect eval behavior)
 	}
 
+	// `(a?.b.c)()`: the parentheses end the chain, so a miss calls undefined,
+	// but they keep the object that the function was read from.
+	if isOptionalChain(node.Function) {
+		oldTailPos := c.inTailPosition
+		c.inTailPosition = false
+		defer func() { c.inTailPosition = oldTailPos }()
+		calleeReg, thisReg := c.regAlloc.Alloc(), c.regAlloc.Alloc()
+		tempRegs = append(tempRegs, calleeReg, thisReg)
+		hasThis, err := c.compileCallee(node.Function, calleeReg, thisReg, &tempRegs, node.Token.Line)
+		if err != nil {
+			return BadRegister, err
+		}
+		if !hasThis {
+			thisReg = BadRegister
+		}
+		return hint, c.compileCallWithReceiver(node.Arguments, node.Token, calleeReg, thisReg, hint, &tempRegs, node.Token.Line)
+	}
+
 	// Check if any argument uses spread syntax - for non-direct-eval calls
 	hasSpread := c.hasSpreadArgument(node.Arguments)
 	if hasSpread {
@@ -2690,70 +2709,6 @@ func (c *Compiler) compileCallExpression(node *parser.CallExpression, hint Regis
 		} else {
 			c.emitCallMethod(hint, funcReg, thisReg, byte(actualArgCount), node.Token.Line)
 		}
-
-		return hint, nil
-	}
-
-	// Check if this is an optional chaining method call (obj?.method(args...))
-	if optChain, isOptChain := node.Function.(*parser.OptionalChainingExpression); isOptChain {
-		// Optional method call: obj?.method(args...)
-		// Need to check if object is nullish, and if not, call method with proper this binding
-		oldTailPos := c.inTailPosition
-		c.inTailPosition = false
-
-		// 1. Compile the object part (this value)
-		thisReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, thisReg)
-		_, err := c.compileNode(optChain.Object, thisReg)
-		if err != nil {
-			c.inTailPosition = oldTailPos
-			return BadRegister, err
-		}
-
-		// 2. Check if the object is null or undefined
-		isNullishReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, isNullishReg)
-		c.emitIsNullish(isNullishReg, thisReg, node.Token.Line)
-
-		// If object is NOT nullish, jump to normal method call
-		jumpToCallPos := c.emitPlaceholderJump(vm.OpJumpIfFalse, isNullishReg, node.Token.Line)
-
-		// Object IS nullish - return undefined
-		c.emitLoadUndefined(hint, node.Token.Line)
-		endJumpPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-
-		// Object is not null/undefined - do method call
-		c.patchJump(jumpToCallPos)
-
-		// 3. Allocate contiguous block for function + all arguments
-		totalArgCount := c.determineTotalArgCount(node)
-		blockSize := 1 + totalArgCount
-		funcReg := c.regAlloc.AllocContiguous(blockSize)
-		for i := 0; i < blockSize; i++ {
-			tempRegs = append(tempRegs, funcReg+Register(i))
-		}
-
-		// 4. Get the method property
-		propertyName := c.extractPropertyName(optChain.Property)
-		nameConstIdx := c.chunk.AddConstant(vm.String(propertyName))
-		c.emitGetProp(funcReg, thisReg, nameConstIdx, node.Token.Line)
-
-		// 5. Compile arguments directly into their target positions
-		_, actualArgCount, err := c.compileArgumentsWithOptionalHandling(node, funcReg+1)
-		c.inTailPosition = oldTailPos
-		if err != nil {
-			return BadRegister, err
-		}
-
-		// 6. Emit method call with proper this binding
-		if enableTCO && c.inTailPosition && c.tryDepth == 0 {
-			c.emitTailCallMethod(hint, funcReg, thisReg, byte(actualArgCount), node.Token.Line)
-		} else {
-			c.emitCallMethod(hint, funcReg, thisReg, byte(actualArgCount), node.Token.Line)
-		}
-
-		// 7. Patch the end jump
-		c.patchJump(endJumpPos)
 
 		return hint, nil
 	}
@@ -4400,386 +4355,88 @@ func (c *Compiler) compileOptionalIndexExpression(node *parser.OptionalIndexExpr
 	return hint, nil
 }
 
-// compileOptionalMethodCallArgs compiles the arguments of a method-style optional call
-// (i.e. one with a `this` binding: obj.method?.(...), obj[key]?.(...), super.method?.(...))
-// and emits the call itself. When any argument is a spread element, the arguments are
-// collected into an array at runtime and OpSpreadCallMethod is used - mirroring how
-// compileMultiSpreadCall handles the non-optional `obj.method(...args)` case; without this,
-// a spread argument here would either fail to compile (a *parser.SpreadElement isn't a plain
-// expression) or, in the array/index-callee shape, be silently mishandled.
-func (c *Compiler) compileOptionalMethodCallArgs(node *parser.OptionalCallExpression, methodReg, thisReg, callResultReg Register, tempRegs *[]Register, line int) errors.PaseratiError {
-	if c.hasSpreadArgument(node.Arguments) {
+// compileCallWithReceiver compiles args and emits dst = func(...args), called on
+// thisReg unless that is BadRegister. Spread arguments are collected into an
+// array at run time, as compileMultiSpreadCall does.
+func (c *Compiler) compileCallWithReceiver(args []parser.Expression, token *lexer.Token, calleeReg, thisReg, dst Register, tempRegs *[]Register, line int) errors.PaseratiError {
+	if c.hasSpreadArgument(args) {
 		arrayReg := c.regAlloc.Alloc()
 		*tempRegs = append(*tempRegs, arrayReg)
-
-		arrayLiteral := &parser.ArrayLiteral{
-			Elements: node.Arguments,
-			Token:    node.Token,
+		if _, err := c.compileArrayLiteral(&parser.ArrayLiteral{Token: token, Elements: args}, arrayReg); err != nil {
+			return err
 		}
-		_, err := c.compileArrayLiteral(arrayLiteral, arrayReg)
-		if err != nil {
-			return NewCompileError(node, "error compiling spread arguments in optional call expression").CausedBy(err)
+		if thisReg == BadRegister {
+			c.emitSpreadCall(dst, calleeReg, arrayReg, line)
+		} else {
+			c.emitSpreadCallMethod(dst, calleeReg, thisReg, arrayReg, line)
 		}
-
-		c.emitSpreadCallMethod(callResultReg, methodReg, thisReg, arrayReg, line)
 		return nil
 	}
 
-	totalArgCount := len(node.Arguments)
-	blockSize := 1 + totalArgCount
-	funcCallReg := c.regAlloc.AllocContiguous(blockSize)
+	// The function and its arguments, in one contiguous block.
+	blockSize := 1 + len(args)
+	funcReg := c.regAlloc.AllocContiguous(blockSize)
 	for i := 0; i < blockSize; i++ {
-		*tempRegs = append(*tempRegs, funcCallReg+Register(i))
+		*tempRegs = append(*tempRegs, funcReg+Register(i))
 	}
-	c.emitMove(funcCallReg, methodReg, line)
-
-	for i, arg := range node.Arguments {
-		argReg := funcCallReg + Register(1+i)
-		_, err := c.compileNode(arg, argReg)
-		if err != nil {
-			return NewCompileError(arg, "error compiling argument in optional call expression").CausedBy(err)
+	c.emitMove(funcReg, calleeReg, line)
+	for i, arg := range args {
+		if _, err := c.compileNode(arg, funcReg+Register(1+i)); err != nil {
+			return err
 		}
 	}
-
-	c.emitCallMethod(callResultReg, funcCallReg, thisReg, byte(totalArgCount), line)
+	if thisReg == BadRegister {
+		c.emitCall(dst, funcReg, byte(len(args)), line)
+	} else {
+		c.emitCallMethod(dst, funcReg, thisReg, byte(len(args)), line)
+	}
 	return nil
 }
 
-// compileOptionalCallExpression compiles optional function calls (e.g., func?.())
+// compileOptionalCallExpression compiles optional function calls (e.g.,
+// func?.()) and what continues the chain after them.
 func (c *Compiler) compileOptionalCallExpression(node *parser.OptionalCallExpression, hint Register) (Register, errors.PaseratiError) {
-	// Manage temporary registers with automatic cleanup
 	var tempRegs []Register
 	defer func() {
 		for _, reg := range tempRegs {
 			c.regAlloc.Free(reg)
 		}
 	}()
-
-	if callee := parser.UnwrapTypeAssertions(node.Function); callee != node.Function {
-		erased := *node
-		erased.Function = callee
-		node = &erased
-	}
-
+	// Nothing in here is the last thing its function does: a call that misses
+	// has undefined to return, and the chain may go on after the call.
 	oldTailPos := c.inTailPosition
 	c.inTailPosition = false
+	defer func() { c.inTailPosition = oldTailPos }()
 
-	// Check if the function is a member expression (e.g., obj.method?.())
-	// In this case, we need to preserve `this` binding
-	if memberExpr, isMember := node.Function.(*parser.MemberExpression); isMember {
-		// Check if this is a super method optional call (super.method?.())
-		if _, isSuperMethod := memberExpr.Object.(*parser.SuperExpression); isSuperMethod {
-			// Super method optional call: super.method?.()
-			// 1. Load 'this' (for the this binding when calling the super method)
-			thisReg := c.regAlloc.Alloc()
-			tempRegs = append(tempRegs, thisReg)
-			c.emitLoadThis(thisReg, memberExpr.Token.Line)
-
-			// 2. Get the method from super using OpGetSuper
-			methodReg := c.regAlloc.Alloc()
-			tempRegs = append(tempRegs, methodReg)
-			propertyName := c.extractPropertyName(memberExpr.Property)
-			nameConstIdx := c.chunk.AddConstant(vm.String(propertyName))
-			c.chunk.WriteOpCode(vm.OpGetSuper, memberExpr.Token.Line)
-			c.chunk.EmitByte(byte(methodReg))
-			c.chunk.WriteUint16(nameConstIdx)
-
-			// 3. Check if the method is null or undefined
-			isNullishReg := c.regAlloc.Alloc()
-			tempRegs = append(tempRegs, isNullishReg)
-			c.emitIsNullish(isNullishReg, methodReg, node.Token.Line)
-
-			// If method is NOT nullish, jump to method call
-			jumpToCallPos := c.emitPlaceholderJump(vm.OpJumpIfFalse, isNullishReg, node.Token.Line)
-
-			// Method IS nullish - return undefined
-			c.emitLoadUndefined(hint, node.Token.Line)
-			endJumpPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-
-			// Method is not null/undefined - do method call with this binding
-			c.patchJump(jumpToCallPos)
-
-			// 4. Compile arguments (spread-aware) and emit the call
-			if err := c.compileOptionalMethodCallArgs(node, methodReg, thisReg, hint, &tempRegs, node.Token.Line); err != nil {
-				c.inTailPosition = oldTailPos
-				return BadRegister, err
-			}
-			c.inTailPosition = oldTailPos
-
-			// 5. Patch end jump
-			c.patchJump(endJumpPos)
-
-			return hint, nil
-		}
-
-		// Regular member expression method optional call: obj.method?.()
-		// 1. Compile the object (this value)
-		thisReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, thisReg)
-		_, err := c.compileNode(memberExpr.Object, thisReg)
-		if err != nil {
-			c.inTailPosition = oldTailPos
-			return BadRegister, NewCompileError(memberExpr.Object, "error compiling object in optional call expression").CausedBy(err)
-		}
-
-		// 2. Get the method from the object (static property: obj.method?.())
-		methodReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, methodReg)
-		propertyName := c.extractPropertyName(memberExpr.Property)
-		nameConstIdx := c.chunk.AddConstant(vm.String(propertyName))
-		c.emitGetProp(methodReg, thisReg, nameConstIdx, node.Token.Line)
-
-		// 3. Check if the method is null or undefined
-		isNullishReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, isNullishReg)
-		c.emitIsNullish(isNullishReg, methodReg, node.Token.Line)
-
-		// If method is NOT nullish, jump to method call
-		jumpToCallPos := c.emitPlaceholderJump(vm.OpJumpIfFalse, isNullishReg, node.Token.Line)
-
-		// Method IS nullish - return undefined
-		c.emitLoadUndefined(hint, node.Token.Line)
-		endJumpPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-
-		// Method is not null/undefined - do method call with this binding
-		c.patchJump(jumpToCallPos)
-
-		// Determine call result register - if there's a continuation, use temp; otherwise hint
-		callResultReg := hint
-		if node.Continuation != nil {
-			callResultReg = c.regAlloc.Alloc()
-			tempRegs = append(tempRegs, callResultReg)
-		}
-
-		// 4. Compile arguments (spread-aware) and emit the call with proper this binding
-		if err := c.compileOptionalMethodCallArgs(node, methodReg, thisReg, callResultReg, &tempRegs, node.Token.Line); err != nil {
-			c.inTailPosition = oldTailPos
-			return BadRegister, err
-		}
-		c.inTailPosition = oldTailPos
-
-		// 5. Apply continuation if present (e.g., the .c in obj.method?.().c)
-		if node.Continuation != nil {
-			_, err := c.compileOptionalContinuation(node.Continuation, callResultReg, hint, &tempRegs, node.Token.Line)
-			if err != nil {
-				return BadRegister, err
-			}
-		}
-
-		// 6. Patch end jump
-		c.patchJump(endJumpPos)
-
-		return hint, nil
-	}
-
-	// Check if the function is an index expression (e.g., obj[key]?.())
-	// In this case, we also need to preserve `this` binding
-	if indexExpr, isIndex := node.Function.(*parser.IndexExpression); isIndex {
-		// 1. Compile the object (this value)
-		thisReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, thisReg)
-		_, err := c.compileNode(indexExpr.Left, thisReg)
-		if err != nil {
-			c.inTailPosition = oldTailPos
-			return BadRegister, NewCompileError(indexExpr.Left, "error compiling object in optional call expression").CausedBy(err)
-		}
-
-		// 2. Compile the index expression
-		indexReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, indexReg)
-		_, err = c.compileNode(indexExpr.Index, indexReg)
-		if err != nil {
-			c.inTailPosition = oldTailPos
-			return BadRegister, NewCompileError(indexExpr.Index, "error compiling index in optional call expression").CausedBy(err)
-		}
-
-		// 3. Get the method using index
-		methodReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, methodReg)
-		c.emitOpCode(vm.OpGetIndex, node.Token.Line)
-		c.emitByte(byte(methodReg))
-		c.emitByte(byte(thisReg))
-		c.emitByte(byte(indexReg))
-
-		// 4. Check if the method is null or undefined
-		isNullishReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, isNullishReg)
-		c.emitIsNullish(isNullishReg, methodReg, node.Token.Line)
-
-		// If method is NOT nullish, jump to method call
-		jumpToCallPos := c.emitPlaceholderJump(vm.OpJumpIfFalse, isNullishReg, node.Token.Line)
-
-		// Method IS nullish - return undefined
-		c.emitLoadUndefined(hint, node.Token.Line)
-		endJumpPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-
-		// Method is not null/undefined - do method call with this binding
-		c.patchJump(jumpToCallPos)
-
-		// 5. Compile arguments (spread-aware) and emit the call with proper this binding
-		if err := c.compileOptionalMethodCallArgs(node, methodReg, thisReg, hint, &tempRegs, node.Token.Line); err != nil {
-			c.inTailPosition = oldTailPos
-			return BadRegister, err
-		}
-		c.inTailPosition = oldTailPos
-
-		// 6. Patch end jump
-		c.patchJump(endJumpPos)
-
-		return hint, nil
-	}
-
-	// Check if the function is an optional chaining expression (e.g., a?.b?.())
-	// In this case, we need to preserve the base object as `this`
-	if optChain, isOptChain := node.Function.(*parser.OptionalChainingExpression); isOptChain {
-		// 1. Compile the base object (this value)
-		thisReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, thisReg)
-		_, err := c.compileNode(optChain.Object, thisReg)
-		if err != nil {
-			c.inTailPosition = oldTailPos
-			return BadRegister, NewCompileError(optChain.Object, "error compiling object in optional call expression").CausedBy(err)
-		}
-
-		// 2. If base is nullish, short-circuit to undefined (for the ?. in a?.b)
-		jumpIfBaseNullish := c.emitPlaceholderJump(vm.OpJumpIfNullish, thisReg, node.Token.Line)
-
-		// 3. Base is not nullish - get the method
-		methodReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, methodReg)
-		propertyName := c.extractPropertyName(optChain.Property)
-		nameConstIdx := c.chunk.AddConstant(vm.String(propertyName))
-		c.emitGetProp(methodReg, thisReg, nameConstIdx, node.Token.Line)
-
-		// 4. If method is nullish, short-circuit to undefined (for the ?. in ?.())
-		jumpIfMethodNullish := c.emitPlaceholderJump(vm.OpJumpIfNullish, methodReg, node.Token.Line)
-
-		// Determine call result register - if there's a continuation, use temp; otherwise hint
-		callResultReg := hint
-		if node.Continuation != nil {
-			callResultReg = c.regAlloc.Alloc()
-			tempRegs = append(tempRegs, callResultReg)
-		}
-
-		// 5. Method is not nullish - compile arguments (spread-aware) and call with this binding
-		if err := c.compileOptionalMethodCallArgs(node, methodReg, thisReg, callResultReg, &tempRegs, node.Token.Line); err != nil {
-			c.inTailPosition = oldTailPos
-			return BadRegister, err
-		}
-		c.inTailPosition = oldTailPos
-
-		// Apply continuation if present (e.g., the .c in a?.b?.().c)
-		if node.Continuation != nil {
-			_, err := c.compileOptionalContinuation(node.Continuation, callResultReg, hint, &tempRegs, node.Token.Line)
-			if err != nil {
-				return BadRegister, err
-			}
-		}
-
-		endJumpPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-
-		// Patch the nullish short-circuit jumps
-		c.patchJump(jumpIfBaseNullish)
-		c.patchJump(jumpIfMethodNullish)
-		c.emitLoadUndefined(hint, node.Token.Line)
-
-		c.patchJump(endJumpPos)
-		return hint, nil
-	}
-
-	// Regular function (not a member expression) - no special this binding needed
-	// Check if arguments contain spread
-	hasSpread := c.hasSpreadArgument(node.Arguments)
-
-	// 1. Compile the function part
-	functionReg := c.regAlloc.Alloc()
-	tempRegs = append(tempRegs, functionReg)
-	_, err := c.compileNode(node.Function, functionReg)
+	line := node.Token.Line
+	calleeReg, thisReg := c.regAlloc.Alloc(), c.regAlloc.Alloc()
+	tempRegs = append(tempRegs, calleeReg, thisReg)
+	hasThis, err := c.compileCallee(node.Function, calleeReg, thisReg, &tempRegs, line)
 	if err != nil {
-		c.inTailPosition = oldTailPos
 		return BadRegister, NewCompileError(node.Function, "error compiling function part of optional call expression").CausedBy(err)
 	}
-
-	// 2. Check if the function is null or undefined
-	isNullishReg := c.regAlloc.Alloc()
-	tempRegs = append(tempRegs, isNullishReg)
-	c.emitIsNullish(isNullishReg, functionReg, node.Token.Line)
-
-	// If function is NOT nullish, jump to normal function call
-	jumpToCallPos := c.emitPlaceholderJump(vm.OpJumpIfFalse, isNullishReg, node.Token.Line)
-
-	// Function IS nullish - return undefined using hint register
-	c.emitLoadUndefined(hint, node.Token.Line)
-	endJumpPos := c.emitPlaceholderJump(vm.OpJump, 0, node.Token.Line)
-
-	// Function is not null/undefined - do the call
-	c.patchJump(jumpToCallPos)
-
-	// Determine the call result register - if there's a continuation, use temp; otherwise hint
-	callResultReg := hint
-	if node.Continuation != nil {
-		callResultReg = c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, callResultReg)
+	if !hasThis {
+		thisReg = BadRegister
 	}
+	missed := c.emitPlaceholderJump(vm.OpJumpIfNullish, calleeReg, line)
 
-	if hasSpread {
-		// Handle spread arguments by building an array and using OpSpreadCall
-		spreadArgReg := c.regAlloc.Alloc()
-		tempRegs = append(tempRegs, spreadArgReg)
-
-		// Build array literal containing all arguments (spread will be expanded)
-		arrayLiteral := &parser.ArrayLiteral{
-			Token:    node.Token,
-			Elements: node.Arguments,
-		}
-		_, err := c.compileArrayLiteral(arrayLiteral, spreadArgReg)
-		if err != nil {
-			c.inTailPosition = oldTailPos
-			return BadRegister, NewCompileError(node, "error compiling spread arguments").CausedBy(err)
-		}
-
-		// Emit spread call
-		c.emitSpreadCall(callResultReg, functionReg, spreadArgReg, node.Token.Line)
-	} else {
-		// Regular arguments without spread
-		totalArgCount := len(node.Arguments)
-
-		// Allocate contiguous block for function + all arguments
-		blockSize := 1 + totalArgCount
-		funcCallReg := c.regAlloc.AllocContiguous(blockSize)
-		for i := 0; i < blockSize; i++ {
-			tempRegs = append(tempRegs, funcCallReg+Register(i))
-		}
-
-		// Move the function to the first register of the call block
-		c.emitMove(funcCallReg, functionReg, node.Token.Line)
-
-		// Compile arguments directly into their target positions
-		for i, arg := range node.Arguments {
-			argReg := funcCallReg + Register(1+i)
-			_, err := c.compileNode(arg, argReg)
-			if err != nil {
-				c.inTailPosition = oldTailPos
-				return BadRegister, NewCompileError(arg, "error compiling argument in optional call expression").CausedBy(err)
-			}
-		}
-
-		// Emit regular function call
-		c.emitCall(callResultReg, funcCallReg, byte(totalArgCount), node.Token.Line)
-	}
-	c.inTailPosition = oldTailPos
-
-	// Apply continuation if present (e.g., the .c in f?.().c)
+	resultReg := hint
 	if node.Continuation != nil {
-		_, err := c.compileOptionalContinuation(node.Continuation, callResultReg, hint, &tempRegs, node.Token.Line)
-		if err != nil {
+		resultReg = c.regAlloc.Alloc()
+		tempRegs = append(tempRegs, resultReg)
+	}
+	if err := c.compileCallWithReceiver(node.Arguments, node.Token, calleeReg, thisReg, resultReg, &tempRegs, line); err != nil {
+		return BadRegister, NewCompileError(node, "error compiling arguments in optional call expression").CausedBy(err)
+	}
+	if node.Continuation != nil {
+		if _, err := c.compileOptionalContinuation(node.Continuation, resultReg, hint, &tempRegs, line); err != nil {
 			return BadRegister, err
 		}
 	}
-
-	// Patch the end jump
-	c.patchJump(endJumpPos)
-
+	done := c.emitPlaceholderJump(vm.OpJump, 0, line)
+	c.patchJump(missed)
+	c.emitLoadUndefined(hint, line)
+	c.patchJump(done)
 	return hint, nil
 }
 
