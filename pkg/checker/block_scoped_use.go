@@ -8,18 +8,19 @@ import (
 	"github.com/nooga/paserati/pkg/types"
 )
 
-// Block-scoped names (let/const/class) are in their temporal dead zone from
-// the start of their scope until the declaration runs. tsc reports a use that
-// precedes the declaration (TS2448 for variables, TS2449 for classes) when
-// that use is not deferred - i.e. not inside a function body that merely
-// closes over the name - and so does a use inside the declaration's own
-// initializer (`let x = x`).
+// Block-scoped names (let/const/class/enum) are in their temporal dead zone
+// from the start of their scope until the declaration runs. tsc reports a use
+// that precedes the declaration (TS2448 for variables, TS2449 for classes,
+// TS2450 for enums) when that use is not deferred - i.e. not inside a function
+// body that merely closes over the name - and so does a use inside the
+// declaration's own initializer (`let x = x`).
 
 type blockScopedKind int
 
 const (
 	bsVariable blockScopedKind = iota
 	bsClass
+	bsEnum
 )
 
 type blockScopedInfo struct {
@@ -79,6 +80,10 @@ func (c *Checker) blockScopedInfoFor(name string) *blockScopedInfo {
 // (and reported as TS2448/TS2449) instead of being an unresolved name.
 func (c *Checker) preRegisterBlockScoped(stmts []parser.Statement) {
 	for _, s := range stmts {
+		if enum := enumOf(s); enum != nil {
+			c.declareBlockScopedEnum(enum)
+			continue
+		}
 		switch n := s.(type) {
 		case *parser.DeclarationGroup:
 			if n != nil {
@@ -114,6 +119,14 @@ func (c *Checker) preRegisterBlockScoped(stmts []parser.Statement) {
 				c.declareBlockScoped(c.env, n.Name.Value, n.Name.Token, bsClass)
 			}
 		}
+	}
+}
+
+// declareBlockScopedEnum is declareBlockScoped for an enum. A const enum's
+// members are written into their uses, and an ambient one exists already.
+func (c *Checker) declareBlockScopedEnum(enum *parser.EnumDeclaration) {
+	if !enum.IsConst && !enum.Declare && !c.inAmbientNamespace {
+		c.declareBlockScoped(c.env, enum.Name.Value, enum.Name.Token, bsEnum)
 	}
 }
 
@@ -196,6 +209,10 @@ func (c *Checker) reportBlockScopedUse(node *parser.Identifier, info *blockScope
 	}
 	if info.kind == bsClass {
 		c.addErrorWithCode(node, tsClassUsedBefore, fmt.Sprintf("Class '%s' used before its declaration.", node.Value))
+		return
+	}
+	if info.kind == bsEnum {
+		c.addErrorWithCode(node, tsEnumUsedBefore, fmt.Sprintf("Enum '%s' used before its declaration.", node.Value))
 		return
 	}
 	if c.tdzReads == nil {

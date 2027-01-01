@@ -147,6 +147,13 @@ func (e *Environment) referenceTo(name string) *types.GenericTypeAliasForwardRef
 // noteLaterTypes makes the types a block declares known in all of it.
 func (c *Checker) noteLaterTypes(stmts []parser.Statement) {
 	for _, stmt := range stmts {
+		if enum := enumOf(stmt); enum != nil {
+			if c.blockEnums == nil {
+				c.blockEnums = map[*parser.EnumDeclaration]func(){}
+			}
+			c.blockEnums[enum] = c.declareOnDemand(enum.Name.Value, func() { c.checkEnumDeclaration(enum) })
+			continue
+		}
 		name := declaredTypeName(stmt)
 		if name == "" {
 			continue
@@ -272,6 +279,7 @@ func (c *Checker) deferTopLevelEnums(stmts []parser.Statement) map[*parser.EnumD
 	enums := map[*parser.EnumDeclaration]func(){}
 	for _, stmt := range stmts {
 		if enum := enumOf(stmt); enum != nil {
+			c.declareBlockScopedEnum(enum)
 			enums[enum] = c.declareOnDemand(enum.Name.Value, func() { c.checkEnumDeclaration(enum) })
 		}
 	}

@@ -580,6 +580,10 @@ type Checker struct {
 	// currentBody is the block whose statements are being checked, or the body
 	// of the function whose rest parameter is.
 	currentBody parser.Node
+
+	// blockEnums has the check of each enum of the blocks being checked.
+	blockEnums map[*parser.EnumDeclaration]func()
+
 	// functionName is the name of the innermost function that is not an arrow
 	// whose body is being checked.
 	functionName string
@@ -5323,7 +5327,13 @@ func (c *Checker) visit(node parser.Node) {
 
 	// --- Enum Declarations ---
 	case *parser.EnumDeclaration:
-		c.checkEnumDeclaration(node)
+		if check, ok := c.blockEnums[node]; ok {
+			// A block's enum may have been asked for before this.
+			delete(c.blockEnums, node)
+			check()
+		} else {
+			c.checkEnumDeclaration(node)
+		}
 
 	// --- Labeled Statements ---
 	case *parser.LabeledStatement:
