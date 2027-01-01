@@ -35,7 +35,7 @@ type AsyncRuntime interface {
 	HasPendingExternalOps() bool
 
 	// WaitForExternalOp blocks until at least one external operation completes
-// or other work becomes runnable.
+	// or other work becomes runnable.
 	// Returns immediately if there are no pending external operations
 	WaitForExternalOp()
 
@@ -98,9 +98,6 @@ type timerEntry struct {
 	// toward hasPendingWorkLocked/HasPendingTimers while still pending -
 	// once it's due, it runs like any other timer regardless of this flag.
 	unref bool
-	// cancelled: CancelTimer ran after RunDueTimers took this entry into
-	// its batch but before its callback ran.
-	cancelled bool
 }
 
 // DefaultAsyncRuntime is a simple Go-based runtime with a microtask queue
@@ -109,7 +106,7 @@ type DefaultAsyncRuntime struct {
 	nextTicks       []func()
 	macrotasks      []func()
 	dueTimers       []*timerEntry
-	runningTimers   []*timerEntry // batch RunDueTimers is currently running
+	batchTimers     map[uint64]*timerEntry // in a batch of RunDueTimers, callback not started yet
 	timers          map[uint64]*timerEntry
 	nextTimerID     uint64
 	mu              sync.Mutex
@@ -126,6 +123,7 @@ func NewDefaultAsyncRuntime() *DefaultAsyncRuntime {
 		macrotasks:  make([]func(), 0, 16),
 		dueTimers:   make([]*timerEntry, 0, 8),
 		timers:      make(map[uint64]*timerEntry),
+		batchTimers: make(map[uint64]*timerEntry),
 		wakeWaiters: make([]chan struct{}, 0, 4),
 	}
 	rt.idleCond = sync.NewCond(&rt.mu)
@@ -347,11 +345,8 @@ func (rt *DefaultAsyncRuntime) CancelTimer(id uint64) {
 		}
 		rt.dueTimers = kept
 	}
-	for _, e := range rt.runningTimers {
-		if e.id == id {
-			e.cancelled = true
-		}
-	}
+	// By id, not by a search: a host may clear every timer that has fired.
+	delete(rt.batchTimers, id)
 	rt.signalWaitersLocked()
 }
 
@@ -377,25 +372,41 @@ func (rt *DefaultAsyncRuntime) RunDueTimers() bool {
 		}
 		return a.id < b.id
 	})
-	rt.runningTimers = entries
+	for _, e := range entries {
+		rt.batchTimers[e.id] = e
+	}
 	rt.mu.Unlock()
 
 	if len(entries) == 0 {
 		return false
 	}
-	defer func() {
+	next := 0
+	defer func() { // a callback may panic
 		rt.mu.Lock()
-		rt.runningTimers = nil
+		for _, e := range entries[next:] {
+			rt.leaveBatchLocked(e)
+		}
 		rt.mu.Unlock()
 	}()
 	for _, e := range entries {
+		next++
 		rt.mu.Lock()
-		cancelled := e.cancelled
+		live := rt.leaveBatchLocked(e)
 		rt.mu.Unlock()
-		if !cancelled && e.callback != nil {
+		if live && e.callback != nil {
 			e.callback()
 		}
 	}
+	return true
+}
+
+// leaveBatchLocked takes an entry out of the running batch and reports
+// whether it was still in it, that is, not cancelled by an earlier callback.
+func (rt *DefaultAsyncRuntime) leaveBatchLocked(e *timerEntry) bool {
+	if rt.batchTimers[e.id] != e {
+		return false
+	}
+	delete(rt.batchTimers, e.id)
 	return true
 }
 
