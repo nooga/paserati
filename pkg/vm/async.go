@@ -328,15 +328,28 @@ func (vm *VM) installPending(parked *asyncGenPending) asyncGenPending {
 // enterGeneratorBody and leaveGeneratorBody do the same around one step of a
 // generator, sync or async: a body that yields inside a finally block parks
 // its completion until the next step.
+//
+// Nearly every step starts and ends with nothing pending on either side, and
+// then neither writes anything: this runs on every next().
 func (vm *VM) enterGeneratorBody(g *GeneratorObject) asyncGenPending {
+	if vm.nothingPending() && g.asyncPending.action == ActionNone && g.asyncPending.finallyDepth == 0 {
+		return asyncGenPending{value: Undefined}
+	}
 	return vm.installPending(&g.asyncPending)
 }
 
 func (vm *VM) leaveGeneratorBody(g *GeneratorObject, caller asyncGenPending, err error) {
+	if caller.action == ActionNone && caller.finallyDepth == 0 && vm.nothingPending() {
+		return // g.asyncPending is empty since enterGeneratorBody
+	}
 	if err == nil && g.State == GeneratorSuspendedYield {
 		g.asyncPending = asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
 	}
 	vm.pendingAction, vm.pendingValue, vm.finallyDepth = caller.action, caller.value, caller.finallyDepth
+}
+
+func (vm *VM) nothingPending() bool {
+	return vm.pendingAction == ActionNone && vm.finallyDepth == 0
 }
 
 // leaveAsyncBody restores the caller's pending completion once the body has
