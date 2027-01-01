@@ -383,3 +383,27 @@ func TestTimerFromBeforeResetDoesNotFireNewTimer(t *testing.T) {
 		t.Fatal("a timer fired an hour early")
 	}
 }
+
+// Clearing timers that fired together must not search the whole batch each
+// time: 100,000 of them took about 12 seconds.
+func TestCancelFiredTimersIsNotQuadratic(t *testing.T) {
+	rt := NewDefaultAsyncRuntime()
+	const n = 100_000
+	ids := make([]uint64, n)
+	ran := 0
+	for i := range ids {
+		ids[i] = rt.ScheduleTimer(0, func() {
+			rt.CancelTimer(ids[i])
+			ran++
+		})
+	}
+	start := time.Now()
+	for ran < n && time.Since(start) < 10*time.Second {
+		if !rt.RunDueTimers() {
+			rt.WaitForIdleProgress()
+		}
+	}
+	if took := time.Since(start); ran != n || took > 5*time.Second {
+		t.Fatalf("%d of %d timers ran in %v", ran, n, took)
+	}
+}
