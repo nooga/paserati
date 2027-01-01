@@ -45,6 +45,27 @@ func collectConstAliases(body parser.Node) (found map[string]parser.Expression, 
 	return found, declared
 }
 
+// aliasScope are the const aliases of a function, or of the program, which
+// hide those of the same names around it.
+type aliasScope struct {
+	outer    *aliasScope
+	found    map[string]parser.Expression
+	declared map[string]bool
+}
+
+// lookup is the initializer of the const name, as collectConstAliases has it.
+func (s *aliasScope) lookup(name string) (parser.Expression, bool) {
+	for ; s != nil; s = s.outer {
+		if init, ok := s.found[name]; ok {
+			return init, true
+		}
+		if s.declared[name] {
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
 // stableParameters are the parameters a function body never assigns.
 func stableParameters(params []*parser.Parameter, body parser.Node) map[string]bool {
 	stable := map[string]bool{}
@@ -69,15 +90,7 @@ func (c *Checker) enterConditionScope(params []*parser.Parameter, body parser.No
 	c.stableParams = stableParameters(params, body)
 	own, declared := collectConstAliases(body)
 	if len(declared) > 0 {
-		aliases := maps.Clone(outerAliases)
-		if aliases == nil {
-			aliases = map[string]parser.Expression{}
-		}
-		for name := range declared {
-			delete(aliases, name)
-		}
-		maps.Copy(aliases, own)
-		c.constAliases = aliases
+		c.constAliases = &aliasScope{outerAliases, own, declared}
 	}
 	outerLocals := c.stableLocals
 	c.stableLocals = c.withStableLocals(outerParams, params, body)
@@ -88,15 +101,12 @@ func (c *Checker) enterConditionScope(params []*parser.Parameter, body parser.No
 // given parameters and body: those of the functions around it (outerParams are
 // the parameters of the innermost) and what it declares with let or as a catch
 // clause's.
-func (c *Checker) withStableLocals(outerParams map[string]bool, params []*parser.Parameter, body parser.Node) map[string]bool {
-	stable := maps.Clone(c.stableLocals)
-	if stable == nil {
-		stable = map[string]bool{}
-	}
+func (c *Checker) withStableLocals(outerParams map[string]bool, params []*parser.Parameter, body parser.Node) *stableScope {
+	stable := make(map[string]bool, len(outerParams))
 	maps.Copy(stable, outerParams)
 	for _, p := range params {
 		if p != nil && p.Name != nil {
-			delete(stable, p.Name.Value) // shadowed
+			stable[p.Name.Value] = false // shadowed
 		}
 	}
 	written := map[string]bool{}
@@ -126,9 +136,25 @@ func (c *Checker) withStableLocals(outerParams map[string]bool, params []*parser
 		}
 	})
 	for name := range written {
-		delete(stable, name)
+		stable[name] = false
 	}
-	return stable
+	return &stableScope{c.stableLocals, stable}
+}
+
+// stableScope says of the variables a function names whether nothing assigns
+// them; outer does of the others.
+type stableScope struct {
+	outer  *stableScope
+	stable map[string]bool
+}
+
+func (s *stableScope) has(name string) bool {
+	for ; s != nil; s = s.outer {
+		if stable, ok := s.stable[name]; ok {
+			return stable
+		}
+	}
+	return false
 }
 
 // conditionReferencesStable reports whether every variable the condition
@@ -155,7 +181,7 @@ func (c *Checker) conditionReferencesStable(expr parser.Expression) bool {
 // neverReassigned reports whether name is a const, or a parameter or variable
 // in scope that nothing assigns after its declaration.
 func (c *Checker) neverReassigned(name string) bool {
-	if _, isConst, found := c.env.Resolve(name); found && isConst || c.stableParams[name] || c.stableLocals[name] {
+	if _, isConst, found := c.env.Resolve(name); found && isConst || c.stableParams[name] || c.stableLocals.has(name) {
 		return true
 	}
 	_, ok := c.destructured(name)
@@ -240,7 +266,7 @@ func (c *Checker) constInitializer(name string) (parser.Expression, bool) {
 			break
 		}
 	}
-	init, ok := c.constAliases[name]
+	init, ok := c.constAliases.lookup(name)
 	return init, ok
 }
 

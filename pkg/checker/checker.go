@@ -860,11 +860,11 @@ type Checker struct {
 	// constAliases are the initializers of unannotated consts (aliased
 	// conditions); stableParams the parameters of the function being checked
 	// that its body never assigns.
-	constAliases map[string]parser.Expression
+	constAliases *aliasScope
 	stableParams map[string]bool
 	// stableLocals are the other variables in scope nothing assigns (see
 	// withStableLocals).
-	stableLocals map[string]bool
+	stableLocals *stableScope
 	// predicateSite is where the function being checked may infer a type
 	// predicate (see enterPredicateSite).
 	predicateSite *predicateSite
@@ -1932,13 +1932,14 @@ func (c *Checker) checkVarLikeInitializerAndRefine(varName *parser.Identifier, t
 // Check analyzes the given program AST for type errors.
 func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 	c.program = program
-	c.constAliases, _ = collectConstAliases(program)
+	aliases, _ := collectConstAliases(program)
+	c.constAliases = &aliasScope{found: aliases}
 	c.stableLocals = c.withStableLocals(nil, nil, program)
 	if !programHasModuleSyntax(program) {
 		for _, statement := range program.Statements {
 			if let, ok := statement.(*parser.LetStatement); ok {
 				for _, name := range parser.DeclaredNames(let) {
-					delete(c.stableLocals, name) // other scripts may assign to it
+					c.stableLocals.stable[name] = false // other scripts may assign to it
 				}
 			}
 		}

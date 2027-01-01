@@ -805,9 +805,10 @@ func collectExpandoNames(program *parser.Program) map[string]map[string]bool {
 	js := program.Source != nil && parser.IsJavaScriptName(program.Source.Name)
 	names := map[string]map[string]bool{}
 	assigned := map[string]map[string]bool{}
-	aliases := map[string]parser.Expression{}
+	var aliases *aliasScope
 	if js {
-		aliases, _ = collectConstAliases(program)
+		found, _ := collectConstAliases(program)
+		aliases = &aliasScope{found: found}
 	}
 	declare := func(name string) {
 		if names[name] == nil {
@@ -995,7 +996,7 @@ func (c *Checker) expandoMember(e parser.Expression) (obj, prop string, ok bool)
 		}
 	case *parser.IndexExpression:
 		o, ok1 := m.Left.(*parser.Identifier)
-		var aliases map[string]parser.Expression
+		var aliases *aliasScope
 		if c.jsSource {
 			aliases = c.constAliases
 		}
@@ -1009,12 +1010,13 @@ func (c *Checker) expandoMember(e parser.Expression) (obj, prop string, ok bool)
 // constStringKey is the property name an element access key denotes when it
 // is a string literal or, in a JavaScript file, a `const` bound to one
 // (tsc's late-bound assignment declarations).
-func constStringKey(aliases map[string]parser.Expression, key parser.Expression) (string, bool) {
+func constStringKey(aliases *aliasScope, key parser.Expression) (string, bool) {
 	switch k := key.(type) {
 	case *parser.StringLiteral:
 		return k.Value, true
 	case *parser.Identifier:
-		if lit, ok := aliases[k.Value].(*parser.StringLiteral); ok {
+		init, _ := aliases.lookup(k.Value)
+		if lit, ok := init.(*parser.StringLiteral); ok {
 			return lit.Value, true
 		}
 	}
