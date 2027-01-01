@@ -874,9 +874,17 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 
 	// Generic overloads called without explicit type arguments are matched
 	// through the signature their type parameters infer from the arguments.
-	// sigArgTypes are the argument types as such an overload infers from them.
+	// sigArgTypes are the argument types as such an overload types them.
 	sigArgTypes := map[int][]types.Type{}
-	if len(node.TypeArguments) == 0 {
+	if len(node.TypeArguments) > 0 {
+		for i, sig := range candidates {
+			inSig := slices.Clone(argTypes)
+			for j, arg := range node.Arguments {
+				inSig[j] = c.overloadArgType(arg, argTypes[j], parameterTypeAt(sig, j))
+			}
+			sigArgTypes[i] = inSig
+		}
+	} else {
 		var inferred []*types.Signature
 		for i, sig := range objType.CallSigs() {
 			if !c.infersTypeArguments(sig) {
@@ -1053,10 +1061,10 @@ func (c *Checker) checkOverloadedCallUnified(node *parser.CallExpression, objTyp
 		// uninferred one takes its default).
 		inferred := c.inferGenericFunctionCall(node, original)
 		c.lastArgContexts = nil
-		if inferred != nil {
-			matchedSignature = inferred
-			resultType = inferred.ReturnType
+		if inferred == nil {
+			inferred = c.inferredFromAny(node, original)
 		}
+		matchedSignature, resultType = inferred, inferred.ReturnType
 		for i := range sensitive {
 			if paramType := parameterTypeAt(matchedSignature, i); paramType != nil {
 				c.markContextuallyTypedFunction(node.Arguments[i], paramType)
@@ -2060,6 +2068,27 @@ func mentionsOneOf(t types.Type, params []*types.TypeParameter) bool {
 		set[tp] = nil
 	}
 	return types.MentionsAnyTypeParameter(t, set)
+}
+
+// inferredFromAny is sig, an overload from which nothing was inferred for the
+// call, with its type parameters any if the arguments are, as Object.values(x)
+// of an x that is any.
+// FIXME: tsc infers unknown. Ours may be any for being a type of the DOM, which
+// we do not declare: `Array.from(document.querySelectorAll("a"))`.
+func (c *Checker) inferredFromAny(call *parser.CallExpression, sig *types.Signature) *types.Signature {
+	if len(call.Arguments) == 0 || slices.ContainsFunc(call.Arguments, func(arg parser.Expression) bool { return arg.GetComputedType() != types.Any }) {
+		return sig
+	}
+	solution := map[*types.TypeParameter]types.Type{}
+	for _, tp := range sig.TypeParameters {
+		if !c.isTypeParameterInScope(tp) {
+			solution[tp] = types.Any
+		}
+	}
+	if len(solution) == 0 {
+		return sig
+	}
+	return c.substituteTypeParameters(sig, solution)
 }
 
 // uninferredType is what tsc takes for a type parameter without a default
@@ -3953,7 +3982,7 @@ func (c *Checker) overloadArgMatches(node *parser.CallExpression, j int, argType
 // again for the context each overload gives them.
 const maxContextRetries = 2
 
-// fitsInContext reports whether argument j of the call, a literal or a
+// fitsInContext reports whether argument j of the call, an expression or a
 // function checked without context so far, fits paramType when that is its
 // context: `{ open: [] }` for a Record<string, Order[]>, a tuple, a callback
 // that returns one.
@@ -3970,7 +3999,7 @@ func (c *Checker) fitsInContext(node *parser.CallExpression, j int, paramType ty
 		if typed, ok := c.typedCallbacks[arg]; ok {
 			return c.rel.IsAssignable(typed, paramType)
 		}
-	} else if !isObjectOrArrayLiteral(arg) {
+	} else if !takesReturnContext(arg) {
 		return false
 	}
 	c.contextRetries++

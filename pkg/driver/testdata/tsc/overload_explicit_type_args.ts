@@ -1,0 +1,12 @@
+declare const e: [string, number][];
+const a = new Map<string, string>(e.map(([n, c]) => [n, n]));
+const b = new Map(e.map(([n, c]) => [n, n]));
+const c: Map<string, string> = new Map(e.map(([n, c]) => [n, n]));
+const d: [string, string][] = e.map(([n, c]) => [n, n]);
+const f = new Map(e?.map(([n, c]) => [n, n]));
+declare const o: { s: [string, number][] } | undefined;
+const g = new Map(o?.s.map(([n, c]) => [n, n]));
+const h: [string, string][] | undefined = o?.s.map(([n, c]) => [n, n]);
+const i = new Map<string, string>(o?.s.map(([n, c]) => [n, n]));
+declare function q(x: [string, string][]): void; q(e.map(([n, c]) => [n, n]));
+declare function r(x: Iterable<[string, string]>): void; r(e.map(([n, c]) => [n, n])); declare function s(x: Iterable<readonly [string, string]> | null): void; s(e.map(([n, c]) => [n, n]));
