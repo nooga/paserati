@@ -136,6 +136,7 @@ func (c *Checker) checkFixedArgumentsWithSpread(arguments []parser.Expression, p
 				c.visitWithContext(argNode, &ContextualType{
 					ExpectedType: paramType,
 					IsContextual: true,
+					Optional:     effectiveArgIndex < len(isOptional) && isOptional[effectiveArgIndex],
 				})
 			} else if !isVariadicFunction {
 				// No corresponding parameter type and function is not variadic.
@@ -1676,6 +1677,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 				c.visitWithContext(argNode, &ContextualType{
 					ExpectedType: paramType,
 					IsContextual: true,
+					Optional:     i < len(inferredSig.OptionalParams) && inferredSig.OptionalParams[i],
 				})
 			} else {
 				argContexts[argNode] = nil
@@ -1805,7 +1807,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 					if checkerDebug {
 						debugPrintf("// [Checker Inference] Phase 2: Re-visiting function argument %d with context: %s\n", i, paramType.String())
 					}
-					paramType = c.visitInferredArgument(argNode, paramType, genericSig, fixed)
+					paramType = c.visitInferredArgument(argNode, paramType, genericSig, fixed, i < len(genericSig.OptionalParams) && genericSig.OptionalParams[i])
 					argContexts[argNode] = paramType
 				} else {
 					argContexts[argNode] = nil
@@ -1879,7 +1881,7 @@ func (c *Checker) inferGenericFunctionCallIn(callNode *parser.CallExpression, ge
 					defer c.inferFromArrow(arrow, with != paramType)()
 					paramType = with
 				}
-				paramType = c.visitInferredArgument(argNode, paramType, genericSig, fixed)
+				paramType = c.visitInferredArgument(argNode, paramType, genericSig, fixed, i < len(genericSig.OptionalParams) && genericSig.OptionalParams[i])
 				argContexts[argNode] = paramType
 			} else {
 				argContexts[argNode] = nil

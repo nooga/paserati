@@ -279,6 +279,10 @@ type ContextualType struct {
 	// Joined marks a signature joined from those of a union's members: a
 	// function keeps the return type it has, which one member may take.
 	Joined bool
+
+	// Optional marks the type of an optional parameter or property: what is
+	// expected is its union with undefined.
+	Optional bool
 }
 
 // retyped is the context with another expected type.
@@ -5983,7 +5987,15 @@ func (c *Checker) visitWithContext(node parser.Node, context *ContextualType) {
 			_, isArray := node.(*parser.ArrayLiteral)
 			context = context.retyped(narrowed)
 			context.OneOf = isArray && arrayFitsAnotherMember(union, narrowed)
+			context.Optional = true
 		}
+	}
+
+	if arrow, ok := node.(*parser.ArrowFunctionLiteral); ok && context.Optional && c.strictNullChecks && !c.uncheckedArrows[arrow] {
+		// Only a context that is one function has the body's value checked by
+		// itself (elaborateArrowFunction).
+		c.markUncheckedArrow(arrow)
+		defer delete(c.uncheckedArrows, arrow)
 	}
 
 	if lit, ok := node.(*parser.ObjectLiteral); ok {
