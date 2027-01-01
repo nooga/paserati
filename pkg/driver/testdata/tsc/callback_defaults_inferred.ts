@@ -1,0 +1,25 @@
+declare function deb<A extends unknown[]>(fn: (...a: A) => void): (...a: A) => void;
+declare function debAny<A extends any[]>(fn: (...a: A) => void): (...a: A) => void;
+declare function memo<F extends (...a: any[]) => any>(fn: F): F;
+declare function two<A extends [string, number]>(fn: (...a: A) => void): (...a: A) => void;
+declare function one<T>(fn: (a: T) => void): (a: T) => void;
+declare function oneN<T extends string>(fn: (a: T) => void): (a: T) => void;
+declare function opt<T>(fn: (a?: T) => void, v?: T): (a: T) => void;
+declare function rest<T>(fn: (...a: T[]) => void): (...a: T[]) => void;
+declare function mid<A extends unknown[], R>(fn: (s: string, ...a: A) => R): (...a: A) => R;
+deb((n = 1) => { const x: null = n; })("a");
+deb((a: string, n = 1) => { const x: null = n; })("a", "b");
+deb((a, n) => { const x: null = n; })("a", "b");
+deb((a: string, { q } = { q: 1 }) => { const x: null = q; });
+debAny((n = 1) => { const x: null = n; })("a");
+debAny((a: string, n = 1) => { const x: null = n; })("a", "b");
+memo((n = 1) => { const x: null = n; })("a");
+two((a = "", n = 1) => { const x: null = n; })("a", "b");
+one((n = 1) => { const x: null = n; })("a");
+oneN((n = "q") => { const x: null = n; })("a");
+opt((n = 1) => { const x: null = n; })("a");
+rest((n = 1) => { const x: null = n; })("a");
+mid((s, n = 1) => { const x: null = s; const y: null = n; return n; })("a");
+mid((s = "q", n: number = 1) => { const x: null = s; const y: null = n; return n; })("a");
+function gen<T>(d: T) { const g: (a: T) => void = (n = d) => { const x: null = n; }; const h: (a: T) => void = (n = 1) => { }; one((n = d) => { }); }
+[1].map((n = 2, i = 0) => n.trim()); [1].reduce((a = "", n = 1) => a + n, ""); new Promise<number>((r = () => { }) => r(1)); [1].map((n = "x") => n);
