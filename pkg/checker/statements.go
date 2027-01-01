@@ -1350,7 +1350,7 @@ func (c *Checker) checkForStatement(node *parser.ForStatement) {
 	target := c.loopTarget()
 	target.head = loopEnv
 	rest := func() {
-		target.breaks, target.continues, target.end = nil, nil, nil
+		target.breaks, target.continues, target.end, target.back = nil, nil, nil, nil
 		headEnv := c.env
 		c.visit(node.Condition)
 		c.loopDepth++
@@ -1359,6 +1359,7 @@ func (c *Checker) checkForStatement(node *parser.ForStatement) {
 		// The update runs after the body and after every continue.
 		c.env = c.afterBody(target, headEnv)
 		c.visit(node.Update)
+		target.back = c.flowPointIn(target, false)
 		c.env = headEnv
 	}
 	if seeds := c.headSeeds(node, rest); len(seeds) > 0 {

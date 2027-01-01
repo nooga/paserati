@@ -227,7 +227,9 @@ func collectInferTypeNames(t types.Type, names *[]string, seen map[types.Type]bo
 func forEachInferType(t types.Type, seen map[types.Type]bool, fn func(*types.InferType)) {
 	switch tt := t.(type) {
 	case *types.InferType:
-		fn(tt)
+		if !tt.Outer {
+			fn(tt)
+		}
 	case *types.ArrayType:
 		forEachInferType(tt.ElementType, seen, fn)
 	case *types.ReadonlyType:

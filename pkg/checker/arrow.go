@@ -26,6 +26,10 @@ func (c *Checker) checkArrowFunctionLiteral(node *parser.ArrowFunctionLiteral) {
 	// 1. Resolve parameters and signature
 	preliminarySignature, paramTypes, paramNames, restParameterType, restParameterName, typeParamEnv := c.resolveFunctionParameters(ctx)
 
+	c.bindAnnotatedArrow(node, func() types.Type {
+		return c.createFinalFunctionType(ctx, paramTypes, preliminarySignature.ReturnType, restParameterType)
+	})
+
 	// 2. Setup function environment
 	originalEnv := c.setupFunctionEnvironment(ctx, paramTypes, paramNames, restParameterType, restParameterName, preliminarySignature, typeParamEnv)
 

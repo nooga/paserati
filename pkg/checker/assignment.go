@@ -221,7 +221,7 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 			// is narrowed to null, but "default" is assignable to the declared string | null.
 			allowAssignment := false
 			if identLHS, isIdent := node.Left.(*parser.Identifier); isIdent {
-				declaredType := c.env.ResolveDeclaredType(identLHS.Value)
+				declaredType := c.env.ResolveAssignableType(identLHS.Value)
 				if declaredType != nil && declaredType != targetType {
 					if c.rel.IsAssignable(assignedType, declaredType) {
 						allowAssignment = true

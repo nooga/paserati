@@ -595,6 +595,7 @@ func (c *Checker) checkClassDeclaration(node *parser.ClassDeclaration) {
 		TypeParameters: nil, // Non-generic class
 	}
 	c.env.Define(node.Name.Value, forwardRefType, false)
+	defer c.openClassBody(forwardRefType, node)()
 	debugPrintf("// [Checker Class] Early defined forward reference for non-generic class '%s'\n", node.Name.Value)
 
 	// 2. PRE-REGISTER the class type alias BEFORE processing the body
@@ -822,6 +823,8 @@ func (c *Checker) checkGenericClassDeclaration(node *parser.ClassDeclaration) {
 	} else {
 		debugPrintf("// [Checker Class] Early updated generic environment for '%s' with placeholder constructor type\n", node.Name.Value)
 	}
+
+	defer c.openClassBody(placeholderConstructorType, node)()
 
 	// 5. Create the instance type body with TypeParameterType references
 	c.classNameNode = node.Name

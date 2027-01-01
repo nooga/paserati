@@ -229,8 +229,25 @@ func (r *Relation) isAssignable(source, target Type) bool {
 	return related
 }
 
+// settledIndex is the member an indexed access of a name with a literal key
+// reads, or t itself when it is anything else.
+func (r *Relation) settledIndex(t Type) Type {
+	ia, ok := t.(*IndexedAccessType)
+	if !ok || r.Settle == nil || !literalKeys(ia.IndexType) {
+		return t
+	}
+	switch ia.ObjectType.(type) {
+	case *TypeAliasForwardReference, *ParameterizedForwardReferenceType:
+		return r.Settle(t)
+	}
+	return t
+}
+
 // isAssignableStep is isAssignable for a pair not already assumed.
 func (r *Relation) isAssignableStep(source, target Type) bool {
+	// A type that reads a member of itself (`next: List["head"]`) was written
+	// before it had any.
+	source, target = r.settledIndex(source), r.settledIndex(target)
 	// The checker expands a mapped type first: over string it substitutes
 	// the key into the template (`{ [K in string]: any[K] extends infer V ?
 	// ... }`, tRPC's DecorateRouterRecord<any>), which simplifyMappedType,

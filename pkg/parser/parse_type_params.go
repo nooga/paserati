@@ -68,6 +68,21 @@ func (p *Parser) skipBalancedPattern() {
 	}
 }
 
+// atReadonlyType reports, with cur at a modifier and a name after it, whether
+// they start a parenthesized `(readonly number[])` rather than a parameter.
+func (p *Parser) atReadonlyType() bool {
+	if !p.curTokenIs(lexer.READONLY) {
+		return false
+	}
+	switch p.lookAhead(1).Type {
+	case lexer.COLON, lexer.QUESTION, lexer.COMMA, lexer.ASSIGN:
+		return false
+	case lexer.RPAREN:
+		return p.lookAhead(2).Type != lexer.ARROW
+	}
+	return true
+}
+
 // typeSigParams is the result of parsing the parameter list of a function
 // type or method signature.
 type typeSigParams struct {
@@ -156,7 +171,7 @@ func (p *Parser) parseTypeSignatureParams() (res typeSigParams, ok bool) {
 			// Only before a plain name: `(readonly [K, V])` is a parenthesized
 			// readonly tuple type, not a parameter.
 			for (p.curTokenIs(lexer.PUBLIC) || p.curTokenIs(lexer.PRIVATE) || p.curTokenIs(lexer.PROTECTED) || p.curTokenIs(lexer.READONLY) || p.curTokenIs(lexer.OVERRIDE)) &&
-				(p.peekTokenIs(lexer.IDENT) || p.isTypeParamNameToken(p.peekToken)) {
+				(p.peekTokenIs(lexer.IDENT) || p.isTypeParamNameToken(p.peekToken)) && !p.atReadonlyType() {
 				if modTok == nil {
 					modTok = p.curToken
 				}
