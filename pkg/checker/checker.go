@@ -600,6 +600,8 @@ type Checker struct {
 	constFunctionsProgram *parser.Program
 	// newTargets are the types of new.target in constructors.
 	newTargets map[*parser.NewTargetExpression]types.Type
+	// callMemo is what checking the calls inside the outermost one gave.
+	callMemo *callMemo
 	// contextRetries is how many calls fitsInContext is checking an
 	// argument of.
 	contextRetries int
@@ -4905,7 +4907,7 @@ func (c *Checker) visit(node parser.Node) {
 		c.checkMethodDefinition(node)
 
 	case *parser.CallExpression:
-		c.checkCallExpression(node)
+		c.memoizeCall(node, c.returnContexts[node], func() { c.checkCallExpression(node) })
 		readAliases(node)
 		// A type guard's call is a boolean; the condition it stands in reads
 		// the predicate from the callee.
@@ -5005,7 +5007,7 @@ func (c *Checker) visit(node parser.Node) {
 		c.checkOptionalIndexExpression(node)
 
 	case *parser.OptionalCallExpression:
-		c.checkOptionalCallExpression(node)
+		c.memoizeCall(node, c.optionalCallContexts[node], func() { c.checkOptionalCallExpression(node) })
 
 	// --- Loop Statements (Control flow, check condition/body) ---
 	case *parser.WhileStatement:
@@ -5094,7 +5096,7 @@ func (c *Checker) visit(node parser.Node) {
 		// Type should already be set during function literal processing
 
 	case *parser.NewExpression:
-		c.checkNewExpression(node)
+		c.memoizeCall(node, c.newContexts[node], func() { c.checkNewExpression(node) })
 
 	case *parser.ShorthandMethod:
 		// Handle shorthand methods like methodName() { ... }

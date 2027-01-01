@@ -75,6 +75,13 @@ func (r *Relation) InstanceOf(inst *InstantiatedType) Type {
 	return body
 }
 
+// TypeKey identifies t for as long as t is alive: equal keys are of types made
+// of the same parts. ok is false when t is too much to look at.
+func (r *Relation) TypeKey(t Type) (key string, ok bool) {
+	k, ok := r.instances.appendKey(nil, t, 0)
+	return string(k), ok
+}
+
 func (in *instances) instanceKey(key []byte, obj *ObjectType, depth int) ([]byte, bool) {
 	key = appendPointer(append(key, 'I'), obj.Instantiates)
 	for _, a := range obj.GenericArgs {
