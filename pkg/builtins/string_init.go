@@ -74,8 +74,7 @@ func isRegExp(val vm.Value) bool {
 
 // getStringValueWithVM extracts the string value from a value using the VM.
 // For primitive strings, returns the string directly.
-// For String wrapper objects, extracts the [[PrimitiveValue]].
-// For other objects, calls ToPrimitive with "string" hint to get proper conversion.
+// For objects, calls ToPrimitive with "string" hint to get proper conversion.
 // Returns an error if a Symbol is passed (cannot convert Symbol to string).
 // Also propagates any exceptions thrown during ToPrimitive conversion.
 func getStringValueWithVM(vmInstance *vm.VM, val vm.Value) (string, error) {
@@ -89,21 +88,8 @@ func getStringValueWithVM(vmInstance *vm.VM, val vm.Value) (string, error) {
 		return val.ToString(), nil
 	}
 
-	// If it's an object, check for [[PrimitiveValue]] (String wrapper)
-	if val.IsObject() {
-		if val.Type() == vm.TypeObject {
-			plainObj := val.AsPlainObject()
-			if primitiveVal, exists := plainObj.GetInternal("[[PrimitiveValue]]"); exists {
-				if primitiveVal.Type() == vm.TypeString {
-					return primitiveVal.ToString(), nil
-				}
-				// Check if [[PrimitiveValue]] is a Symbol - can't convert to string
-				if primitiveVal.Type() == vm.TypeSymbol {
-					return "", vmInstance.NewTypeError("Cannot convert a Symbol value to a string")
-				}
-			}
-		}
-		// For other objects, use ToPrimitive to properly call toString/valueOf
+	if val.IsObject() || val.IsCallable() {
+		// ToPrimitive calls toString/valueOf, which a String object may override too
 		// Track that we're in a helper call so exception handlers can be found
 		vmInstance.EnterHelperCall()
 		primVal := vmInstance.ToPrimitive(val, "string")
