@@ -1612,9 +1612,9 @@ func (vm *VM) Reset() {
 	// Nil out closure pointers in frames to allow garbage collection
 	// This is critical to prevent memory leaks in long-running processes
 	for i := 0; i < vm.frameCount; i++ {
+		vm.closeFrameUpvalues(&vm.frames[i])
 		vm.frames[i].closure = nil
 		vm.frames[i].registers = nil
-		vm.frames[i].openUpvalues = nil
 		vm.frames[i].thisValue = Undefined
 		vm.frames[i].newTargetValue = Undefined
 	}
@@ -2142,7 +2142,7 @@ startExecution:
 				// Per ECMAScript, running off the end of a function without an explicit
 				// return statement returns undefined. This can happen with certain control
 				// flow patterns (e.g., if/else with returns but no trailing return).
-				vm.frameCount--
+				vm.dropFramesTo(vm.frameCount - 1)
 				parentFrame := &vm.frames[vm.frameCount-1]
 				parentFrame.registers[frame.targetRegister] = Undefined
 				frame = parentFrame
@@ -16135,11 +16135,10 @@ startExecution:
 			// Copy register state to generator frame
 			copy(genObj.Frame.registers, registers)
 			// Carry the frame's open-upvalue list across the suspend (not closed on yield)
-			genObj.Frame.openUpvalues = frame.openUpvalues
 			// Re-home any register-backed upvalue into the copy just made above,
 			// which persists for the generator's lifetime - `registers` itself is
 			// about to be handed back to vm.registerStack for reuse (#247).
-			relocateOpenUpvalues(genObj.Frame.openUpvalues, registers, genObj.Frame.registers)
+			genObj.Frame.openUpvalues = parkOpenUpvalues(frame, registers, genObj.Frame.registers)
 			// Carry the frame's spill-slot array itself across the suspend. No
 			// relocation is needed here (unlike registers above): frame.spillSlots
 			// is already a private per-call array, not part of vm.registerStack,
@@ -16199,8 +16198,7 @@ startExecution:
 					outputReg:  0, // Not used for init yield
 				}
 				copy(genObj.Frame.registers, registers)
-				genObj.Frame.openUpvalues = frame.openUpvalues
-				relocateOpenUpvalues(genObj.Frame.openUpvalues, registers, genObj.Frame.registers)
+				genObj.Frame.openUpvalues = parkOpenUpvalues(frame, registers, genObj.Frame.registers)
 				genObj.Frame.spillSlots = frame.spillSlots
 				genObj.Frame.withObjects = vm.saveFrameWithObjects()
 
@@ -16268,8 +16266,7 @@ startExecution:
 
 			// Copy register state to generator frame
 			copy(genObj.Frame.registers, registers)
-			genObj.Frame.openUpvalues = frame.openUpvalues
-			relocateOpenUpvalues(genObj.Frame.openUpvalues, registers, genObj.Frame.registers)
+			genObj.Frame.openUpvalues = parkOpenUpvalues(frame, registers, genObj.Frame.registers)
 			genObj.Frame.spillSlots = frame.spillSlots
 			genObj.Frame.withObjects = vm.saveFrameWithObjects()
 
@@ -16502,11 +16499,10 @@ startExecution:
 			// (enterAsyncBody puts it back on resume).
 			frame.promiseObj.asyncPending = asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
 			// Carry the frame's open-upvalue list across the await (not closed on suspend)
-			frame.promiseObj.Frame.openUpvalues = frame.openUpvalues
 			// Re-home any register-backed upvalue into the copy just made above,
 			// which persists for the async function's lifetime - `registers`
 			// itself is about to be handed back to vm.registerStack for reuse (#247).
-			relocateOpenUpvalues(frame.promiseObj.Frame.openUpvalues, registers, frame.promiseObj.Frame.registers)
+			frame.promiseObj.Frame.openUpvalues = parkOpenUpvalues(frame, registers, frame.promiseObj.Frame.registers)
 			// Carry the frame's spill-slot array itself across the suspend - see
 			// the identical comment on the generator suspend sites above.
 			frame.promiseObj.Frame.spillSlots = frame.spillSlots
@@ -18492,20 +18488,6 @@ func (vm *VM) captureUpvalue(location *Value) *Upvalue {
 	return newUpvalue
 }
 
-// closeCompletedGeneratorUpvalues closes the open upvalues of genObj's live
-// frame when it is on top of the frame stack and the generator has just
-// completed, before a caller pops that frame by hand rather than through
-// OpReturn. A suspended generator keeps its list: the suspend re-homed it
-// into the save buffer.
-func (vm *VM) closeCompletedGeneratorUpvalues(genObj *GeneratorObject) {
-	if vm.frameCount == 0 {
-		return
-	}
-	if f := &vm.frames[vm.frameCount-1]; f.generatorObj == genObj && f.openUpvalues != nil {
-		vm.closeFrameUpvalues(f)
-	}
-}
-
 // closeFrameUpvalues closes every open upvalue owned by the given frame - its
 // registers AND spill slots - and clears the frame's list. O(this frame's captures);
 // callers gate on frame.openUpvalues != nil.
@@ -18520,6 +18502,46 @@ func (vm *VM) closeFrameUpvalues(frame *CallFrame) {
 		uv = next
 	}
 	frame.openUpvalues = nil
+}
+
+// dropFramesTo discards every frame above entryCount without running it any
+// further, closing the variables its closures captured: the register windows
+// are about to be reused, and a closure that outlives its frame must not
+// read them. It is the counterpart of OpReturn for frames that end any other
+// way (an exception handed to native code, a completed generator step). The
+// caller gives the registers back.
+//
+// A suspended frame can be dropped the same way: parkOpenUpvalues has taken
+// its list, so there is nothing left here to close.
+func (vm *VM) dropFramesTo(entryCount int) {
+	for i := vm.frameCount - 1; i >= entryCount; i-- {
+		if f := &vm.frames[i]; f.openUpvalues != nil {
+			vm.closeFrameUpvalues(f)
+		}
+	}
+	vm.frameCount = entryCount
+}
+
+// endResumedFrames discards what a resumed generator or async body left on
+// the frame stack: nothing when it returned (OpReturn popped both its frame
+// and the sentinel), both frames when it suspended or threw.
+func (vm *VM) endResumedFrames(entryCount int, entryMark registerMark) {
+	if vm.frameCount > entryCount {
+		vm.dropFramesTo(entryCount)
+		vm.regDir.popTo(entryMark)
+	}
+}
+
+// parkOpenUpvalues takes the open upvalues of a frame that is being
+// suspended and re-homes them from its live registers into saved, the copy
+// that lives as long as the suspended body. The frame gives up the list: it
+// belongs to the suspended body now, and whoever pops the frame must not
+// close it.
+func parkOpenUpvalues(frame *CallFrame, registers, saved []Value) *Upvalue {
+	list := frame.openUpvalues
+	relocateOpenUpvalues(list, registers, saved)
+	frame.openUpvalues = nil
+	return list
 }
 
 // popTopLevelScriptFrame retires the outermost "<script>" frame once its
@@ -20202,6 +20224,8 @@ func (vm *VM) executeGeneratorPrologue(genObj *GeneratorObject) InterpretResult 
 		savedCallerIP = vm.frames[vm.frameCount-1].ip
 	}
 
+	entryFrameCount := vm.frameCount
+
 	// Call prepareCallWithGeneratorMode to set up frame (true flag means we're in generator execution mode)
 	shouldSwitch, err := vm.prepareCallWithGeneratorMode(funcVal, thisValue, args, destReg, callerRegisters, callerIP, true, funcVal)
 
@@ -20281,28 +20305,9 @@ func (vm *VM) executeGeneratorPrologue(genObj *GeneratorObject) InterpretResult 
 			fmt.Printf("[GEN STATE] executeGeneratorPrologue: Prologue failed, saving exception and cleaning up. frameCount before cleanup=%d\n", vm.frameCount)
 		}
 
-		// Clean up the prologue frame ONLY if it wasn't already popped by exception unwinding
-		// When isDirectCall=true, exception unwinding pops the frame and stops
-		// Check if the frame with generatorObj==genObj still exists
-		framePoppedByUnwinding := true
-		for i := 0; i < vm.frameCount; i++ {
-			if vm.frames[i].generatorObj == genObj {
-				framePoppedByUnwinding = false
-				break
-			}
-		}
-
-		if !framePoppedByUnwinding && vm.frameCount > 0 {
-			if debugGeneratorStates {
-				fmt.Printf("[GEN STATE] executeGeneratorPrologue: Frame not popped by unwinding, popping it now\n")
-			}
-			vm.frameCount--
-			vm.regDir.popTo(regMark)
-		} else {
-			if debugGeneratorStates {
-				fmt.Printf("[GEN STATE] executeGeneratorPrologue: Frame was already popped by exception unwinding\n")
-			}
-		}
+		// Unwinding stops at the prologue frame (it is a direct call) and
+		// leaves it for us to drop.
+		vm.endResumedFrames(entryFrameCount, regMark)
 
 		// Clear VM exception state - the prologue execution is now "erased"
 		vm.unwinding = false
@@ -20413,6 +20418,7 @@ func (vm *VM) startGenerator(genObj *GeneratorObject, sentValue Value) (Value, e
 	funcVal := genObj.Function
 
 	// Set up the caller context for sentinel frame approach (like executeUserFunctionSafe)
+	entryFrameCount, entryRegMark := vm.frameCount, vm.regDir.mark()
 	callerRegisters := make([]Value, 1)
 	destReg := byte(0)
 	callerIP := 0
@@ -20461,14 +20467,6 @@ func (vm *VM) startGenerator(genObj *GeneratorObject, sentValue Value) (Value, e
 	// Initialize generator state
 	genObj.State = GeneratorExecuting
 
-	// Get register size/window for cleanup
-	regSize := 0
-	var regMark registerMark
-	if vm.frameCount > 1 {
-		regSize = len(vm.frames[vm.frameCount-1].registers)
-		regMark = vm.frames[vm.frameCount-1].regSlotBeforePush
-	}
-
 	// Execute the VM run loop - it will return when the generator yields or the sentinel frame is hit
 	status, result := vm.run()
 
@@ -20478,16 +20476,7 @@ func (vm *VM) startGenerator(genObj *GeneratorObject, sentValue Value) (Value, e
 		genObj.Done = true
 		genObj.Frame = nil
 
-		// Pop the generator frame and sentinel frame
-		// During exception, frames may still be on the stack
-		vm.frameCount-- // Pop generator frame (or already popped during unwind)
-		if vm.frameCount > 0 && regSize > 0 {
-			vm.regDir.popTo(regMark)
-		}
-		// Pop the sentinel frame if present
-		if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-			vm.frameCount--
-		}
+		vm.endResumedFrames(entryFrameCount, entryRegMark)
 
 		// See the matching comment in resumeGenerator: we just manually popped
 		// past our own native boundary (the generator frame was isDirectCall=true
@@ -20508,37 +20497,9 @@ func (vm *VM) startGenerator(genObj *GeneratorObject, sentValue Value) (Value, e
 		return Undefined, fmt.Errorf("runtime error during generator execution")
 	}
 
-	// After vm.run() returns, we need to clean up the frames
-	// If the generator yielded, both the generator frame and sentinel frame are still on the stack
-	// If the generator completed, OpReturn popped the generator frame, but the sentinel frame remains
-
-	// Pop the generator frame and sentinel frame (only if generator yielded)
-	if genObj.State == GeneratorSuspendedYield && regSize > 0 {
-		// Generator yielded - frames are still active, need to pop them
-		vm.frameCount-- // Pop generator frame
-		vm.regDir.popTo(regMark)
-
-		// Pop the sentinel frame
-		if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-			vm.frameCount--
-		}
-	} else if genObj.State == GeneratorCompleted {
-		// Generator completed - OpReturn popped the generator frame via isDirectCall early return,
-		// but the sentinel frame is still on the stack. We need to pop it.
-		if debugVM {
-			fmt.Printf("[DBG startGenerator] Generator completed, cleaning up sentinel. frameCount=%d\n", vm.frameCount)
-		}
-		if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-			vm.frameCount--
-			if debugVM {
-				fmt.Printf("[DBG startGenerator] Popped sentinel, frameCount now=%d\n", vm.frameCount)
-			}
-		}
-	} else {
-		if debugVM {
-			fmt.Printf("[DBG startGenerator] Generator state=%d, not yielded or completed\n", genObj.State)
-		}
-	}
+	// A generator that yielded left its frame and the sentinel on the stack; one
+	// that completed left nothing (OpReturn popped both).
+	vm.endResumedFrames(entryFrameCount, entryRegMark)
 
 	return result, nil
 }
@@ -20576,6 +20537,7 @@ func (vm *VM) resumeGenerator(genObj *GeneratorObject, sentValue Value) (Value, 
 	}
 
 	// Set up caller context for sentinel frame approach
+	entryFrameCount, entryRegMark := vm.frameCount, vm.regDir.mark()
 	callerRegisters := make([]Value, 1)
 	destReg := byte(0)
 
@@ -20726,16 +20688,7 @@ func (vm *VM) resumeGenerator(genObj *GeneratorObject, sentValue Value) (Value, 
 		genObj.Done = true
 		genObj.Frame = nil
 
-		// Pop the generator frame and sentinel frame
-		// During exception, frames may still be on the stack
-		vm.frameCount-- // Pop generator frame (or already popped during unwind)
-		if vm.frameCount > 0 {
-			vm.regDir.popTo(pushMark)
-		}
-		// Pop the sentinel frame if present
-		if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-			vm.frameCount--
-		}
+		vm.endResumedFrames(entryFrameCount, entryRegMark)
 
 		// We've fully unwound past our own native boundary (the generator frame
 		// above was isDirectCall=true, so unwindException stopped there without
@@ -20761,33 +20714,9 @@ func (vm *VM) resumeGenerator(genObj *GeneratorObject, sentValue Value) (Value, 
 		return Undefined, exceptionError{exception: NewString("runtime error during generator resumption")}
 	}
 
-	// After vm.run() returns, we need to clean up the frames
-	// If the generator yielded, both the generator frame and sentinel frame are still on the stack
-	// If the generator completed, OpReturn popped the generator frame, but the sentinel frame remains
-
-	// Pop the generator frame and sentinel frame (only if generator yielded)
-	if genObj.State == GeneratorSuspendedYield {
-		// Generator yielded - frames are still active, need to pop them
-		vm.frameCount-- // Pop generator frame
-		vm.regDir.popTo(pushMark)
-		// Clear the popped frame to avoid stale references
-		vm.frames[vm.frameCount].generatorObj = nil
-		vm.frames[vm.frameCount].closure = nil
-
-		// Pop the sentinel frame
-		if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-			vm.frameCount--
-			// Clear the popped sentinel frame
-			vm.frames[vm.frameCount].isSentinelFrame = false
-			vm.frames[vm.frameCount].registers = nil
-		}
-	} else if genObj.State == GeneratorCompleted {
-		// Generator completed - OpReturn popped the generator frame via isDirectCall early return,
-		// but the sentinel frame is still on the stack. We need to pop it.
-		if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-			vm.frameCount--
-		}
-	}
+	// A generator that yielded left its frame and the sentinel on the stack; one
+	// that completed left nothing (OpReturn popped both).
+	vm.endResumedFrames(entryFrameCount, entryRegMark)
 
 	return result, nil
 }
@@ -20827,7 +20756,7 @@ func (vm *VM) resumeGeneratorWithException(genObj *GeneratorObject, exception Va
 					vm.checkRegWindowRelease(f, f.allocatedRegSize, "resumeGeneratorWithException:staleDirectCall")
 				}
 				vm.regDir.popTo(f.regSlotBeforePush)
-				vm.frameCount--
+				vm.dropFramesTo(vm.frameCount - 1)
 				break
 			}
 			// Pop non-sentinel, non-direct frames (shouldn't happen normally)
@@ -20835,7 +20764,7 @@ func (vm *VM) resumeGeneratorWithException(genObj *GeneratorObject, exception Va
 				vm.checkRegWindowRelease(f, f.allocatedRegSize, "resumeGeneratorWithException:staleNonDirect")
 			}
 			vm.regDir.popTo(f.regSlotBeforePush)
-			vm.frameCount--
+			vm.dropFramesTo(vm.frameCount - 1)
 		}
 		vm.unwinding = false
 		vm.unwindingCrossedNative = false
@@ -20867,6 +20796,7 @@ func (vm *VM) resumeGeneratorWithException(genObj *GeneratorObject, exception Va
 	}
 
 	// Set up caller context for sentinel frame approach
+	entryFrameCount, entryRegMark := vm.frameCount, vm.regDir.mark()
 	callerRegisters := make([]Value, 1)
 	destReg := byte(0)
 
@@ -20968,15 +20898,7 @@ func (vm *VM) resumeGeneratorWithException(genObj *GeneratorObject, exception Va
 		vm.unwinding = false
 		vm.unwindingCrossedNative = false
 		vm.clearException()
-		vm.closeCompletedGeneratorUpvalues(genObj)
-		// Pop frames we pushed
-		if vm.frameCount > 0 {
-			vm.frameCount-- // Pop generator frame
-			vm.regDir.popTo(pushMark)
-		}
-		if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-			vm.frameCount-- // Pop sentinel frame
-		}
+		vm.endResumedFrames(entryFrameCount, entryRegMark)
 		return Undefined, exceptionError{exception: savedEx}
 	}
 
@@ -20988,60 +20910,21 @@ func (vm *VM) resumeGeneratorWithException(genObj *GeneratorObject, exception Va
 		genObj.State = GeneratorCompleted
 		genObj.Done = true
 		genObj.Frame = nil
-		vm.closeCompletedGeneratorUpvalues(genObj)
-		// Unlike this function's other early returns above, this path
-		// previously left vm.frameCount/vm.nextRegSlot untouched - a real
-		// leak, distinct from #276's register-undercount panic, flagged in
-		// #276's own investigation but not itself the cause of that crash
-		// (a leak displaces future allocations, it can't shrink a frame's
-		// own window). Left unreclaimed, the generator+sentinel frames this
-		// call pushed stay "allocated" forever from the VM's point of view,
-		// visible only as accumulating register-stack/frame-stack pressure
-		// under repeated failed .throw() calls. Mirror resumeGenerator's own
-		// error-path cleanup so this call leaves the stack exactly as it
-		// found it, matching every other return in this function.
-		if vm.frameCount > 0 {
-			vm.frameCount--
-			if vm.frameCount > 0 {
-				vm.regDir.popTo(pushMark)
-			}
-		}
-		if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-			vm.frameCount--
-		}
-		if vm.hasException {
-			return Undefined, exceptionError{exception: vm.currentException}
+		vm.endResumedFrames(entryFrameCount, entryRegMark)
+		// The exception travels on as a Go error, so the unwind ends here. Left
+		// in flight, the caller's rethrow would count as the second pass over
+		// this boundary and skip the next one.
+		ex, thrown := vm.currentException, vm.hasException
+		vm.ClearUnwindingState()
+		if thrown {
+			return Undefined, exceptionError{exception: ex}
 		}
 		return Undefined, exceptionError{exception: NewString("runtime error during generator exception handling")}
 	}
 
-	// After vm.run() returns, we need to clean up the frames
-	// If the generator yielded, both the generator frame and sentinel frame are still on the stack
-	// If the generator completed, OpReturn popped the generator frame, but the sentinel frame remains
-
-	// Pop the generator frame and sentinel frame (only if generator yielded)
-	if genObj.State == GeneratorSuspendedYield {
-		// Generator yielded - frames are still active, need to pop them
-		vm.frameCount-- // Pop generator frame
-		vm.regDir.popTo(pushMark)
-		// Clear the popped frame to avoid stale references
-		vm.frames[vm.frameCount].generatorObj = nil
-		vm.frames[vm.frameCount].closure = nil
-
-		// Pop the sentinel frame
-		if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-			vm.frameCount--
-			// Clear the popped sentinel frame
-			vm.frames[vm.frameCount].isSentinelFrame = false
-			vm.frames[vm.frameCount].registers = nil
-		}
-	} else if genObj.State == GeneratorCompleted {
-		// Generator completed - OpReturn popped the generator frame via isDirectCall early return,
-		// but the sentinel frame is still on the stack. We need to pop it.
-		if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-			vm.frameCount--
-		}
-	}
+	// A generator that yielded left its frame and the sentinel on the stack; one
+	// that completed left nothing (OpReturn popped both).
+	vm.endResumedFrames(entryFrameCount, entryRegMark)
 
 	return result, nil
 }
@@ -21079,6 +20962,7 @@ func (vm *VM) resumeGeneratorWithReturn(genObj *GeneratorObject, returnValue Val
 	}
 
 	// Set up caller context for sentinel frame approach
+	entryFrameCount, entryRegMark := vm.frameCount, vm.regDir.mark()
 	callerRegisters := make([]Value, 1)
 	destReg := byte(0)
 
@@ -21209,38 +21093,19 @@ func (vm *VM) resumeGeneratorWithReturn(genObj *GeneratorObject, returnValue Val
 			genObj.State = GeneratorCompleted
 			genObj.Done = true
 			genObj.Frame = nil
-			vm.closeCompletedGeneratorUpvalues(genObj)
-			if vm.frameCount > 0 {
-				vm.frameCount--
-				if vm.frameCount > 0 {
-					vm.regDir.popTo(pushMark)
-				}
-			}
-			if vm.frameCount > 0 && vm.frames[vm.frameCount-1].isSentinelFrame {
-				vm.frameCount--
-			}
-			// vm.run() returns the exception as the result value
-			if result != Null && result != Undefined {
-				if debugExceptions {
-					fmt.Printf("[DEBUG generator.return] Returning result as exception: %s\n", result.ToString())
-				}
-				return Undefined, exceptionError{exception: result}
-			}
-			// Fallback to currentException if result wasn't set
-			if vm.hasException {
-				if debugExceptions {
-					fmt.Printf("[DEBUG generator.return] Returning currentException: %s\n", vm.currentException.ToString())
-				}
-				return Undefined, exceptionError{exception: vm.currentException}
-			}
-			if debugExceptions {
-				fmt.Printf("[DEBUG generator.return] No exception found, using fallback\n")
+				vm.endResumedFrames(entryFrameCount, entryRegMark)
+			// The unwind ends here, as in resumeGeneratorWithException.
+			ex, thrown := vm.currentException, vm.hasException
+			vm.ClearUnwindingState()
+			if thrown {
+				return Undefined, exceptionError{exception: ex}
 			}
 			return Undefined, exceptionError{exception: NewString("runtime error during generator return handling")}
 		}
 
-		// After vm.run() returns, we need to clean up the frames
-		// The generator frame and sentinel frame are still on the stack (they're cleaned up by OpHandlePending)
+		// Nothing is left on the stack if the return completed; a yield inside
+		// the finally block leaves the generator frame and the sentinel.
+		vm.endResumedFrames(entryFrameCount, entryRegMark)
 
 		return result, nil
 	} else {
@@ -21250,15 +21115,7 @@ func (vm *VM) resumeGeneratorWithReturn(genObj *GeneratorObject, returnValue Val
 		genObj.ReturnValue = returnValue
 		genObj.Frame = nil
 
-		// Pop the generator frame. Its open upvalues were just re-homed into
-		// this live window, which is about to be reused: close them first, or
-		// a closure the body created reads whatever lands there next (#755).
-		vm.closeCompletedGeneratorUpvalues(genObj)
-		vm.frameCount--
-		vm.regDir.popTo(pushMark)
-
-		// Pop the sentinel frame
-		vm.frameCount--
+		vm.endResumedFrames(entryFrameCount, entryRegMark)
 
 		// Create and return the completion result
 		result := NewObject(vm.ObjectPrototype).AsPlainObject()
@@ -21407,7 +21264,7 @@ func (vm *VM) resumeAsyncFunction(promiseObj *PromiseObject, resolvedValue Value
 		vm.clearException()
 		vm.unwinding = false
 		vm.unwindingCrossedNative = false
-		vm.frameCount = savedFrameCount
+		vm.dropFramesTo(savedFrameCount)
 		vm.regDir.popTo(savedRegMark)
 		promiseObj.Frame = nil
 		if hadExc {
@@ -21421,7 +21278,7 @@ func (vm *VM) resumeAsyncFunction(promiseObj *PromiseObject, resolvedValue Value
 	// But when it suspends at OpAwait, frames are left on the stack.
 	if vm.frameCount > savedFrameCount {
 		// Function suspended at another await - clean up frames
-		vm.frameCount = savedFrameCount
+		vm.dropFramesTo(savedFrameCount)
 		vm.regDir.popTo(savedRegMark)
 		// promiseObj.Frame remains set for the next resumption
 	} else {
@@ -21564,7 +21421,7 @@ func (vm *VM) resumeAsyncFunctionWithException(promiseObj *PromiseObject, except
 		vm.clearException()
 		vm.unwinding = false
 		vm.unwindingCrossedNative = false
-		vm.frameCount = savedFrameCount
+		vm.dropFramesTo(savedFrameCount)
 		vm.regDir.popTo(savedRegMark)
 		promiseObj.Frame = nil
 		vm.leaveAsyncBody(callerPending)
@@ -21598,7 +21455,7 @@ func (vm *VM) resumeAsyncFunctionWithException(promiseObj *PromiseObject, except
 		vm.clearException()
 		vm.unwinding = false
 		vm.unwindingCrossedNative = false
-		vm.frameCount = savedFrameCount
+		vm.dropFramesTo(savedFrameCount)
 		vm.regDir.popTo(savedRegMark)
 		promiseObj.Frame = nil
 		if hadExc {
@@ -21610,7 +21467,7 @@ func (vm *VM) resumeAsyncFunctionWithException(promiseObj *PromiseObject, except
 	// Clean up frames if function suspended at another await
 	if vm.frameCount > savedFrameCount {
 		// Function suspended at another await - clean up frames
-		vm.frameCount = savedFrameCount
+		vm.dropFramesTo(savedFrameCount)
 		vm.regDir.popTo(savedRegMark)
 		// promiseObj.Frame remains set for the next resumption
 	} else {
@@ -21956,7 +21813,7 @@ func (vm *VM) runModuleBody(moduleCtx *ModuleContext) *moduleFailure {
 
 	// Restore frame state after module execution (pops the module frame, and
 	// anything an uncaught exception left above it)
-	vm.frameCount = savedFrameCount
+	vm.dropFramesTo(savedFrameCount)
 	vm.regDir.popTo(savedRegMark)
 	return failure
 }

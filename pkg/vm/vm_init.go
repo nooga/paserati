@@ -132,6 +132,8 @@ func (vm *VM) executeUserFunctionReentrant(fn Value, thisValue Value, args []Val
 	dummyCallerIP := 0
 	dummyDestReg := byte(0)
 
+	entryFrameCount, entryRegMark := vm.frameCount, vm.regDir.mark()
+
 	// Use prepareDirectCall so the created frame is marked as a direct-call boundary
 	shouldSwitch, err := vm.prepareDirectCall(fn, thisValue, args, dummyDestReg, dummyCallerRegisters, dummyCallerIP)
 	if err != nil {
@@ -149,9 +151,9 @@ func (vm *VM) executeUserFunctionReentrant(fn Value, thisValue Value, args []Val
 	status, _ := vm.run()
 
 	if status == InterpretRuntimeError {
-		// If VM is unwinding and has a currentException, surface it as an ExceptionError
-		if vm.unwinding && vm.hasException {
-			return Undefined, exceptionError{exception: vm.currentException}
+		// A pending exception goes to the caller as an ExceptionError
+		if ex, thrown := vm.abandonCall(entryFrameCount, entryRegMark); thrown {
+			return Undefined, exceptionError{exception: ex}
 		}
 		return Undefined, fmt.Errorf("runtime error during re-entrant execution")
 	}
@@ -239,6 +241,8 @@ func (vm *VM) CallFunctionDirectly(fn Value, thisValue Value, args []Value) (Val
 	dummyCallerIP := 0
 	destReg := byte(0)
 
+	entryFrameCount, entryRegMark := vm.frameCount, vm.regDir.mark()
+
 	// Use prepareDirectCall to set up the function call with isDirectCall flag
 	shouldSwitch, err := vm.prepareDirectCall(fn, thisValue, adjustedArgs, destReg, resultRegisters, dummyCallerIP)
 	if err != nil {
@@ -263,9 +267,9 @@ func (vm *VM) CallFunctionDirectly(fn Value, thisValue Value, args []Value) (Val
 	}
 
 	if status == InterpretRuntimeError {
-		// If VM is unwinding and has a currentException, surface it as an ExceptionError
-		if vm.unwinding && vm.hasException {
-			return Undefined, exceptionError{exception: vm.currentException}
+		// A pending exception goes to the caller as an ExceptionError
+		if ex, thrown := vm.abandonCall(entryFrameCount, entryRegMark); thrown {
+			return Undefined, exceptionError{exception: ex}
 		}
 		return Undefined, fmt.Errorf("runtime error during direct function execution")
 	}
@@ -2559,16 +2563,20 @@ func (vm *VM) putSentinelReg(r []Value) {
 // itself is a different, still-open case.
 func (vm *VM) truncateFramesTo(entryCount int) {
 	// unwindException leaves the native-boundary frame it stopped at on the
-	// stack without popping it; dropping it here retires it for good, so its
-	// open upvalues must be closed like any other returning frame's (see the
-	// matching note in unwindException's pop loop).
-	for i := vm.frameCount - 1; i >= entryCount && i >= 0; i-- {
-		if f := &vm.frames[i]; f.openUpvalues != nil {
-			vm.closeFrameUpvalues(f)
-		}
-	}
-	vm.frameCount = entryCount
+	// stack without popping it; dropping it here retires it for good.
+	vm.dropFramesTo(entryCount)
 	vm.unwindingCrossedNative = false
+}
+
+// abandonCall undoes a native-to-bytecode call that ended with an error: it
+// drops the call's frames, gives its registers back and ends the unwind. It
+// returns the exception that was in flight, if the error was one.
+func (vm *VM) abandonCall(entryCount int, entryMark registerMark) (ex Value, thrown bool) {
+	ex, thrown = vm.currentException, vm.unwinding && vm.hasException
+	vm.ClearUnwindingState()
+	vm.truncateFramesTo(entryCount)
+	vm.regDir.popTo(entryMark)
+	return ex, thrown
 }
 
 func (vm *VM) executeUserFunctionWithNewTarget(fn Value, thisValue Value, args []Value, newTarget Value, isDerivedConstructor bool) (Value, error) {
@@ -2687,6 +2695,7 @@ func (vm *VM) executeUserFunctionWithNewTarget(fn Value, thisValue Value, args [
 			vm.regDir.popTo(entryRegMark)
 			return Undefined, exceptionError{exception: ex}
 		}
+		vm.abandonCall(frameCountAtEntry, entryRegMark)
 		return Undefined, fmt.Errorf("runtime error during constructor execution")
 	}
 
@@ -2958,6 +2967,7 @@ func (vm *VM) executeUserFunctionSafe(fn Value, thisValue Value, args []Value) (
 			vm.regDir.popTo(entryRegMark)
 			return Undefined, exceptionError{exception: ex}
 		}
+		vm.abandonCall(frameCountAtEntry, entryRegMark)
 		if msg := vm.lastRecordedErrorMessage(); msg != "" {
 			return Undefined, fmt.Errorf("%s", msg)
 		}
@@ -2979,17 +2989,26 @@ func (vm *VM) executeUserFunctionSafe(fn Value, thisValue Value, args []Value) (
 
 // ExecuteGenerator is the public interface for generator execution
 func (vm *VM) ExecuteGenerator(genObj *GeneratorObject, sentValue Value) (Value, error) {
-	return vm.executeGenerator(genObj, sentValue)
+	caller := vm.enterGeneratorBody(genObj)
+	result, err := vm.executeGenerator(genObj, sentValue)
+	vm.leaveGeneratorBody(genObj, caller, err)
+	return result, err
 }
 
 // ExecuteGeneratorWithException is the public interface for generator execution with exception injection
 func (vm *VM) ExecuteGeneratorWithException(genObj *GeneratorObject, exception Value) (Value, error) {
-	return vm.executeGeneratorWithException(genObj, exception)
+	caller := vm.enterGeneratorBody(genObj)
+	result, err := vm.executeGeneratorWithException(genObj, exception)
+	vm.leaveGeneratorBody(genObj, caller, err)
+	return result, err
 }
 
 // ExecuteGeneratorWithReturn is the public interface for generator execution with return completion
 func (vm *VM) ExecuteGeneratorWithReturn(genObj *GeneratorObject, returnValue Value) (Value, error) {
-	return vm.resumeGeneratorWithReturn(genObj, returnValue)
+	caller := vm.enterGeneratorBody(genObj)
+	result, err := vm.resumeGeneratorWithReturn(genObj, returnValue)
+	vm.leaveGeneratorBody(genObj, caller, err)
+	return result, err
 }
 
 // NewExceptionError creates an ExceptionError from a VM Value for use in builtins.

@@ -145,8 +145,7 @@ func (vm *VM) saveGeneratorFrame(genObj *GeneratorObject, frame *CallFrame, regi
 	f.thisValue = frame.thisValue
 	f.homeObject = frame.homeObject
 	copy(f.registers, registers)
-	f.openUpvalues = frame.openUpvalues
-	relocateOpenUpvalues(f.openUpvalues, registers, f.registers)
+	f.openUpvalues = parkOpenUpvalues(frame, registers, f.registers)
 	f.spillSlots = frame.spillSlots
 	f.withObjects = vm.saveFrameWithObjects()
 }
@@ -286,11 +285,7 @@ func (vm *VM) agAwaitThen(g *GeneratorObject, v Value, onFulfilled, onRejected f
 func (vm *VM) agRun(g *GeneratorObject, kind asyncGenKind, value Value) {
 	g.asyncState = agExecuting
 
-	callerPending := asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
-	vm.pendingAction, vm.pendingValue, vm.finallyDepth = g.asyncPending.action, g.asyncPending.value, g.asyncPending.finallyDepth
-	if vm.pendingValue.Type() == 0 {
-		vm.pendingValue = Undefined
-	}
+	callerPending := vm.enterGeneratorBody(g)
 	fc, mark := vm.frameCount, vm.regDir.mark()
 
 	var result Value
@@ -304,17 +299,8 @@ func (vm *VM) agRun(g *GeneratorObject, kind asyncGenKind, value Value) {
 		result, err = vm.resumeGeneratorWithReturn(g, value)
 	}
 
-	if vm.frameCount > fc {
-		vm.frameCount = fc
-		vm.regDir.popTo(mark)
-	}
-	suspended := err == nil && g.State == GeneratorSuspendedYield
-	if suspended {
-		g.asyncPending = asyncGenPending{vm.pendingAction, vm.pendingValue, vm.finallyDepth}
-	} else {
-		g.asyncPending = asyncGenPending{}
-	}
-	vm.pendingAction, vm.pendingValue, vm.finallyDepth = callerPending.action, callerPending.value, callerPending.finallyDepth
+	vm.endResumedFrames(fc, mark)
+	vm.leaveGeneratorBody(g, callerPending, err)
 
 	if err != nil {
 		vm.ClearUnwindingState()
@@ -329,7 +315,7 @@ func (vm *VM) agRun(g *GeneratorObject, kind asyncGenKind, value Value) {
 		vm.agDrainQueue(g)
 		return
 	}
-	if !suspended {
+	if g.State != GeneratorSuspendedYield {
 		retVal := Undefined
 		if result.Type() == TypeObject {
 			if v, ok := result.AsPlainObject().GetOwn("value"); ok {

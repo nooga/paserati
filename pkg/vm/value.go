@@ -524,6 +524,10 @@ type GeneratorObject struct {
 	DelegationResultReady bool            // Flag indicating DelegationResult is set (needed because result could be undefined)
 	Properties            *PlainObject    // Own properties side table, see OwnPropertiesTable (paserati#529)
 
+	// asyncPending is the completion waiting for the finally block the body
+	// is suspended in (enterGeneratorBody), for sync generators too.
+	asyncPending asyncGenPending
+
 	// Async generator state (async_generator.go). isAsync marks an
 	// AsyncGeneratorObject; asyncAwaiting is the promise the body is parked
 	// on after an OpAwait (nil when suspended at a yield or not running).
@@ -531,7 +535,6 @@ type GeneratorObject struct {
 	asyncAwaiting *PromiseObject
 	asyncState    asyncGenState
 	asyncQueue    []asyncGenRequest
-	asyncPending  asyncGenPending
 	// asyncDelegating is set while a yield* runs; asyncDelegate is its inner
 	// iterator and asyncDelegateNext the cached next method.
 	asyncDelegating   bool

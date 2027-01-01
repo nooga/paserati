@@ -203,7 +203,7 @@ func (vm *VM) callCatchingException(op func() (Value, error)) (Value, Value, boo
 	} else if err != nil {
 		exceptionVal = NewString(err.Error())
 	}
-	vm.frameCount = savedFrameCount
+	vm.dropFramesTo(savedFrameCount)
 	vm.regDir.popTo(savedRegMark)
 	vm.unwinding = savedUnwinding
 	vm.currentException = savedCurrentException
