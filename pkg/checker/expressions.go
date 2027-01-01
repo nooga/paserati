@@ -1833,6 +1833,12 @@ func (c *Checker) checkMemberExpression(node *parser.MemberExpression) {
 
 	// 3. Widen the object type for checks
 	widenedObjectType := c.rel.GetWidenedType(objectType)
+	if arr, ok := widenedObjectType.(*types.ArrayType); ok && arr.ElementType == types.Unknown && c.strictNullChecks {
+		if lit, ok := node.Object.(*parser.ArrayLiteral); ok && len(lit.Elements) == 0 {
+			widenedObjectType = &types.ArrayType{ElementType: types.Never}
+			node.Object.SetComputedType(widenedObjectType)
+		}
+	}
 	widenedObjectType = c.openMembers(widenedObjectType)
 	if ia, ok := widenedObjectType.(*types.IndexedAccessType); ok && propertyName != "" {
 		// T[K] with T unconstrained can be anything, null included.
