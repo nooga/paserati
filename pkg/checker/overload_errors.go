@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nooga/paserati/pkg/errors"
+	"github.com/nooga/paserati/pkg/lexer"
 	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
 )
@@ -119,7 +120,7 @@ func (c *Checker) errorPlaces(fn func()) []errors.Position {
 // start of any other callee.
 func (c *Checker) addErrorAtCallee(node parser.Node, code, message string) {
 	call, ok := node.(*parser.CallExpression)
-	if !ok || call.Function == nil {
+	if !ok || call.Function == nil || call.Token != nil && call.Token.Type == lexer.NEW {
 		c.addErrorWithCode(node, code, message)
 		return
 	}
@@ -305,7 +306,8 @@ func overloadSignatureText(sig *types.Signature) string {
 
 // checkOverloadedConstructArity reports a `new` whose argument count no
 // construct signature accepts. FIXME: argument types are not checked
-// against overloaded construct signatures.
+// against a built-in's overloaded construct signatures (a class's are, in
+// newThroughConstructSignatures).
 func (c *Checker) checkOverloadedConstructArity(node *parser.NewExpression, sigs []*types.Signature) {
 	for _, sig := range sigs {
 		if acceptsArgumentCount(sig, node.Arguments) {

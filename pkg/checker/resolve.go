@@ -2094,6 +2094,13 @@ func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArg
 				// nothing to check yet.
 				continue
 			}
+			if _, access := argType.(*types.IndexedAccessType); access {
+				argType = c.resolveDeferredTypeofIndex(argType, false)
+				if c.reachesUnresolvedTypeof(argType, 0) {
+					c.deferTypeofArgument(argType, typeParam, substitution, c.typeArgNode(typeArgNodes, i))
+					continue
+				}
+			}
 			origArg := argType
 			// A type parameter argument satisfies the constraint through its
 			// own: PassthroughType<UnknownKeys> inside a generic whose
@@ -2125,12 +2132,7 @@ func (c *Checker) instantiateGenericType(genericType *types.GenericType, typeArg
 				// names BB in its own heritage): its members are filled in
 				// place later, so the check runs once all declarations are
 				// done.
-				var argNode parser.Node
-				if i < len(typeArgNodes) && typeArgNodes[i] != nil {
-					argNode = typeArgNodes[i]
-				} else if c.typeRefNode != nil {
-					argNode = c.typeRefNode
-				}
+				argNode := c.typeArgNode(typeArgNodes, i)
 				arg, constraint := argType, constraintType
 				satisfied := c.satisfiesTypeArgConstraint(origArg, constraintType)
 				c.deferRelationCheck(func() {
@@ -2931,6 +2933,14 @@ func (c *Checker) settleAliasTypeofs(t types.Type) types.Type {
 func (c *Checker) resolveDeferredTypeofIndex(t types.Type, anyIsFinal bool) types.Type {
 	switch tt := t.(type) {
 	case *types.IndexedAccessType:
+		if _, ok := tt.ObjectType.(*types.IndexedAccessType); ok {
+			// (typeof messages)["en"]["hello"]
+			if object := c.resolveDeferredTypeofIndex(tt.ObjectType, anyIsFinal); object != tt.ObjectType {
+				if resolved := c.computeIndexedAccessType(object, c.settleAliasTypeofs(tt.IndexType)); resolved != nil {
+					return resolved
+				}
+			}
+		}
 		if _, ok := tt.ObjectType.(*types.TypeofType); ok {
 			if resolved := c.computeIndexedAccessType(tt.ObjectType, tt.IndexType); resolved != nil {
 				return resolved
@@ -5749,7 +5759,10 @@ func genericParamsOf(sides ...types.Type) map[string]bool {
 				}
 				return
 			}
-			if tt.ClassMeta != nil || isLazyBeyondSignatures(tt) || len(tt.Bases()) > 0 {
+			// (The members of a type literal are looked at even when its
+			// substitution has not been carried out yet: the `{ t: K }` of
+			// Extract<E, { t: K }> in an alias applied to another K.)
+			if tt.ClassMeta != nil || isLazyBeyondSignatures(tt) && (tt.IsInterface || tt.GenericName != "") || len(tt.Bases()) > 0 {
 				return
 			}
 			for _, name := range types.SortedPropertyNames(tt.Props()) {

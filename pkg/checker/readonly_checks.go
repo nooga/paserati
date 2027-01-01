@@ -143,8 +143,8 @@ func (c *Checker) isReadonlyProperty(t types.Type, name string, depth int) bool 
 }
 
 func (c *Checker) objectPropertyReadonly(obj *types.ObjectType, name string, depth int) bool {
-	if propType, own := obj.Props()[name]; own {
-		if obj.ReadOnlyProps()[name] || types.IsReadonlyType(propType) {
+	if _, own := obj.Props()[name]; own {
+		if obj.ReadOnlyProps()[name] {
 			return true
 		}
 		if obj.ClassMeta != nil {

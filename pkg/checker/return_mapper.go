@@ -10,7 +10,12 @@ import (
 // Box<"a" | "b"> with box<T>(x: T): Box<T> (tsc's returnMapper). They only
 // type the arguments contextually.
 func (c *Checker) returnContextInferences(callNode *parser.CallExpression, genericSig *types.Signature) map[string]types.Type {
-	expected := c.returnContexts[callNode]
+	return c.contextInferences(c.returnContexts[callNode], genericSig)
+}
+
+// contextInferences are the type arguments of genericSig its result being
+// expected implies, by name.
+func (c *Checker) contextInferences(expected types.Type, genericSig *types.Signature) map[string]types.Type {
 	if expected == nil || expected == types.Any || genericSig.ReturnType == nil {
 		return nil
 	}
