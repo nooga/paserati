@@ -1,0 +1,12 @@
+declare const loose: any;
+const a: null = new Map(loose);
+const b: null = new Map(loose.filter((r: any) => r).map((r: any) => [r.a, r]));
+const c = new Map(loose);
+declare const rows: any[];
+const d: null = new Map(rows.map((r) => [r.a, r]));
+const e: null = new Map(rows.filter((r) => r.a).map((r) => [r.a!, r]));
+const f = new Map(rows.map((r) => [r.a, r]));
+f.get("x")?.anything;
+declare function pairs<K, V>(x: Iterable<readonly [K, V]>): [K, V];
+const g: null = pairs(rows.map((r) => [r.a, r]));
+const h: null = pairs(rows.map((r) => [1, r]));
