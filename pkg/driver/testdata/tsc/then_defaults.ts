@@ -1,0 +1,1 @@
+const a: null = Promise.resolve("a").then(undefined); const b: null = Promise.resolve("a").then(); const c: null = Promise.resolve("a").catch(() => 1); const d: null = Promise.resolve("a").then(null, () => 1);
