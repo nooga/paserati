@@ -11290,6 +11290,7 @@ startExecution:
 				newFrame.isConstructorCall = true       // Mark this as a constructor call
 				newFrame.isDirectCall = false           // Not a direct call (normal OpNew)
 				newFrame.isSentinelFrame = false        // Clear sentinel flag when reusing frame
+				newFrame.clearSuspendable()
 				newFrame.openUpvalues = nil
 				newFrame.newTargetValue = newTargetValue // Set new.target (propagated from caller or constructor)
 				newFrame.argCount = argCount             // Store actual argument count for arguments object
@@ -11514,6 +11515,7 @@ startExecution:
 				newFrame.isConstructorCall = true       // Mark this as a constructor call
 				newFrame.isDirectCall = false           // Not a direct call (normal OpNew)
 				newFrame.isSentinelFrame = false        // Clear sentinel flag when reusing frame
+				newFrame.clearSuspendable()
 				newFrame.openUpvalues = nil
 				newFrame.newTargetValue = newTargetValue // Set new.target (propagated from caller or constructor)
 				newFrame.argCount = argCount             // Store actual argument count for arguments object
@@ -11994,6 +11996,7 @@ startExecution:
 					newFrame.isConstructorCall = true
 					newFrame.isDirectCall = false
 					newFrame.isSentinelFrame = false
+					newFrame.clearSuspendable()
 					newFrame.openUpvalues = nil
 					newFrame.newTargetValue = newTargetValue
 					newFrame.argCount = finalArgCount
@@ -17369,10 +17372,25 @@ func (vm *VM) dropFramesTo(entryCount int) {
 // the frame stack: nothing when it returned (OpReturn popped both its frame
 // and the sentinel), both frames when it suspended or threw.
 func (vm *VM) endResumedFrames(entryCount int, entryMark registerMark) {
-	if vm.frameCount > entryCount {
+	if left := vm.frameCount; left > entryCount {
 		vm.dropFramesTo(entryCount)
 		vm.regDir.popTo(entryMark)
+		// The unused slots must not keep a suspended body alive.
+		for i := entryCount; i < left; i++ {
+			vm.frames[i].closure = nil
+			vm.frames[i].clearSuspendable()
+		}
 	}
+}
+
+// clearSuspendable unlinks a frame slot from the generator or async function
+// that ran in it before. Every site that sets up a frame for something else
+// must do it: OpReturn completes the generator its frame points to, so a
+// constructor returning from a slot that still pointed to a suspended
+// generator ended that generator.
+func (f *CallFrame) clearSuspendable() {
+	f.generatorObj = nil
+	f.promiseObj = nil
 }
 
 // parkOpenUpvalues takes the open upvalues of a frame that is being
