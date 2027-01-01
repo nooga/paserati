@@ -168,9 +168,13 @@ func (c *Checker) checkAssignmentExpression(node *parser.AssignmentExpression) {
 		}
 
 		// A readonly member (writable only in its class's constructor) keeps
-		// its literal type: `readonly n = 1` accepts only 1.
+		// its literal type: `readonly n = 1` accepts only 1. So does one whose
+		// literal is written in a type. FIXME: `this._n` in an object literal
+		// still has the type of its initializer.
 		if memberLHS, isMember := node.Left.(*parser.MemberExpression); isMember && memberLHS.Property != nil {
-			if objT := memberLHS.Object.GetComputedType(); objT != nil && c.isReadonlyProperty(objT, c.extractPropertyName(memberLHS.Property), 0) {
+			if lit, ok := lhsType.(*types.LiteralType); ok && !lit.Fresh && lit.Regular {
+				targetType = lhsType
+			} else if objT := memberLHS.Object.GetComputedType(); objT != nil && c.isReadonlyProperty(objT, c.extractPropertyName(memberLHS.Property), 0) {
 				targetType = lhsType
 			}
 		}
