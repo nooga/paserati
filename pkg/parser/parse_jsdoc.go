@@ -420,21 +420,29 @@ func (p *Parser) applyJSDocToFunction(rng [2]int, params *[]*Parameter, ret *Exp
 	for n := range tpNames(*tps) {
 		locals[n] = true
 	}
+	paramTag := -1 // the position of the tag among the @param tags
 	for _, t := range tags {
 		switch t.name {
 		case "param", "arg", "argument":
 			for _, prm := range *params {
 				prm.JSDocParamTags = true
 			}
-			if t.typOff < 0 {
-				continue
-			}
 			name, optTag := jsdocParamName(t.rest)
 			if name == "" {
 				continue
 			}
-			for _, prm := range *params {
-				if prm.Name == nil || prm.Name.Value != name || prm.TypeAnnotation != nil || prm.IsThis {
+			paramTag++
+			if t.typOff < 0 {
+				continue
+			}
+			for i, prm := range *params {
+				// A destructured parameter has no name: its tag is the one
+				// at its position.
+				named := prm.Name != nil && prm.Name.Value == name
+				if prm.Pattern != nil || prm.SourcePattern != nil {
+					named = i == paramTag
+				}
+				if !named || prm.TypeAnnotation != nil || prm.IsThis {
 					continue
 				}
 				src, opt, rest := jsdocTypeToTS(t.typ)
@@ -456,7 +464,11 @@ func (p *Parser) applyJSDocToFunction(rng [2]int, params *[]*Parameter, ret *Exp
 				}
 				if ty != nil {
 					prm.TypeAnnotation = ty
-					if opt || optTag {
+					switch {
+					case !opt && !optTag || prm.DefaultValue != nil:
+					case prm.SourcePattern != nil:
+						prm.OptionalPattern = true
+					default:
 						prm.Optional = true
 					}
 				}
