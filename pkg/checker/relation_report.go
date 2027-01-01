@@ -778,7 +778,7 @@ func (c *Checker) elaborate(expr parser.Expression, source, target types.Type, h
 		}
 		return reported
 	case *parser.ArrayLiteral:
-		target = c.resolveStructural(target)
+		target = contextArray(c.resolveStructural(target))
 		reported := false
 		for i, el := range e.Elements {
 			if _, spread := el.(*parser.SpreadElement); spread || el == nil {

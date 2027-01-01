@@ -22,20 +22,21 @@ type argInference struct {
 	params   []*types.TypeParameter
 	solution map[*types.TypeParameter]types.Type
 	fixed    map[*types.TypeParameter]types.Type // the part of solution no later argument changes
+	returned map[string]types.Type               // what the type the call is expected to have implies
 }
 
 // visitInferredArgument checks an argument of a call of sig, for an optional
 // parameter or not, whose type parameters are still being inferred. It adds to fixed the type parameters
 // that the parameters of a context-sensitive function in it fix, and returns
 // the type the argument was checked against.
-func (c *Checker) visitInferredArgument(arg parser.Expression, paramType types.Type, sig *types.Signature, fixed map[*types.TypeParameter]types.Type, optional bool) types.Type {
-	inf := &argInference{params: sig.TypeParameters, solution: maps.Clone(fixed), fixed: fixed}
+func (c *Checker) visitInferredArgument(arg parser.Expression, paramType types.Type, sig *types.Signature, fixed map[*types.TypeParameter]types.Type, returned map[string]types.Type, optional bool) types.Type {
+	inf := &argInference{params: sig.TypeParameters, solution: maps.Clone(fixed), fixed: fixed, returned: returned}
 	if lit, ok := arg.(*parser.ObjectLiteral); ok {
 		c.literalCtx = literalContext{node: lit, inference: inf}
 	} else {
 		paramType = c.argumentContext(inf, arg, paramType)
 	}
-	c.visitWithContext(arg, &ContextualType{ExpectedType: paramType, IsContextual: true, Optional: optional})
+	c.visitWithContext(arg, &ContextualType{ExpectedType: paramType, IsContextual: true, Optional: optional, OfParameter: isArrayLiteralNode(arg)})
 	return paramType
 }
 
@@ -77,13 +78,14 @@ func (c *Checker) argumentContext(inf *argInference, arg parser.Expression, t ty
 	}
 	sig := &types.Signature{TypeParameters: inf.params, ParameterTypes: []types.Type{t}}
 	c.applyTypeParameterDefaults(sig, open.solution)
-	c.applyTypeParameterConstraints(sig, 1, open.solution)
+	c.applyTypeParameterConstraints(sig, []parser.Expression{nil}, open.solution)
 	return c.inferred(open, t)
 }
 
 // fixParameters fixes the type parameters that the parameters of fn, a
 // context-sensitive function of contextual type t, mention and nothing has
-// inferred to their defaults, as tsc does when it assigns fn's parameters
+// inferred to what the call's expected type implies, their defaults or their
+// constraints, as tsc does when it assigns fn's parameters
 // their types. One that only the result mentions stays open for it to infer.
 func (c *Checker) fixParameters(inf *argInference, fn parser.Expression, t types.Type) {
 	if inf == nil || t == nil || !c.isContextSensitiveFunction(fn) {
@@ -99,7 +101,11 @@ func (c *Checker) fixParameters(inf *argInference, fn parser.Expression, t types
 	mentioned := &types.ObjectType{CallSignatures: []*types.Signature{params}}
 	for _, tp := range inf.params {
 		t, known := inf.solution[tp]
-		if !known && tp.Default == nil || !types.MentionsAnyTypeParameter(mentioned, map[*types.TypeParameter]types.Type{tp: nil}) {
+		rest := sig.RestParameterType // `...args: Args` is inferred from fn's own parameters
+		if param, ok := rest.(*types.TypeParameterType); !known && ok && param.Parameter == tp && tp.Default == nil {
+			continue
+		}
+		if !known && tp.Default == nil && tp.Constraint == nil || !types.MentionsAnyTypeParameter(mentioned, map[*types.TypeParameter]types.Type{tp: nil}) {
 			continue
 		}
 		if known {
@@ -108,7 +114,16 @@ func (c *Checker) fixParameters(inf *argInference, fn parser.Expression, t types
 			}
 			continue
 		}
-		c.applyTypeParameterDefaults(&types.Signature{TypeParameters: []*types.TypeParameter{tp}}, inf.solution)
+		if inf.solution == nil {
+			inf.solution = map[*types.TypeParameter]types.Type{}
+		}
+		if returned := inf.returned[tp.Name]; returned != nil {
+			inf.solution[tp] = returned
+		} else if tp.Default != nil {
+			c.applyTypeParameterDefaults(&types.Signature{TypeParameters: []*types.TypeParameter{tp}}, inf.solution)
+		} else if constraint := c.instantiatedConstraint(tp, inf.solution); constraint != nil && !mentionsOneOf(constraint, inf.params) {
+			inf.solution[tp] = constraint
+		}
 		if t, ok := inf.solution[tp]; ok && inf.fixed != nil {
 			inf.fixed[tp] = t
 		}

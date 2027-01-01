@@ -127,6 +127,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 	// ownElements: the literal is typed by its own elements when they don't
 	// fit the context, and whoever uses the literal relates the whole of it.
 	ownElements := context.Asserted || context.OneOf || context.OfParameter
+	expectedType = stripReadonlyArrays(expectedType)
 	ofIterable := false
 	if elem := iterableElementContext(expectedType); elem != nil {
 		expectedType, ownElements, ofIterable = &types.ArrayType{ElementType: elem}, true, true
@@ -327,7 +328,7 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 				spreadType = stripReadonlyArrays(spreadType)
 
 				// Validate that the spread array's element type is assignable to expected element type
-				if context.OneOf || context.Asserted {
+				if ownElements {
 					fits = fits && c.rel.IsAssignable(c.getSpreadElementType(spreadType), arrayType.ElementType)
 				} else if spreadArrayType, isArray := spreadType.(*types.ArrayType); isArray {
 					if !c.rel.IsAssignable(spreadArrayType.ElementType, arrayType.ElementType) {
@@ -388,6 +389,12 @@ func (c *Checker) checkArrayLiteralWithContext(node *parser.ArrayLiteral, contex
 		if checkerDebug {
 			debugPrintf("// [Checker ArrayLitContext] Set type to expected array type: %s\n", arrayType.String())
 		}
+		return
+	}
+
+	if _, open := expectedType.(*types.TypeParameterType); open && context.OfParameter && len(node.Elements) == 0 && c.strictNullChecks {
+		// In `[["a", []], ["b", ["x"]]]` the other lists say what is in it.
+		node.SetComputedType(&types.ArrayType{ElementType: types.Never})
 		return
 	}
 

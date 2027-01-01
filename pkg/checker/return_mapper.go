@@ -1,6 +1,8 @@
 package checker
 
 import (
+	"slices"
+
 	"github.com/nooga/paserati/pkg/parser"
 	"github.com/nooga/paserati/pkg/types"
 )
@@ -110,7 +112,9 @@ func iterableElementContext(t types.Type) types.Type {
 	return types.NewUnionType(elements...)
 }
 
-func takesArrays(generic string) bool { return generic == "Iterable" || generic == "ArrayLike" }
+func takesArrays(generic string) bool {
+	return generic == "Iterable" || generic == "ArrayLike" || generic == "ConcatArray"
+}
 
 // widenKept widens t, except a literal marked as not widening.
 func (c *Checker) widenKept(t types.Type) types.Type {
@@ -155,6 +159,25 @@ func (c *Checker) keepContextLiterals(t, context types.Type, depth int) types.Ty
 		}
 		if changed {
 			return types.NewUnionType(members...)
+		}
+	case *types.TupleType:
+		// (A literal in an array literal with a tuple for context.)
+		if !isArrayContext(context) {
+			return t
+		}
+		var kept []types.Type
+		for i, el := range tt.ElementTypes {
+			if with := c.keepContextLiterals(el, elementContext(context, i), depth+1); with != el {
+				if kept == nil {
+					kept = slices.Clone(tt.ElementTypes)
+				}
+				kept[i] = with
+			}
+		}
+		if kept != nil {
+			out := *tt
+			out.ElementTypes = kept
+			return &out
 		}
 	case *types.ObjectType:
 		if !tt.ObjectLiteral && !tt.SpreadLiteral {
