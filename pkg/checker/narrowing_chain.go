@@ -95,11 +95,20 @@ func (c *Checker) discriminantKeeps(member types.Type, guard *TypeGuard, holds b
 // types value is made of.
 func (c *Checker) canHoldValue(t, value types.Type) bool {
 	for _, v := range unionMembers(value) {
-		if c.rel.IsAssignable(v, t) {
+		if c.rel.IsAssignable(v, t) || slices.ContainsFunc(unionMembers(t), func(m types.Type) bool { return c.hasEnumValue(m, v) }) {
 			return true
 		}
 	}
 	return false
+}
+
+// hasEnumValue reports whether value is the literal member, one of an enum,
+// stands for: `node.kind === "leaf"` can hold of Kind.Leaf, though the
+// literal is not assignable to the member.
+func (c *Checker) hasEnumValue(member, value types.Type) bool {
+	_, isMember := member.(*types.EnumMemberType)
+	_, isLiteral := value.(*types.LiteralType)
+	return isMember && isLiteral && c.rel.IsAssignable(member, value)
 }
 
 func unionMembers(t types.Type) []types.Type {

@@ -300,12 +300,7 @@ func (c *Checker) checkNamespaceDeclaration(node *parser.NamespaceDeclaration) {
 			}
 			c.hoistVarNames(bodyEnv, node.Body.Statements)
 			c.preRegisterBlockScoped(node.Body.Statements)
-			for _, stmt := range node.Body.Statements {
-				if stmt == nil {
-					continue
-				}
-				c.checkNamespaceBodyStatement(stmt, nsType)
-			}
+			c.checkNamespaceStatements(node.Body.Statements, nsType)
 			c.checkNamespaceOverloads(node, bodyEnv)
 			c.env = prevEnv
 		}
@@ -667,7 +662,7 @@ func (c *Checker) checkNamespaceBodyStatement(stmt parser.Statement, nsType *typ
 		// Function declaration or enum declaration may show up here.
 		if fn, ok := n.Expression.(*parser.FunctionLiteral); ok && fn.Name != nil {
 			// Body checking — hoisting already defined the signature.
-			c.visit(n)
+			c.visitHoisted(n)
 			if exported {
 				if t, _, found := c.env.Resolve(fn.Name.Value); found {
 					nsType.ValueShape.SetProperty(fn.Name.Value, t)
@@ -687,6 +682,46 @@ func (c *Checker) checkNamespaceBodyStatement(stmt parser.Statement, nsType *typ
 	if exported && stmt != inner {
 		// nothing else to do; processing above already snapshotted exports.
 		_ = fmt.Sprintf
+	}
+}
+
+// checkNamespaceStatements checks the statements of a namespace body in
+// order, and follows what its variables are assigned as in any other block.
+func (c *Checker) checkNamespaceStatements(stmts []parser.Statement, nsType *types.NamespaceType) {
+	flow := c.newFlowNarrowState()
+	flow.block, flow.scope = stmts, c.env
+	defer flow.invalidateAll()
+	for i, stmt := range stmts {
+		if stmt == nil {
+			continue
+		}
+		flow.index = i
+		inner := stmt
+		if exp, ok := stmt.(*parser.ExportNamedDeclaration); ok && exp.Declaration != nil {
+			inner = exp.Declaration
+		}
+		switch s := inner.(type) {
+		case *parser.LetStatement:
+			c.checkNamespaceBodyStatement(stmt, nsType)
+			flow.trackVarDeclarationNarrowing(c, s.Declarations)
+		case *parser.VarStatement:
+			c.checkNamespaceBodyStatement(stmt, nsType)
+			flow.trackVarDeclarationNarrowing(c, s.Declarations)
+		case *parser.ConstStatement:
+			c.checkNamespaceBodyStatement(stmt, nsType)
+			flow.trackVarDeclarationNarrowing(c, s.Declarations)
+		case *parser.ExpressionStatement:
+			if _, isAssignment := s.Expression.(*parser.AssignmentExpression); isAssignment {
+				flow.observeExpressionStatement(c, s)
+				continue
+			}
+			flow.dropAssignedIn(stmt)
+			c.checkNamespaceBodyStatement(stmt, nsType)
+		default:
+			c.noteLoopEntryTypes(stmt)
+			flow.dropAssignedIn(stmt)
+			c.checkNamespaceBodyStatement(stmt, nsType)
+		}
 	}
 }
 
