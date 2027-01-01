@@ -1,6 +1,9 @@
 package builtins
 
 import (
+	"unicode/utf16"
+	"unicode/utf8"
+
 	"github.com/nooga/paserati/pkg/types"
 	"github.com/nooga/paserati/pkg/vm"
 )
@@ -26,7 +29,7 @@ func (t *TextEncoderInitializer) InitTypes(ctx *TypeContext) error {
 	// TextEncoder.prototype type
 	protoType := types.NewObjectType().
 		WithProperty("encoding", types.String).
-		WithProperty("encode", types.NewSimpleFunction([]types.Type{types.String}, encodeReturnType)).
+		WithProperty("encode", types.NewOptionalFunction([]types.Type{types.String}, encodeReturnType, []bool{true})).
 		WithProperty("encodeInto", types.NewSimpleFunction([]types.Type{types.String, types.Any}, types.NewObjectType().
 			WithProperty("read", types.Number).
 			WithProperty("written", types.Number)))
@@ -47,9 +50,12 @@ func (t *TextEncoderInitializer) InitRuntime(ctx *RuntimeContext) error {
 	encoderProto.SetOwnNonEnumerable("encoding", vm.NewString("utf-8"))
 
 	encoderProto.SetOwnNonEnumerable("encode", vm.NewNativeFunction(1, false, "encode", func(args []vm.Value) (vm.Value, error) {
-		input := ""
-		if len(args) > 0 {
-			input = args[0].ToString()
+		input := "" // encode(optional USVString input = ""): undefined is no input
+		if len(args) > 0 && !args[0].IsUndefined() {
+			var err error
+			if input, err = toUSVString(vmInstance, args[0]); err != nil {
+				return vm.Undefined, err
+			}
 		}
 		data := []byte(input)
 		// Per spec, TextEncoder.prototype.encode() returns a real Uint8Array,
@@ -61,6 +67,28 @@ func (t *TextEncoderInitializer) InitRuntime(ctx *RuntimeContext) error {
 		backing := bufVal.AsArrayBuffer()
 		copy(backing.GetData(), data)
 		return vm.NewTypedArray(vm.TypedArrayUint8, backing, 0, -1), nil
+	}))
+
+	encoderProto.SetOwnNonEnumerable("encodeInto", vm.NewNativeFunction(2, false, "encodeInto", func(args []vm.Value) (vm.Value, error) {
+		if len(args) < 2 {
+			return vm.Undefined, vmInstance.NewTypeError("TextEncoder.encodeInto requires 2 arguments")
+		}
+		source, err := getStringValueWithVM(vmInstance, args[0])
+		if err != nil {
+			return vm.Undefined, err
+		}
+		if args[1].Type() != vm.TypeTypedArray || args[1].AsTypedArray().GetElementType() != vm.TypedArrayUint8 {
+			return vm.Undefined, vmInstance.NewTypeError("The \"dest\" argument must be an instance of Uint8Array.")
+		}
+		var dest []byte
+		if ta := args[1].AsTypedArray(); !ta.GetBufferData().IsDetached() {
+			dest = ta.GetBufferData().GetData()[ta.GetByteOffset():][:ta.GetByteLength()]
+		}
+		read, written := encodeUTF8Into(dest, vm.StringToUTF16(source))
+		result := vm.NewObject(vmInstance.ObjectPrototype).AsPlainObject()
+		result.SetOwn("read", vm.NumberValue(float64(read)))
+		result.SetOwn("written", vm.NumberValue(float64(written)))
+		return vm.NewValueFromPlainObject(result), nil
 	}))
 
 	ctor := vm.NewNativeFunction(0, true, "TextEncoder", func(args []vm.Value) (vm.Value, error) {
@@ -78,6 +106,29 @@ func (t *TextEncoderInitializer) InitRuntime(ctx *RuntimeContext) error {
 	}
 
 	return ctx.DefineGlobal("TextEncoder", ctor)
+}
+
+// encodeUTF8Into writes as many whole characters of units to dest as fit, a lone
+// surrogate as U+FFFD. It returns the code units read and the bytes written.
+func encodeUTF8Into(dest []byte, units []uint16) (read, written int) {
+	for read < len(units) {
+		r, size := rune(units[read]), 1
+		if utf16.IsSurrogate(r) {
+			pair := rune(utf8.RuneError)
+			if read+1 < len(units) {
+				pair = utf16.DecodeRune(r, rune(units[read+1]))
+			}
+			if r = pair; r != utf8.RuneError {
+				size = 2
+			}
+		}
+		if written+utf8.RuneLen(r) > len(dest) {
+			break
+		}
+		written += utf8.EncodeRune(dest[written:], r)
+		read += size
+	}
+	return read, written
 }
 
 // TextDecoderInitializer implements TextDecoder constructor and prototype
@@ -187,8 +238,10 @@ func (t *TextDecoderInitializer) InitRuntime(ctx *RuntimeContext) error {
 				bytes[i] = byte(val.ToFloat())
 			}
 			return vm.NewString(string(bytes)), nil
+		case vm.TypeSharedArrayBuffer:
+			return vm.NewString(string(input.AsSharedArrayBuffer().GetData())), nil
 		default:
-			return vm.NewString(input.ToString()), nil
+			return vm.Undefined, vmInstance.NewTypeError("The \"input\" argument must be an ArrayBuffer, a SharedArrayBuffer or a view of one.")
 		}
 	}))
 
@@ -196,7 +249,11 @@ func (t *TextDecoderInitializer) InitRuntime(ctx *RuntimeContext) error {
 		inst := vm.NewObject(vm.NewValueFromPlainObject(decoderProto)).AsPlainObject()
 		encoding := "utf-8"
 		if len(args) > 0 && args[0].Type() != vm.TypeUndefined {
-			encoding = args[0].ToString()
+			label, err := getStringValueWithVM(vmInstance, args[0])
+			if err != nil {
+				return vm.Undefined, err
+			}
+			encoding = label
 		}
 		inst.SetOwn("encoding", vm.NewString(encoding))
 		inst.SetOwn("fatal", vm.BooleanValue(false))
