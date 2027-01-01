@@ -743,6 +743,11 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 
 	// Visit body
 	c.hoistFunctionBodyVars(ctx.Body)
+	selfName := ctx.FunctionName
+	if !ctx.AllowSelfReference {
+		selfName = ""
+	}
+	defer c.enterSelfCalls(selfName, ctx.Parameters, ctx.Body, ctx.IsAsync)()
 	if exprBody, ok := ctx.Body.(parser.Expression); ok && ctx.IsArrow && expectedReturnType != nil {
 		// An expression body is contextually typed by the return type, like a
 		// return statement's value: `(n): [number, number] => [n, n]`.
@@ -907,7 +912,7 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 // function may (tsc's mayReturnNever: function expressions, arrows and
 // object literal methods, not declarations or class methods).
 func (c *Checker) inferBodyReturnType(ctx *FunctionCheckContext, expectedReturnType types.Type) types.Type {
-	if expectedReturnType == nil && ctx.MayReturnNever && !ctx.IsGenerator && len(c.currentInferredReturnTypes) == 0 {
+	if expectedReturnType == nil && (ctx.MayReturnNever || c.selfCalls.returned) && !ctx.IsGenerator && len(c.currentInferredReturnTypes) == 0 {
 		if block, ok := ctx.Body.(*parser.BlockStatement); ok && !c.endReachable(block) {
 			return types.Never
 		}

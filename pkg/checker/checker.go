@@ -591,6 +591,10 @@ type Checker struct {
 	// functionName is the name of the innermost function that is not an arrow
 	// whose body is being checked.
 	functionName string
+	// selfCalls are the returns of the innermost function that call it.
+	selfCalls             selfCalls
+	constFunctions        map[parser.Node]string
+	constFunctionsProgram *parser.Program
 	// newTargets are the types of new.target in constructors.
 	newTargets map[*parser.NewTargetExpression]types.Type
 	// contextRetries is how many calls fitsInContext is checking an
@@ -2743,7 +2747,10 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 		c.validateParamListBasic(funcLit.Parameters)
 		c.noteImplicitAnyParameters(&FunctionCheckContext{Parameters: funcLit.Parameters, RestParameter: funcLit.RestParameter})
 		c.hoistFunctionBodyVars(funcLit.Body)
+		leaveSelfCalls := c.enterSelfCalls(c.functionName, funcLit.Parameters, funcLit.Body, funcLit.IsAsync)
 		c.visitFunctionBody(funcLit.Body) // Use funcEnv implicitly
+		returnsItself := c.selfCalls.returned
+		leaveSelfCalls()
 		c.checkMissingReturn(funcLit.ReturnTypeAnnotation, funcSignature.ReturnType, funcLit.Body, funcLit.IsAsync, funcLit.IsGenerator)
 
 		// Determine Final ACTUAL Return Type
@@ -2755,7 +2762,7 @@ func (c *Checker) Check(program *parser.Program) []errors.PaseratiError {
 				actualReturnType = types.Void // Functions with no return statements have void return type
 				// A function expression whose body cannot complete returns
 				// never; a declaration still returns void (see inferBodyReturnType).
-				if !c.voidOnlyFunctions[funcLit] && !funcLit.IsGenerator && !c.endReachable(funcLit.Body) {
+				if (returnsItself || !c.voidOnlyFunctions[funcLit]) && !funcLit.IsGenerator && !c.endReachable(funcLit.Body) {
 					actualReturnType = types.Never
 				}
 			} else {
@@ -3957,6 +3964,10 @@ func (c *Checker) visit(node parser.Node) {
 				widenedReturnType = &types.ArrayType{ElementType: types.Never}
 			}
 		}
+		if node.ReturnValue != nil && c.isSelfCall(node.ReturnValue) {
+			c.selfCalls.returned = true
+			break
+		}
 		c.currentInferredReturnTypes = append(c.currentInferredReturnTypes, widenedReturnType)
 
 	case *parser.BlockStatement:
@@ -5097,6 +5108,7 @@ func (c *Checker) visit(node parser.Node) {
 		// 3. Set context for body check
 		defer c.enterConditionScope(node.Parameters, node.Body)()
 		defer c.enterPredicateSite(node.Parameters, node.Body, node.ReturnTypeAnnotation == nil)()
+		defer c.enterSelfCalls("", nil, nil, false)()
 		c.currentExpectedReturnType = resolvedReturnType
 		c.currentInferredReturnTypes = nil
 		outerCrossTargetsSM := c.crossFunctionTargets
