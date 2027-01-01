@@ -91,9 +91,10 @@ var noCheckPragmaRegex = regexp.MustCompile(`^///?\s*@ts-nocheck\b`)
 // comments, which turns off its bind and check diagnostics.
 func hasNoCheckPragma(lines []string) bool {
 	inBlock := false
-	for _, line := range lines {
+	for i, line := range lines {
 		text := strings.TrimSpace(line)
 		switch {
+		case i == 0 && strings.HasPrefix(line, "#!"):
 		case inBlock:
 			if strings.Contains(text, "*/") {
 				inBlock = false
