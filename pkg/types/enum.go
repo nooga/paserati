@@ -208,3 +208,16 @@ func (em *EnumMemberType) Equals(other Type) bool {
 	}
 	return em.EnumName == o.EnumName && em.MemberName == o.MemberName
 }
+
+// AsObject is the object the declaration of e makes, as an object type: of its
+// members and, if it is numeric, the names it has for their values.
+func (e *EnumType) AsObject() *ObjectType {
+	obj := NewObjectType()
+	for _, name := range e.OrderedMemberNames() {
+		obj.WithProperty(name, e.UnionOfMembers())
+	}
+	if e.IsNumeric {
+		obj.IndexSignatures = []*IndexSignature{{KeyType: Number, ValueType: String}}
+	}
+	return obj
+}
