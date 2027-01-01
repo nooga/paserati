@@ -647,6 +647,7 @@ func (c *Checker) checkObjectLiteralWithContext(node *parser.ObjectLiteral, cont
 				IsContextual: true,
 				Asserted:     context.Asserted,
 				OfParameter:  context.OfParameter,
+				Optional:     expectedObjType.IsPropertyOptional(keyName),
 			})
 		} else {
 			// No expected type for this property - regular visit

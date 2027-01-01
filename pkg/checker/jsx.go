@@ -416,6 +416,31 @@ func (c *Checker) jsxAttributesObject(node *parser.JSXElement, ns *jsxNamespace)
 	return obj
 }
 
+// isJSXChild reports whether p, a property of the attributes of a JSX element,
+// is the element's only child, and not its text.
+func (c *Checker) isJSXChild(attributes *parser.ObjectLiteral, p *parser.ObjectProperty) bool {
+	if _, isJSX := c.jsxAttributes[attributes]; !isJSX {
+		return false
+	}
+	switch p.Value.(type) {
+	case *parser.ArrayLiteral, *parser.StringLiteral:
+		return false // several children, text
+	}
+	switch key := p.Key.(type) {
+	case *parser.Identifier:
+		return key.Token == attributes.Token
+	case *parser.StringLiteral:
+		return key.Token == attributes.Token
+	}
+	return false
+}
+
+// takesOnlyArrays reports whether t, the type of an element's children, takes
+// several only: one child by itself is then reported on the element.
+func takesOnlyArrays(t types.Type) bool {
+	return types.ElementOf(types.RemoveNullUndefined(t)) != nil
+}
+
 // dropHyphenated drops the hyphenated names from fields if node holds the
 // attributes of a JSX element: a spread gives them too, and they are not
 // checked against the props type either.

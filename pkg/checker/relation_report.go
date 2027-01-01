@@ -507,6 +507,15 @@ func (c *Checker) reportLeaf(node parser.Node, expr parser.Expression, source, t
 	}
 
 	names, ok := c.missingProperties(source, target)
+	if union, isUnion := c.resolveStructural(target).(*types.UnionType); isUnion && !ok && head == headAssign {
+		// What an optional target wants is its one member that is not null or
+		// undefined (isRelatedTo).
+		if wanted := types.RemoveNullUndefined(union); wanted != nil {
+			if names, ok = c.missingProperties(source, wanted); ok {
+				_, tgtStr = c.getAssignmentErrorTypes(shown, wanted)
+			}
+		}
+	}
 	_, isJSX := c.jsxAttributes[expr]
 	if inter, isInter := target.(*types.IntersectionType); isInter && !ok && isJSX {
 		// A JSX element missing a required prop is reported against the
@@ -748,7 +757,11 @@ func (c *Checker) elaborate(expr parser.Expression, source, target types.Type, h
 				continue
 			}
 			if !c.elaborate(p.Value, sp, tp, headAssign) {
-				c.reportLeaf(p.Key, p.Value, sp, tp, headAssign)
+				at := p.Key
+				if !takesOnlyArrays(tp) && c.isJSXChild(e, p) {
+					at = p.Value
+				}
+				c.reportLeaf(at, p.Value, sp, tp, headAssign)
 			}
 		}
 		return reported

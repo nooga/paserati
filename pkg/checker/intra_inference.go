@@ -24,18 +24,18 @@ type argInference struct {
 	fixed    map[*types.TypeParameter]types.Type // the part of solution no later argument changes
 }
 
-// visitInferredArgument checks an argument of a call of sig whose type
-// parameters are still being inferred. It adds to fixed the type parameters
+// visitInferredArgument checks an argument of a call of sig, for an optional
+// parameter or not, whose type parameters are still being inferred. It adds to fixed the type parameters
 // that the parameters of a context-sensitive function in it fix, and returns
 // the type the argument was checked against.
-func (c *Checker) visitInferredArgument(arg parser.Expression, paramType types.Type, sig *types.Signature, fixed map[*types.TypeParameter]types.Type) types.Type {
+func (c *Checker) visitInferredArgument(arg parser.Expression, paramType types.Type, sig *types.Signature, fixed map[*types.TypeParameter]types.Type, optional bool) types.Type {
 	inf := &argInference{params: sig.TypeParameters, solution: maps.Clone(fixed), fixed: fixed}
 	if lit, ok := arg.(*parser.ObjectLiteral); ok {
 		c.literalCtx = literalContext{node: lit, inference: inf}
 	} else {
 		paramType = c.argumentContext(inf, arg, paramType)
 	}
-	c.visitWithContext(arg, &ContextualType{ExpectedType: paramType, IsContextual: true})
+	c.visitWithContext(arg, &ContextualType{ExpectedType: paramType, IsContextual: true, Optional: optional})
 	return paramType
 }
 
