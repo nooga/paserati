@@ -2053,7 +2053,10 @@ func (c *Checker) applyOrUnionNarrowing(expr *parser.InfixExpression) *Environme
 	if leftEnv == nil {
 		return nil
 	}
+	// B is only read where A did not hold: `!x || x.done`.
+	c.applyInvertedOrNarrowing(expr.Left)
 	rightEnv := c.applyTypeNarrowingFromCondition(expr.Right)
+	c.env = base
 	if rightEnv == nil {
 		return nil
 	}
