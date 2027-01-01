@@ -72,6 +72,7 @@ func (c *Checker) checkFunctionLiteral(node *parser.FunctionLiteral) {
 			if node.IsGenerator || node.IsAsync {
 				expectedReturnTypeForBody, ctx.KeepBodyType = c.contextualBodyReturn(rt, node.IsAsync, node.IsGenerator)
 			}
+			ctx.VoidPromiseContext = node.IsAsync && !node.IsGenerator && c.voidPromiseContext(rt)
 			ctx.KeepBodyType = ctx.KeepBodyType || noted.joined
 			ctx.InferUnderContext = true
 			if node.IsGenerator {

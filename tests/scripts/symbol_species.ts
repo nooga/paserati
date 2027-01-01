@@ -37,7 +37,7 @@ chk("DataView has none", (DataView as any)[Symbol.species] === undefined);
 // User subclasses inherit the getter and answer themselves.
 class MyBytes extends Uint8Array {}
 class MyList extends Array {}
-class MyPromise extends Promise {}
+class MyPromise extends Promise<any> {}
 chk("subclass of Uint8Array", (MyBytes as any)[Symbol.species] === MyBytes);
 chk("subclass of Array", (MyList as any)[Symbol.species] === MyList);
 chk("subclass of Promise", (MyPromise as any)[Symbol.species] === MyPromise);
@@ -75,14 +75,14 @@ const pb: any = new PlainBytes([1, 2, 3, 4]);
 chk("species override wins over subclass", pb.slice(0, 2).constructor === Uint8Array);
 
 // Promise.prototype.then/catch/finally do SpeciesConstructor(promise, %Promise%).
-class Chained extends Promise {}
+class Chained extends Promise<any> {}
 const cp: any = new Chained((resolve: any) => resolve(1));
 chk("promise then", cp.then((x: number) => x) instanceof Chained);
 chk("promise catch", cp.catch(() => {}) instanceof Chained);
 chk("promise finally", cp.finally(() => {}) instanceof Chained);
 chk("plain promise then", Promise.resolve(1).then((x) => x) instanceof Promise);
 
-class PlainChained extends Promise {
+class PlainChained extends Promise<any> {
   static get [Symbol.species]() {
     return Promise;
   }

@@ -153,6 +153,7 @@ const (
 	TS2542  = "TS2542"  // Index signature in type 'X' only permits reading
 	TS2552  = "TS2552"  // Cannot find name 'X'. Did you mean 'Y'?
 	TS2554  = "TS2554"  // Expected N arguments, but got M
+	TS2794  = "TS2794"  // Expected N arguments, but got M. Did you forget to include 'void' in your type argument to 'Promise'?
 	TS2555  = "TS2555"  // Expected at least N arguments, but got M
 	TS2556  = "TS2556"  // A spread argument must either have a tuple type or be passed to a rest parameter
 	TS2558  = "TS2558"  // Expected N type arguments, but got M

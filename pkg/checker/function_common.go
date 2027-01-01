@@ -178,6 +178,7 @@ type FunctionCheckContext struct {
 	AllowOverloadCompletion  bool                    // Whether to check for overload completion
 	ContextualParameterTypes []types.Type            // Contextual parameter types from expected signature
 	ContextualReturnType     types.Type              // Contextual return type (nil for generic inference)
+	VoidPromiseContext       bool                    // See voidPromiseContext
 	// InferUnderContext: the return expressions are contextually typed by
 	// the expected return type but not checked against it, and the return
 	// type is inferred from them (tsc does not elaborate a block-bodied or
@@ -672,6 +673,9 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 	outerInGeneratorFunction := c.inGeneratorFunction
 	c.inAsyncFunction = ctx.IsAsync
 	c.inGeneratorFunction = ctx.IsGenerator
+	outerVoidPromise := c.voidPromiseBody
+	c.voidPromiseBody = ctx.VoidPromiseContext
+	defer func() { c.voidPromiseBody = outerVoidPromise }()
 	outerNextTyped := c.generatorNextTyped
 	c.generatorNextTyped = ctx.ReturnTypeAnnotation != nil || (ctx.ContextualReturnType != nil && ctx.ContextualReturnType != types.Any) ||
 		(expectedReturnType != nil && expectedReturnType != types.Any) || c.argumentGenerators[ctx.Body]
@@ -756,6 +760,8 @@ func (c *Checker) checkFunctionBody(ctx *FunctionCheckContext, expectedReturnTyp
 			contextType = c.asyncReturnContext(exprBody, contextType)
 		}
 		c.visitWithContext(exprBody, &ContextualType{ExpectedType: contextType, OfParameter: c.returnsOfParameter})
+	} else if exprBody, ok := ctx.Body.(parser.Expression); ok && ctx.IsArrow && c.returnsVoidPromise(exprBody) {
+		c.visitWithContext(exprBody, &ContextualType{ExpectedType: voidOrPromise()})
 	} else {
 		c.visitFunctionBody(ctx.Body)
 	}

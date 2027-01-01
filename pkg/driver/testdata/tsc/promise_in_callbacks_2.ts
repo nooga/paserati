@@ -1,0 +1,11 @@
+declare function s1(f: (d: number) => void): void;
+s1(async () => { return new Promise(r => { r(); }); });
+declare function s2(f: (d: number) => void): void; declare function s2(f: () => number): void;
+s2(async () => { return new Promise(r => { r(); }); });
+s2(() => { return new Promise(r => { r(); }); });
+s1(() => { return new Promise(r => { r(); }); });
+s1(() => new Promise(r => { r(); }));
+declare function s3(f: () => PromiseLike<any>): void;
+s3(async () => { return new Promise(r => { r(); }); });
+s3(async () => new Promise(r => { r(); }));
+s3(() => new Promise(r => { r(); }));

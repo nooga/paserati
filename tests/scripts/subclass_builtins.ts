@@ -62,7 +62,7 @@ class MyWeakSet extends WeakSet {
 chk("weakset method", (new MyWeakSet() as any).tag() === "ws");
 
 // Statics are inherited from a native parent constructor.
-class SubPromise extends Promise {}
+class SubPromise extends Promise<any> {}
 class SubBytes extends Uint8Array {}
 class SubMap extends Map {}
 chk("Promise statics", typeof (SubPromise as any).resolve === "function" && typeof (SubPromise as any).all === "function");
