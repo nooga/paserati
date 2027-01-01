@@ -5496,7 +5496,7 @@ func (c *Checker) checkArrayDestructuringDeclaration(node *parser.ArrayDestructu
 	// An explicit annotation governs the binding types, matching the object
 	// destructuring case, regardless of whether the initializer is a literal.
 	destructureType := valueType
-	if expectedType != nil {
+	if expectedType != nil && !isParameterPattern(node.Value) {
 		destructureType = expectedType
 	} else if lit, ok := node.Value.(*parser.ArrayLiteral); ok {
 		targets := make([]parser.Expression, len(node.Elements))
@@ -5747,7 +5747,7 @@ func (c *Checker) checkObjectDestructuringDeclaration(node *parser.ObjectDestruc
 	}
 
 	destructureType := valueType
-	if expectedType != nil {
+	if expectedType != nil && !isParameterPattern(node.Value) {
 		destructureType = expectedType
 	}
 	patternSource := destructureType
