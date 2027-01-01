@@ -555,7 +555,7 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 		// --- NEW: Check if this is a forward reference to the current generic class ---
 		if c.currentForwardRef != nil && node.Value == c.currentForwardRef.ClassName {
 			debugPrintf("// [Checker resolveTypeAnno Ident] Resolved '%s' as forward reference to current generic class\n", node.Value)
-			return c.currentForwardRef
+			return c.defaultedSelfReference(c.currentForwardRef)
 		}
 
 		// --- NEW: Check for recursive type alias resolution ---
@@ -596,7 +596,7 @@ func (c *Checker) resolveTypeAnnotationNode(node parser.Expression) types.Type {
 
 			if forwardRef, ok := value.(*types.ForwardReferenceType); ok {
 				debugPrintf("// [Checker resolveTypeAnno Ident] Found forward reference for '%s'\n", node.Value)
-				return forwardRef
+				return c.defaultedSelfReference(forwardRef)
 			}
 
 			// Check if this is a constructor type (like Date, Array, String builtins)

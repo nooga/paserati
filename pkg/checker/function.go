@@ -504,7 +504,7 @@ func (c *Checker) contextualParameterTypes(expected types.Type, params []*parser
 	out := make([]types.Type, 0, n)
 	for i := 0; i < n; i++ {
 		if i < len(given.ParameterTypes) {
-			pt := given.ParameterTypes[i]
+			pt := c.settledClassReference(given.ParameterTypes[i])
 			// An optional parameter may be missing.
 			if c.rel.StrictNullChecks && i < len(given.OptionalParams) && given.OptionalParams[i] && pt != nil {
 				pt = types.NewUnionType(pt, types.Undefined)
