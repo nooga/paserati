@@ -59,49 +59,25 @@ func (e *ErrorInitializer) InitRuntime(ctx *RuntimeContext) error {
 		thisValue := vmInstance.GetThis()
 
 		// Step 2: If Type(O) is not Object, throw a TypeError exception
-		if !thisValue.IsObject() {
+		if !thisValue.IsObject() && !thisValue.IsCallable() {
 			return vm.Undefined, vmInstance.NewTypeError("Error.prototype.toString requires that 'this' be an Object")
 		}
 
-		// Default values
-		name := "Error"
-		message := ""
-
-		// Get name and message properties
-		if thisValue.Type() == vm.TypeObject {
-			plainObj := thisValue.AsPlainObject()
-			// Step 3-4: Get name property, default to "Error"
-			if nameValue, exists := plainObj.Get("name"); exists {
-				if nameValue.Type() == vm.TypeUndefined {
-					name = "Error"
-				} else {
-					name = nameValue.ToString()
-				}
+		// Steps 3-6: Get and ToString each, an accessor or a Proxy included.
+		text := func(key, missing string) (string, error) {
+			v, err := vmInstance.GetProperty(thisValue, key)
+			if err != nil || v.IsUndefined() {
+				return missing, err
 			}
-			// Step 5-6: Get message property, default to ""
-			if messageValue, exists := plainObj.Get("message"); exists {
-				if messageValue.Type() == vm.TypeUndefined {
-					message = ""
-				} else {
-					message = messageValue.ToString()
-				}
-			}
-		} else if thisValue.Type() == vm.TypeDictObject {
-			dictObj := thisValue.AsDictObject()
-			if nameValue, exists := dictObj.Get("name"); exists {
-				if nameValue.Type() == vm.TypeUndefined {
-					name = "Error"
-				} else {
-					name = nameValue.ToString()
-				}
-			}
-			if messageValue, exists := dictObj.Get("message"); exists {
-				if messageValue.Type() == vm.TypeUndefined {
-					message = ""
-				} else {
-					message = messageValue.ToString()
-				}
-			}
+			return getStringValueWithVM(vmInstance, v)
+		}
+		name, err := text("name", "Error")
+		if err != nil {
+			return vm.Undefined, err
+		}
+		message, err := text("message", "")
+		if err != nil {
+			return vm.Undefined, err
 		}
 
 		// Step 7-9: Return formatted string
