@@ -29,6 +29,17 @@ func (c *Checker) recordInstanceDeclSite(meta *types.ClassMetadata, body *parser
 	meta.DeclPosEnd = body.EndPos + 1
 }
 
+// inTypeParameterScope reports whether type parameters of an enclosing
+// declaration are in scope.
+func (c *Checker) inTypeParameterScope() bool {
+	for e := c.env; e != nil; e = e.outer {
+		if len(e.typeParameters) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // classSite returns the file and extent (byte offsets) of the class body
 // meta describes; ok is false when it was not recorded.
 func classSite(meta *types.ClassMetadata) (file string, start, end int, ok bool) {

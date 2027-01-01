@@ -48,6 +48,10 @@ type MemberAccessInfo struct {
 
 // ClassMetadata contains class-specific type information for access control
 type ClassMetadata struct {
+	// InGeneric marks the instances of a class without type parameters of its
+	// own that is declared where those of an enclosing declaration are in
+	// scope: its members may mention them.
+	InGeneric bool
 	// Name of the class this type represents
 	ClassName string
 

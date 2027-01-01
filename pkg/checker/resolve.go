@@ -2384,7 +2384,7 @@ func (c *Checker) substituteIn(t types.Type, substitution map[string]types.Type,
 		if replacement, exists := visited[typ]; exists {
 			return replacement
 		}
-		if typ.ClassMeta != nil && typ.ClassMeta.IsClassInstance && len(typ.GenericArgs) == 0 && typ.Instantiates == nil {
+		if typ.ClassMeta != nil && typ.ClassMeta.IsClassInstance && !typ.ClassMeta.InGeneric && len(typ.GenericArgs) == 0 && typ.Instantiates == nil {
 			// A non-generic class's instances are one nominal type
 			// (QueryClient has #private members): never copied.
 			visited[typ] = typ
@@ -6861,7 +6861,7 @@ func mayMentionTypeParamNamesAt(t types.Type, names map[string]types.Type, visit
 			}
 			return len(sourceNames) > 0 && mayMentionTypeParamNamesAt(source, sourceNames, sourceVisited, shadowed, depth+1)
 		}
-		if tt.ClassMeta != nil && tt.ClassMeta.IsClassInstance && !tt.Pending {
+		if tt.ClassMeta != nil && tt.ClassMeta.IsClassInstance && !tt.ClassMeta.InGeneric && !tt.Pending {
 			// A class instance mentions outer parameters only through its
 			// type arguments (its members name the class's own parameters,
 			// already replaced by those arguments; a `this` in them is its

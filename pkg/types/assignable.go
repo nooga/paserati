@@ -1783,7 +1783,7 @@ func (r *Relation) objectAssignable(sourceObj, targetObj *ObjectType, checkWeak 
 	// Copies of one non-generic class's instance type (made by substitution
 	// or rebinding, sharing its metadata) are the same nominal type, however
 	// differently their members have been settled since.
-	if sm := sourceObj.ClassMeta; sm != nil && sm == targetObj.ClassMeta && sm.IsClassInstance &&
+	if sm := sourceObj.ClassMeta; sm != nil && sm == targetObj.ClassMeta && sm.IsClassInstance && !sm.InGeneric &&
 		len(sourceObj.GenericArgs) == 0 && len(targetObj.GenericArgs) == 0 {
 		return true
 	}
