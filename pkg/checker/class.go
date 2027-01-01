@@ -1264,6 +1264,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 
 	// ADDED: Synthesize parameter properties from constructor before processing regular properties
 	c.synthesizeParameterProperties(body)
+	c.typeConstructorParameters(body)
 
 	// Add properties to instance type (excluding static properties)
 	for _, prop := range body.Properties {
@@ -1294,7 +1295,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 				if _, isString := prop.Key.(*parser.StringLiteral); isString {
 					instanceType.NoteStringKey(propName)
 				}
-				if info := instanceType.GetMemberAccessInfo(propName); info != nil && !prop.IsAccessor && !c.parameterProperties[prop] {
+				if info := instanceType.GetMemberAccessInfo(propName); info != nil && !prop.IsAccessor && c.parameterProperties[prop] == nil {
 					info.IsField = true
 				}
 
@@ -1315,6 +1316,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 	c.orderInstanceMembersBySource(instanceType, body)
 	c.addClassIndexSignatures(body, instanceType, false)
 	c.inferMethodsLater(instanceType, className, body, false)
+	c.ownMemberDefaults(instanceType, body, false)
 
 	// FINAL PASS: Check method bodies now that all properties and methods are in the instance type
 	// Note: This may report errors for forward references to variables declared after the class.
@@ -1354,6 +1356,7 @@ func (c *Checker) createInstanceTypeInPlace(className string, body *parser.Class
 // after the complete instance type (with all properties) has been built
 func (c *Checker) checkMethodBodiesInInstance(className string, body *parser.ClassBody, instanceType *types.ObjectType) {
 	c.resolveTypeofInMembers(instanceType)
+	c.settleMemberDefaults(body, false)
 
 	// Set up context for method body checking
 	prevInstanceType := c.currentClassInstanceType
@@ -1687,7 +1690,7 @@ func (c *Checker) validateOverrideProperty(prop *parser.PropertyDefinition, clas
 		return
 	}
 	propName := c.extractPropertyName(prop.Key)
-	c.overrideParamProperty = c.parameterProperties[prop]
+	c.overrideParamProperty = c.parameterProperties[prop] != nil
 	c.validateClassMemberOverride(prop.Key, propName, prop.IsStatic, prop.IsOverride, false, className, instanceType)
 	c.overrideParamProperty = false
 	debugPrintf("// [Checker Class] Override validation for property '%s' in class '%s'\n", propName, className)
@@ -1881,7 +1884,7 @@ func (c *Checker) createConstructorSignatures(body *parser.ClassBody, instanceTy
 
 	if constructor != nil {
 		// Extract parameter types from constructor implementation
-		paramTypes := c.extractParameterTypes(constructor.Value)
+		paramTypes := c.constructorParameterTypes(constructor.Value)
 		optionalParams := c.extractOptionalParams(constructor.Value)
 		isVariadic := constructor.Value.RestParameter != nil
 		restParamType := c.extractRestParameterType(constructor.Value)
@@ -1969,7 +1972,9 @@ func (c *Checker) inferMethodType(method *parser.MethodDefinition) types.Type {
 			// not all known, so this pass only supplies the signature; the
 			// body is checked for real with the other method bodies
 			// (checkMethodBodiesInInstance).
+			c.memberSignature = true
 			c.speculate(func() { c.checkFunctionLiteral(method.Value) })
+			c.memberSignature = false
 			if c.speculatedGenericMethods == nil {
 				c.speculatedGenericMethods = make(map[*parser.FunctionLiteral]bool)
 			}
@@ -2089,6 +2094,8 @@ func (c *Checker) inferPropertyType(prop *parser.PropertyDefinition) types.Type 
 			c.visit(prop.Value)
 		}
 		propType = c.initializedPropertyType(prop)
+	} else if p := c.parameterProperties[prop]; defaultedParameter(p) {
+		propType = c.parameterPropertyType(p)
 	} else {
 		// Property without initializer or type annotation gets 'any' type for now
 		propType = types.Any
@@ -2258,6 +2265,7 @@ func (c *Checker) addStaticMembers(body *parser.ClassBody, constructorType *type
 	}
 
 	c.addClassIndexSignatures(body, constructorType, true)
+	c.ownMemberDefaults(constructorType, body, true)
 	c.deferStaticMethodBodies(className, body, constructorType, classInstanceType)
 
 	return constructorType
@@ -2291,6 +2299,7 @@ func (c *Checker) deferStaticMethodBodies(className string, body *parser.ClassBo
 			c.currentClassInstanceType = instanceType
 		}
 		c.strictDeferredMethodBodies = strict
+		c.settleMemberDefaults(body, true)
 		for _, method := range methods {
 			c.setClassContext(className, types.AccessContextStaticMethod)
 			c.checkMethodBodyWithContext(method.Value)
@@ -2347,6 +2356,9 @@ func (c *Checker) extractParameterTypes(fn *parser.FunctionLiteral) []types.Type
 	}
 
 	scope := c.functionSignatureScope(c.env, fn.Parameters, nil, nil)
+	// The class whose member this is, and maybe the names declared after it,
+	// are not complete yet.
+	defaults := c.newDefaultScope(c.env, fn.Parameters, true)
 	for _, param := range fn.Parameters {
 		if param.IsThis {
 			continue // the receiver is not an argument
@@ -2360,10 +2372,17 @@ func (c *Checker) extractParameterTypes(fn *parser.FunctionLiteral) []types.Type
 			} else {
 				paramTypes = append(paramTypes, types.Any)
 			}
+		} else if defaultedParameter(param) {
+			paramTypes = append(paramTypes, defaults.typeOf(param))
 		} else {
 			// No type annotation, use 'any'
 			paramTypes = append(paramTypes, types.Any)
 		}
+		defaults.define(param, paramTypes[len(paramTypes)-1])
+	}
+	if defaults.waiting {
+		late := c.typeDefaultsLater(paramTypes, nil, fn.Parameters, originalEnv)
+		c.noteMemberDefaults(fn).late = late
 	}
 
 	// Restore original environment
@@ -3212,9 +3231,9 @@ func (c *Checker) synthesizeParameterProperties(body *parser.ClassBody) {
 			// Add this synthetic property to the class body
 			body.Properties = append(body.Properties, propDef)
 			if c.parameterProperties == nil {
-				c.parameterProperties = map[*parser.PropertyDefinition]bool{}
+				c.parameterProperties = map[*parser.PropertyDefinition]*parser.Parameter{}
 			}
-			c.parameterProperties[propDef] = true
+			c.parameterProperties[propDef] = param
 
 			debugPrintf("// [Checker Class] Synthesized parameter property '%s' (public: %t, private: %t, protected: %t, readonly: %t)\n",
 				param.Name.Value, param.IsPublic, param.IsPrivate, param.IsProtected, param.IsReadonly)

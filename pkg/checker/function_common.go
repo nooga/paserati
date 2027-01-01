@@ -195,6 +195,21 @@ type FunctionCheckContext struct {
 	ErrorNode parser.Node
 }
 
+// contextualType is the contextual type of the function's i-th parameter, nil
+// if it has none. An explicit `this` parameter does not count in the context.
+func (ctx *FunctionCheckContext) contextualType(i int) types.Type {
+	if ctx.Parameters[i].IsThis {
+		return nil
+	}
+	if ctx.Parameters[0].IsThis {
+		i--
+	}
+	if i < len(ctx.ContextualParameterTypes) {
+		return ctx.ContextualParameterTypes[i]
+	}
+	return nil
+}
+
 // resolveFunctionParameters resolves parameter types and creates the parameter environment setup
 // Returns: signature, paramTypes, paramNames, restParameterType, restParameterName, typeParamEnv
 // checkOptionalBindingParameters reports TS2463 once for each optional
@@ -214,6 +229,8 @@ func (c *Checker) checkOptionalBindingParameters(params []*parser.Parameter) {
 }
 
 func (c *Checker) resolveFunctionParameters(ctx *FunctionCheckContext) (*types.Signature, []types.Type, []*parser.Identifier, types.Type, *parser.Identifier, *Environment) {
+	memberSignature := c.memberSignature
+	c.memberSignature = false
 	c.checkOptionalBindingParameters(ctx.Parameters)
 	// 1. First, create an environment for type parameters if this is a generic function
 	var typeParamEnv *Environment = c.env
@@ -298,15 +315,20 @@ func (c *Checker) resolveFunctionParameters(ctx *FunctionCheckContext) (*types.S
 
 	// 2. Resolve regular parameters using the type parameter environment
 	scope := c.functionSignatureScope(typeParamEnv, ctx.Parameters, ctx.RestParameter, ctx.ReturnTypeAnnotation)
+	late := ctx.Body == nil || memberSignature
+	defaults := c.newDefaultScope(typeParamEnv, ctx.Parameters, late)
 	for _, param := range ctx.Parameters {
 		var paramType types.Type = types.Any
 		if param.TypeAnnotation != nil {
 			if resolvedParamType := scope.resolve(param.TypeAnnotation); resolvedParamType != nil {
 				paramType = resolvedParamType
 			}
+		} else if defaultedParameter(param) {
+			paramType = defaults.typeOf(param)
 		}
 		paramTypes = append(paramTypes, paramType)
 		scope.defineParam(param, paramType)
+		defaults.define(param, paramType)
 
 		// For 'this' parameters, include in signature but don't add to paramNames (no variable)
 		if param.IsThis {
@@ -362,6 +384,9 @@ func (c *Checker) resolveFunctionParameters(ctx *FunctionCheckContext) (*types.S
 		RestParameterType: restParameterType,
 	}
 	dropThisParam(signature, ctx.Parameters)
+	if defaults.waiting && (late || c.deferMethodBodies) {
+		c.typeDefaultsLater(signature.ParameterTypes, signature.TypeParameters, ctx.Parameters, c.env)
+	}
 
 	return signature, paramTypes, paramNames, restParameterType, restParameterName, typeParamEnv
 }
@@ -439,21 +464,19 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 	var paramNames []*parser.Identifier
 	var optionalParams []bool
 	scope := c.functionSignatureScope(typeParamEnv, ctx.Parameters, ctx.RestParameter, ctx.ReturnTypeAnnotation)
+	defaults := c.newDefaultScope(typeParamEnv, ctx.Parameters, false)
 
 	for i, param := range ctx.Parameters {
 		paramNames = append(paramNames, param.Name)
 
 		var paramType types.Type
 
-		// Contextual parameter types do not count an explicit `this` parameter.
-		ctxIdx := i
-		if len(ctx.Parameters) > 0 && ctx.Parameters[0].IsThis {
-			ctxIdx--
-		}
-
 		// Use contextual type if available and no explicit annotation
-		if ctxIdx >= 0 && ctxIdx < len(ctx.ContextualParameterTypes) && param.TypeAnnotation == nil && !param.IsThis {
-			paramType = ctx.ContextualParameterTypes[ctxIdx]
+		if contextual := ctx.contextualType(i); contextual != nil && param.TypeAnnotation == nil {
+			paramType = contextual
+			if defaultedParameter(param) {
+				paramType = defaults.contextualTypeOf(param, contextual)
+			}
 			if union, ok := paramType.(*types.UnionType); ok && holdsReference(union) {
 				// Its members are narrowed one by one.
 				paramType = c.settleType(union)
@@ -467,6 +490,8 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 			if paramType == nil {
 				paramType = types.Any
 			}
+		} else if defaultedParameter(param) {
+			paramType = defaults.typeOf(param)
 		} else {
 			// No contextual type and no annotation - use any
 			paramType = types.Any
@@ -474,6 +499,7 @@ func (c *Checker) resolveFunctionParametersWithContext(ctx *FunctionCheckContext
 
 		paramTypes = append(paramTypes, paramType)
 		scope.defineParam(param, paramType)
+		defaults.define(param, paramType)
 		optionalParams = append(optionalParams, param.DefaultValue != nil)
 		if param.IsThis {
 			param.ComputedType = paramType
@@ -610,34 +636,6 @@ func (c *Checker) bindRestPattern(rest *parser.RestParameter, restType types.Typ
 		c.visit(&parser.ArrayDestructuringDeclaration{Token: pattern.Token, Elements: pattern.Elements, Value: source})
 	case *parser.ObjectParameterPattern:
 		c.visit(&parser.ObjectDestructuringDeclaration{Token: pattern.Token, Properties: pattern.Properties, RestProperty: pattern.RestProperty, Value: source})
-	}
-}
-
-// checkParameterDefaults checks the default value of each annotated parameter
-// against its declared type, reporting TS2322 on the parameter name (like a
-// variable declaration). Each parameter node is checked once.
-func (c *Checker) checkParameterDefaults(ctx *FunctionCheckContext, paramTypes []types.Type) {
-	for i, param := range ctx.Parameters {
-		if param == nil || param.DefaultValue == nil || param.TypeAnnotation == nil || i >= len(paramTypes) || paramTypes[i] == nil {
-			continue
-		}
-		if c.checkedParameterDefaults == nil {
-			c.checkedParameterDefaults = make(map[*parser.Parameter]bool)
-		}
-		if c.checkedParameterDefaults[param] {
-			continue
-		}
-		c.checkedParameterDefaults[param] = true
-		c.visitWithContext(param.DefaultValue, &ContextualType{ExpectedType: paramTypes[i], IsContextual: true})
-		defaultType := param.DefaultValue.GetComputedType()
-		if defaultType == nil || c.assignableToFresh(param.DefaultValue, defaultType, paramTypes[i]) {
-			continue
-		}
-		var errNode parser.Node = param.DefaultValue
-		if param.Name != nil {
-			errNode = param.Name
-		}
-		c.reportNotAssignable(errNode, param.DefaultValue, defaultType, paramTypes[i], headAssign)
 	}
 }
 
@@ -1068,10 +1066,12 @@ func dropThisParam(sig *types.Signature, params []*parser.Parameter) {
 type implicitAnyParam struct {
 	name *parser.Identifier
 	rest bool
+	// array is set if its default makes it an any[].
+	array bool
 }
 
 // noteImplicitAnyParameters records the parameters of a function being checked
-// that have no written type, no initializer and no contextual type
+// that have no written type, no initializer with a type and no contextual type
 // (noImplicitAny). A function may be checked more than once, first without and
 // then with a contextual signature, so the report waits for the end of the
 // program (reportImplicitAnyParameters) and a contextual visit withdraws it.
@@ -1083,15 +1083,19 @@ func (c *Checker) noteImplicitAnyParameters(ctx *FunctionCheckContext) {
 		c.implicitAnyParams = make(map[parser.Node]implicitAnyParam)
 	}
 	for i, param := range ctx.Parameters {
-		if param == nil || param.IsThis || param.Name == nil || param.TypeAnnotation != nil || param.DefaultValue != nil ||
+		if param == nil || param.IsThis || param.Name == nil || param.TypeAnnotation != nil ||
 			param.Pattern != nil || param.IsDestructuring || strings.HasPrefix(param.Name.Value, "__destructured_param_") {
+			continue
+		}
+		implicit, array := c.defaultIsImplicitAny(param)
+		if !implicit {
 			continue
 		}
 		if (i < len(ctx.ContextualParameterTypes) && ctx.ContextualParameterTypes[i] != nil) || c.contextualParams[param] {
 			delete(c.implicitAnyParams, param)
 			continue
 		}
-		c.implicitAnyParams[param] = implicitAnyParam{name: param.Name}
+		c.implicitAnyParams[param] = implicitAnyParam{name: param.Name, array: array}
 	}
 	if rest := ctx.RestParameter; rest != nil && rest.Name != nil && rest.TypeAnnotation == nil {
 		if len(ctx.ContextualParameterTypes) > len(ctx.Parameters) || c.contextualParams[rest] {
@@ -1115,6 +1119,8 @@ func (c *Checker) reportImplicitAnyParameters() {
 	for _, p := range pending {
 		if p.rest {
 			c.addErrorWithCode(p.name, errors.TS7019, fmt.Sprintf("Rest parameter '%s' implicitly has an 'any[]' type.", p.name.Value))
+		} else if p.array {
+			c.addErrorWithCode(p.name, errors.TS7006, fmt.Sprintf("Parameter '%s' implicitly has an 'any[]' type.", p.name.Value))
 		} else {
 			c.addErrorWithCode(p.name, errors.TS7006, fmt.Sprintf("Parameter '%s' implicitly has an 'any' type.", p.name.Value))
 		}
@@ -1236,7 +1242,7 @@ func allParametersAnnotated(params []*parser.Parameter, rest *parser.RestParamet
 // optional one (`p?: T`) may be undefined there, and one with a default
 // (`p: T | undefined = d`) is not, unless the default may be.
 func (c *Checker) parameterBindingType(p *parser.Parameter, t types.Type) types.Type {
-	if p.DefaultValue != nil && p.TypeAnnotation != nil && p.Name != nil && c.strictNullChecks && t != nil {
+	if p.DefaultValue != nil && p.Name != nil && c.strictNullChecks && t != nil {
 		if union, ok := t.(*types.UnionType); ok && slices.Contains(union.Types, types.Type(types.Undefined)) && !c.defaultMayBeUndefined(p, t) {
 			c.env.assignable(p.Name.Value, t)
 			return removeUndefinedMember(t)

@@ -34,3 +34,10 @@ b1(undefined);
 b1();
 [undefined, "a"].map((s: string | undefined = "z") => s.trim());
 function b6(cb: (() => void) | undefined = () => { }) { cb(); return () => cb(); }
+// A default of undefined or null alone.
+function c1(a = undefined) { const s: string = a; }
+const c2 = (a = undefined) => { const s: string = a; };
+function c3(a = undefined, b = null) { a.x; return b; }
+c3(undefined, null);
+c3(1);
+const c4: string = c3();

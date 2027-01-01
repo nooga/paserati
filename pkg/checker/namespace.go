@@ -526,7 +526,7 @@ func (c *Checker) hoistNamespaceFunctions(body *parser.BlockStatement, env *Envi
 		}
 		c.markVoidOnly(funcLit)
 		fname := funcLit.Name.Value
-		funcSig := c.resolveFunctionLiteralSignature(funcLit, env)
+		funcSig := c.resolveFunctionLiteralSignature(funcLit, env, true)
 		if funcSig == nil {
 			env.Define(fname, types.Any, false)
 			return

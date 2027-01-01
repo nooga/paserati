@@ -42,7 +42,10 @@ func (c *Checker) inferLater(fn *parser.FunctionLiteral, t *types.ObjectType, en
 		return
 	}
 	c.addLateReturn(sig, functionErrorNode(fn), env, func() types.Type {
+		// Without its type the function is not bound anew: callers keep this
+		// signature, whose parameters may be completed later.
 		computed := fn.GetComputedType()
+		fn.SetComputedType(nil)
 		c.checkFunctionLiteral(fn)
 		if checked, ok := fn.GetComputedType().(*types.ObjectType); ok && len(checked.CallSigs()) == 1 {
 			sig.ReturnType = c.renameTypeParameters(checked.CallSigs()[0].ReturnType, fn.TypeParameters, sig)

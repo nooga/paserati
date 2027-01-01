@@ -1823,8 +1823,9 @@ func (c *Checker) resolveConstructorTypeSignature(node *parser.ConstructorTypeEx
 }
 
 // Resolves parameter and return type annotations within the given environment.
-// Returns a types.Signature for the unified type system
-func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, env *Environment) *types.Signature {
+// Returns a types.Signature for the unified type system. hoisted tells that the
+// declarations around the function are not checked yet.
+func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, env *Environment, hoisted bool) *types.Signature {
 	paramTypes := []types.Type{}
 	var optionalParams []bool
 
@@ -1865,77 +1866,21 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 
 	scope := c.functionSignatureScope(env, node.Parameters, node.RestParameter, node.ReturnTypeAnnotation)
 
-	// Create a temporary environment that will progressively accumulate parameters
-	// This allows later parameters to reference earlier ones in their default values
-	tempEnv := NewEnclosedEnvironment(env) // Create child environment
-
+	defaults := c.newDefaultScope(env, node.Parameters, hoisted || c.deferMethodBodies)
 	for _, paramNode := range node.Parameters {
-		var resolvedParamType types.Type
+		var paramType types.Type
 		if paramNode.TypeAnnotation != nil {
-			resolvedParamType = scope.resolve(paramNode.TypeAnnotation)
+			paramType = scope.resolve(paramNode.TypeAnnotation)
+		} else if defaultedParameter(paramNode) {
+			paramType = defaults.typeOf(paramNode)
 		}
-
-		// NEW: If no type annotation but has default value, infer type from default value
-		if resolvedParamType == nil && paramNode.DefaultValue != nil {
-			// Use the temporary environment that includes previously defined parameters
-			originalEnv := c.env
-			c.env = tempEnv                 // Use progressive environment that includes earlier parameters
-			c.visit(paramNode.DefaultValue) // This will set the computed type
-			c.env = originalEnv             // Restore original environment
-
-			defaultValueType := paramNode.DefaultValue.GetComputedType()
-			if defaultValueType != nil {
-				// Widen literal types for parameter inference (like let/const inference)
-				resolvedParamType = c.rel.GetWidenedType(defaultValueType)
-				paramName := "<destructuring>"
-				if paramNode.Name != nil {
-					paramName = paramNode.Name.Value
-				}
-				if checkerDebug {
-					debugPrintf("// [Checker resolveFuncLitType] Inferred parameter '%s' type from default value: %s -> %s\n",
-						paramName, defaultValueType.String(), resolvedParamType.String())
-				}
-			}
+		if paramType == nil {
+			paramType = types.Any // Default to Any if no annotation or resolution failed
 		}
-
-		if resolvedParamType == nil {
-			resolvedParamType = types.Any // Default to Any if no annotation or resolution failed
-		}
-		paramTypes = append(paramTypes, resolvedParamType)
-		scope.defineParam(paramNode, resolvedParamType)
-
-		// Add this parameter to the temporary environment BEFORE checking its default value
-		// This way, the next parameter's default value can reference this parameter
-		// Skip 'this' parameters as they don't have names and don't go into the scope
-		// Skip destructuring parameters as they don't have a single name (bindings are added during destructuring)
-		if !paramNode.IsThis && !paramNode.IsDestructuring {
-			tempEnv.Define(paramNode.Name.Value, resolvedParamType, false) // false = not const
-		}
-
-		// Validate default value if present (skip if we already visited it for inference)
-		if paramNode.DefaultValue != nil && paramNode.TypeAnnotation != nil {
-			// Only validate if we had an explicit annotation (inference case already visited above)
-			// Use the temporary environment that includes previously defined parameters
-			originalEnv := c.env
-			c.env = tempEnv // Use progressive environment that includes earlier parameters
-			// The declared type is the default's contextual type: `path:
-			// readonly string[] = []` is not an unknown[].
-			c.visitWithContext(paramNode.DefaultValue, &ContextualType{ExpectedType: resolvedParamType, IsContextual: true})
-			c.env = originalEnv // Restore original environment
-
-			defaultValueType := paramNode.DefaultValue.GetComputedType()
-			if defaultValueType != nil && !c.assignableToFresh(paramNode.DefaultValue, defaultValueType, resolvedParamType) {
-				var errNode parser.Node = paramNode.DefaultValue
-				if paramNode.Name != nil {
-					errNode = paramNode.Name
-				}
-				c.reportNotAssignable(errNode, paramNode.DefaultValue, defaultValueType, resolvedParamType, headAssign)
-			}
-		}
-
-		// Parameter is optional if explicitly marked OR has a default value
-		isOptional := paramNode.Optional || (paramNode.DefaultValue != nil)
-		optionalParams = append(optionalParams, isOptional)
+		paramTypes = append(paramTypes, paramType)
+		scope.defineParam(paramNode, paramType)
+		defaults.define(paramNode, paramType)
+		optionalParams = append(optionalParams, paramNode.Optional || paramNode.DefaultValue != nil)
 	}
 
 	// Handle rest parameter if present
@@ -2006,6 +1951,9 @@ func (c *Checker) resolveFunctionLiteralSignature(node *parser.FunctionLiteral, 
 		RestParameterType: restParameterType,
 	}
 	dropThisParam(sig, node.Parameters)
+	if defaults.waiting {
+		c.typeDefaultsLater(sig.ParameterTypes, sig.TypeParameters, node.Parameters, env)
+	}
 	return sig
 }
 
@@ -2776,6 +2724,7 @@ func (c *Checker) resolveTypeofTypeExpression(node *parser.TypeofTypeExpression)
 				c.deferredQueries = true
 				return &types.TypeofType{Identifier: node.Identifier, Scope: c.env}
 			}
+			c.settleDefaults(varType)
 			varType = c.settleReturn(varType, false)
 		}
 	}
@@ -2862,6 +2811,7 @@ func (c *Checker) resolveTypeofTypeIfNeeded(t types.Type) types.Type {
 			if c.awaitsReturn(varType) {
 				return typeofType
 			}
+			c.settleDefaults(varType)
 			return c.settleReturn(varType, false)
 		} else {
 			debugPrintf("// [Checker resolveTypeofTypeIfNeeded] Still cannot resolve typeof %s, keeping forward reference\n", typeofType.Identifier)
