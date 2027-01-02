@@ -1266,53 +1266,20 @@ func (c *Compiler) compileArrayDestructuringAssignment(node *parser.ArrayDestruc
 		c.emitMove(hint, iterableReg, line)
 	}
 
-	// 2. Get Symbol.iterator method
-	iteratorMethodReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(iteratorMethodReg)
-
-	// Load global Symbol
-	symbolObjReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(symbolObjReg)
-	symIdx := c.GetOrAssignGlobalIndex("Symbol")
-	c.emitGetGlobal(symbolObjReg, symIdx, line)
-
-	// Get Symbol.iterator
-	propNameReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(propNameReg)
-	c.emitLoadNewConstant(propNameReg, vm.String("iterator"), line)
-
-	iteratorKeyReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(iteratorKeyReg)
-	c.emitOpCode(vm.OpGetIndex, line)
-	c.emitByte(byte(iteratorKeyReg))
-	c.emitByte(byte(symbolObjReg))
-	c.emitByte(byte(propNameReg))
-
-	// Get iterable[Symbol.iterator]
-	c.emitOpCode(vm.OpGetIndex, line)
-	c.emitByte(byte(iteratorMethodReg))
-	c.emitByte(byte(iterableReg))
-	c.emitByte(byte(iteratorKeyReg))
-
-	// 3. Call the iterator method to get iterator object
-	iteratorObjReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(iteratorObjReg)
-	c.emitCallMethod(iteratorObjReg, iteratorMethodReg, iterableReg, 0, line)
-
-	// 4. Allocate register to track iterator.done state
-	doneReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(doneReg)
-	c.emitLoadFalse(doneReg, line)
+	// 2. Get the iterator, unless the elements can be read by index
+	st := c.beginArrayDestruct(iterableReg, arrayDeclPatternFastEligible(node.Elements), line)
+	defer c.endArrayDestruct(st)
+	iteratorObjReg, doneReg := st.iterObjReg, st.doneReg
 
 	// 5. Mark start of iterator cleanup region - any exception or generator.return()
 	// during element processing should close the iterator
 	iteratorCleanupTryStart := len(c.chunk.Code)
 
 	// 6. For each element, call iterator.next() and assign
-	for _, element := range node.Elements {
+	for position, element := range node.Elements {
 		if element.Target == nil {
 			// Elision: consume iterator value but don't bind
-			c.compileIteratorNext(iteratorObjReg, BadRegister, doneReg, line, true)
+			c.compileDestructNext(st, iterableReg, position, BadRegister, true, line)
 			continue
 		}
 
@@ -1477,7 +1444,7 @@ func (c *Compiler) compileArrayDestructuringAssignment(node *parser.ArrayDestruc
 
 		// NOW get next value from iterator
 		valueReg := c.regAlloc.Alloc()
-		c.compileIteratorNext(iteratorObjReg, valueReg, doneReg, line, false)
+		c.compileDestructNext(st, iterableReg, position, valueReg, false, line)
 
 		// Handle assignment
 		if elemIsIndexExpr {
@@ -1935,51 +1902,18 @@ func (c *Compiler) compileNestedObjectDestructuring(objectLit *parser.ObjectLite
 // compileArrayDestructuringWithValueReg compiles array destructuring using an existing value register
 // Uses the iterator protocol per ECMAScript spec
 func (c *Compiler) compileArrayDestructuringWithValueReg(node *parser.ArrayDestructuringAssignment, iterableReg Register, line int) errors.PaseratiError {
-	// 1. Get Symbol.iterator method
-	iteratorMethodReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(iteratorMethodReg)
-
-	// Load global Symbol
-	symbolObjReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(symbolObjReg)
-	symIdx := c.GetOrAssignGlobalIndex("Symbol")
-	c.emitGetGlobal(symbolObjReg, symIdx, line)
-
-	// Get Symbol.iterator
-	propNameReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(propNameReg)
-	c.emitLoadNewConstant(propNameReg, vm.String("iterator"), line)
-
-	iteratorKeyReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(iteratorKeyReg)
-	c.emitOpCode(vm.OpGetIndex, line)
-	c.emitByte(byte(iteratorKeyReg))
-	c.emitByte(byte(symbolObjReg))
-	c.emitByte(byte(propNameReg))
-
-	// Get iterable[Symbol.iterator]
-	c.emitOpCode(vm.OpGetIndex, line)
-	c.emitByte(byte(iteratorMethodReg))
-	c.emitByte(byte(iterableReg))
-	c.emitByte(byte(iteratorKeyReg))
-
-	// 2. Call the iterator method to get iterator object
-	iteratorObjReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(iteratorObjReg)
-	c.emitCallMethod(iteratorObjReg, iteratorMethodReg, iterableReg, 0, line)
-
-	// 3. Allocate register to track iterator.done state
-	doneReg := c.regAlloc.Alloc()
-	defer c.regAlloc.Free(doneReg)
-	c.emitLoadFalse(doneReg, line)
+	// 1. Get the iterator, unless the elements can be read by index
+	st := c.beginArrayDestruct(iterableReg, arrayDeclPatternFastEligible(node.Elements), line)
+	defer c.endArrayDestruct(st)
+	iteratorObjReg, doneReg := st.iterObjReg, st.doneReg
 
 	cleanupStart := len(c.chunk.Code)
 
 	// 4. For each element, call iterator.next() and assign
-	for _, element := range node.Elements {
+	for position, element := range node.Elements {
 		if element.Target == nil {
 			// Elision: consume iterator value but don't bind
-			c.compileIteratorNext(iteratorObjReg, BadRegister, doneReg, line, true)
+			c.compileDestructNext(st, iterableReg, position, BadRegister, true, line)
 			continue
 		}
 
@@ -2005,7 +1939,7 @@ func (c *Compiler) compileArrayDestructuringWithValueReg(node *parser.ArrayDestr
 
 		// Regular element: get next value from iterator
 		extractedReg := c.regAlloc.Alloc()
-		c.compileIteratorNext(iteratorObjReg, extractedReg, doneReg, line, false)
+		c.compileDestructNext(st, iterableReg, position, extractedReg, false, line)
 
 		// Handle assignment with potential default value (recursive assignment)
 		if element.Default != nil {
