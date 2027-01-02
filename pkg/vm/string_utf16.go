@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"sync/atomic"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -60,6 +61,10 @@ var utf16Cache, utf16LargeCache [utf16CacheSlots]atomic.Pointer[utf16Entry]
 
 var emptyUTF16Entry = &utf16Entry{ptr: nil, n: 0, ascii: true}
 
+func utf16Slot(s string) uintptr {
+	return (uintptr(unsafe.Pointer(unsafe.StringData(s))) ^ uintptr(len(s))) >> 3 & (utf16CacheSlots - 1)
+}
+
 // stringInfo returns the (cached) UTF-16 classification of s. It never returns
 // nil. On a miss it classifies s - and, for non-ASCII strings, materialises the
 // full []uint16 view so that n is exactly len(StringToUTF16(s)) by construction
@@ -69,7 +74,7 @@ func stringInfo(s string) *utf16Entry {
 		return emptyUTF16Entry
 	}
 	ptr := unsafe.StringData(s)
-	slot := (uintptr(unsafe.Pointer(ptr)) ^ uintptr(len(s))) >> 3 & (utf16CacheSlots - 1)
+	slot := utf16Slot(s)
 	cache := &utf16Cache
 	if len(s) >= utf16LargeStringBytes {
 		cache = &utf16LargeCache
@@ -79,7 +84,7 @@ func stringInfo(s string) *utf16Entry {
 	}
 
 	var e *utf16Entry
-	if IsASCII(s) {
+	if isASCIICached(s) {
 		e = &utf16Entry{ptr: ptr, byteLen: len(s), n: len(s), ascii: true}
 	} else {
 		units, offs := stringToUTF16WithOffsets(s, len(s) <= math.MaxInt32)
@@ -117,7 +122,79 @@ func IsASCII(s string) bool {
 // UTF16Length returns the number of UTF-16 code units in s - the value
 // JavaScript's String.prototype.length reports.
 func UTF16Length(s string) int {
-	return stringInfo(s).n
+	if len(s) < utf16LargeStringBytes {
+		return stringInfo(s).n
+	}
+	if e := utf16LargeCache[utf16Slot(s)].Load(); e != nil && e.ptr == unsafe.StringData(s) && e.byteLen == len(s) {
+		return e.n
+	}
+	return scanPrefix(s).n
+}
+
+// utf16Prefix is the length of a large string that may be grown in place
+// (ConcatStrings). A longer string with the same data pointer starts with it,
+// so only the rest has to be looked at.
+type utf16Prefix struct {
+	ptr        *byte
+	byteLen, n int
+}
+
+// utf16PrefixCache has its slots by data pointer alone.
+var utf16PrefixCache [utf16CacheSlots]atomic.Pointer[utf16Prefix]
+
+func scanPrefix(s string) *utf16Prefix {
+	ptr := unsafe.StringData(s)
+	addr := uintptr(unsafe.Pointer(ptr))
+	slot := &utf16PrefixCache[(addr>>10^addr>>13^addr>>16)&(utf16CacheSlots-1)] // big allocations are page-aligned
+	from, n := 0, 0
+	if p := slot.Load(); p != nil && p.ptr == ptr && p.byteLen <= len(s) {
+		if p.byteLen == len(s) {
+			return p
+		}
+		if utf8.RuneStart(s[p.byteLen]) {
+			from, n = p.byteLen, p.n
+		}
+	}
+	p := &utf16Prefix{ptr: ptr, byteLen: len(s), n: n + countUTF16(s[from:])}
+	slot.Store(p)
+	return p
+}
+
+// isASCIICached is IsASCII(s), for a large string that grows without looking
+// at all of it again.
+func isASCIICached(s string) bool {
+	if len(s) < utf16LargeStringBytes {
+		return IsASCII(s)
+	}
+	return scanPrefix(s).n == len(s)
+}
+
+// countUTF16 is len(stringToUTF16Uncached(s)).
+func countUTF16(s string) int {
+	if IsASCII(s) {
+		return len(s)
+	}
+	n := 0
+	for i := 0; i < len(s); n++ {
+		size := 1
+		switch b := s[i]; {
+		case b < 0xC0 || b >= 0xF8:
+		case b < 0xE0:
+			size = 2
+		case b < 0xF0:
+			size = 3
+		default:
+			size = 4
+		}
+		if i+size > len(s) {
+			size = 1
+		}
+		if size == 4 {
+			n++
+		}
+		i += size
+	}
+	return n
 }
 
 // UTF16CodeUnitAt returns the UTF-16 code unit at index idx and whether idx was

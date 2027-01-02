@@ -1391,16 +1391,16 @@ func (s *StringInitializer) InitRuntime(ctx *RuntimeContext) error {
 		if err != nil {
 			return vm.Undefined, err
 		}
-		result := thisStr
+		result := vm.NewString(thisStr)
 		for i := 0; i < len(args); i++ {
 			// Also convert arguments using ToPrimitive for proper object handling
 			argStr, argErr := getStringValueWithVM(vmInstance, args[i])
 			if argErr != nil {
 				return vm.Undefined, argErr
 			}
-			result += argStr
+			result = vmInstance.ConcatStrings(result.AsString(), argStr)
 		}
-		return vm.NewString(wtf8.JoinSurrogatePairs(result)), nil
+		return result, nil
 	}))
 
 	stringProto.SetOwnNonEnumerable("split", vm.NewNativeFunction(2, false, "split", func(args []vm.Value) (vm.Value, error) {
