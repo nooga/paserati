@@ -1370,17 +1370,7 @@ func (c *Compiler) compileArrayDestructuringAssignment(node *parser.ArrayDestruc
 			// Now collect values from iterator
 			// Pass doneReg so it gets updated if next() throws (for proper exception handling)
 			restArrayReg := c.regAlloc.Alloc()
-			err := c.compileIteratorToArrayWithDone(iteratorObjReg, restArrayReg, doneReg, line)
-			if err != nil {
-				c.regAlloc.Free(restArrayReg)
-				if baseReg != BadRegister {
-					c.regAlloc.Free(baseReg)
-				}
-				if propReg != BadRegister {
-					c.regAlloc.Free(propReg)
-				}
-				return BadRegister, err
-			}
+			c.compileIteratorToArray(iteratorObjReg, restArrayReg, doneReg, line)
 
 			// Now assign to the pre-evaluated target
 			if isSimpleTarget {
@@ -1983,6 +1973,8 @@ func (c *Compiler) compileArrayDestructuringWithValueReg(node *parser.ArrayDestr
 	defer c.regAlloc.Free(doneReg)
 	c.emitLoadFalse(doneReg, line)
 
+	cleanupStart := len(c.chunk.Code)
+
 	// 4. For each element, call iterator.next() and assign
 	for _, element := range node.Elements {
 		if element.Target == nil {
@@ -1994,11 +1986,7 @@ func (c *Compiler) compileArrayDestructuringWithValueReg(node *parser.ArrayDestr
 		if element.IsRest {
 			// Rest element: collect all remaining iterator values into an array
 			restArrayReg := c.regAlloc.Alloc()
-			err := c.compileIteratorToArray(iteratorObjReg, restArrayReg, line)
-			if err != nil {
-				c.regAlloc.Free(restArrayReg)
-				return err
-			}
+			c.compileIteratorToArray(iteratorObjReg, restArrayReg, doneReg, line)
 
 			// Assign rest array to target
 			var err2 errors.PaseratiError
@@ -2012,9 +2000,7 @@ func (c *Compiler) compileArrayDestructuringWithValueReg(node *parser.ArrayDestr
 				return err2
 			}
 
-			// Rest must be last, the iterator is exhausted
-			c.emitLoadTrue(doneReg, line)
-			break
+			break // Rest is last, and the iterator is exhausted
 		}
 
 		// Regular element: get next value from iterator
@@ -2041,6 +2027,7 @@ func (c *Compiler) compileArrayDestructuringWithValueReg(node *parser.ArrayDestr
 
 	// 5. Call IteratorClose (iterator.return if it exists AND iterator is not done)
 	c.emitIteratorCleanupWithDone(iteratorObjReg, doneReg, line)
+	c.endIteratorCleanupRegion(cleanupStart, iteratorObjReg, doneReg, line)
 
 	return nil
 }
@@ -2755,6 +2742,8 @@ func (c *Compiler) compileArrayDestructuringIteratorPath(node *parser.ArrayDestr
 	iteratorObjReg := st.iterObjReg
 	doneReg := st.doneReg
 
+	cleanupStart := len(c.chunk.Code)
+
 	// Track how many elements we've consumed (position in the pattern)
 	elementIndex := 0
 
@@ -2769,13 +2758,8 @@ func (c *Compiler) compileArrayDestructuringIteratorPath(node *parser.ArrayDestr
 
 		if element.IsRest {
 			// Rest element: collect all remaining iterator values into an array
-			// Rest elements exhaust the iterator, so we'll update done inside compileIteratorToArray
 			restArrayReg := c.regAlloc.Alloc()
-			err := c.compileIteratorToArray(iteratorObjReg, restArrayReg, line)
-			if err != nil {
-				c.regAlloc.Free(restArrayReg)
-				return err
-			}
+			c.compileIteratorToArray(iteratorObjReg, restArrayReg, doneReg, line)
 
 			// Bind rest array to target
 			if ident, ok := element.Target.(*parser.Identifier); ok {
@@ -2792,9 +2776,7 @@ func (c *Compiler) compileArrayDestructuringIteratorPath(node *parser.ArrayDestr
 					return err
 				}
 			}
-			// Rest must be last, so we're done - the iterator is exhausted, set done=true
-			c.emitLoadTrue(doneReg, line)
-			break
+			break // Rest is last, and the iterator is exhausted
 		}
 
 		// Regular element: get next value (fast index read or iterator.next())
@@ -2918,6 +2900,10 @@ func (c *Compiler) compileArrayDestructuringIteratorPath(node *parser.ArrayDestr
 
 	// Call IteratorClose (iterator.return if it exists AND iterator is not done)
 	c.emitIteratorCleanupWithDone(iteratorObjReg, doneReg, line)
+
+	// A default or a nested pattern that throws closes the iterator too, and so
+	// does a generator's return() while one of them yields.
+	c.endIteratorCleanupRegion(cleanupStart, iteratorObjReg, doneReg, line)
 
 	return nil
 }

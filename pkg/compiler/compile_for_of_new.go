@@ -614,12 +614,7 @@ func (c *Compiler) compileForOfArrayAssignmentWithIterator(arrayLit *parser.Arra
 			// IMPORTANT: Pass doneReg so it gets updated before each next() call.
 			// This ensures if next() throws during rest iteration, done=true and we don't call return().
 			restArrayReg := c.regAlloc.Alloc()
-			err = c.compileIteratorToArrayWithDone(iteratorObjReg, restArrayReg, doneReg, line)
-			if err != nil {
-				c.regAlloc.Free(restArrayReg)
-				c.freeDestructuringTargetRef(targetRef)
-				return err
-			}
+			c.compileIteratorToArray(iteratorObjReg, restArrayReg, doneReg, line)
 
 			// Assign to target using pre-evaluated reference
 			err = c.assignToDestructuringTargetRef(targetRef, restArrayReg, line)
@@ -739,11 +734,7 @@ func (c *Compiler) compileForOfArrayDestructuring(arrayDestr *parser.ArrayDestru
 			// IMPORTANT: Pass doneReg so it gets updated before each next() call.
 			// This ensures if next() throws during rest iteration, done=true and we don't call return().
 			restArrayReg := c.regAlloc.Alloc()
-			err := c.compileIteratorToArrayWithDone(iteratorObjReg, restArrayReg, doneReg, line)
-			if err != nil {
-				c.regAlloc.Free(restArrayReg)
-				return err
-			}
+			c.compileIteratorToArray(iteratorObjReg, restArrayReg, doneReg, line)
 
 			// Bind rest array to target
 			if ident, ok := element.Target.(*parser.Identifier); ok {
