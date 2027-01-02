@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 	"unsafe"
 	"weak"
 )
@@ -1652,60 +1653,77 @@ func (v Value) ToString() string {
 	return fmt.Sprintf("<unknown type %d>", v.typ)
 }
 
-// parseStringToNumber converts a string to a number following ECMAScript rules
-// Handles hex (0x), octal (0o), binary (0b), and decimal (including scientific notation)
+// whiteSpace has the characters of WhiteSpace and LineTerminator (ES 12.2,
+// 12.3). Unlike unicode.IsSpace it includes U+FEFF and not U+0085.
+const whiteSpace = "\t\n\v\f\r \u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF"
+
+// parseStringToNumber is StringToNumber (ES 7.1.4.1.1).
 func parseStringToNumber(s string) float64 {
-	str := strings.TrimSpace(s)
-	if str == "" {
+	if s == "" {
 		return 0
 	}
-
-	// Handle hex (0x or 0X)
-	if len(str) >= 2 && (strings.HasPrefix(str, "0x") || strings.HasPrefix(str, "0X")) {
-		if i, err := strconv.ParseInt(str[2:], 16, 64); err == nil {
-			return float64(i)
+	// Most strings are short integers without anything around them.
+	if len(s) <= 15 {
+		n := int64(0)
+		for i := 0; ; i++ {
+			if i == len(s) {
+				return float64(n)
+			}
+			d := s[i] - '0'
+			if d > 9 {
+				break
+			}
+			n = n*10 + int64(d)
 		}
-		return math.NaN()
 	}
-
-	// Handle binary (0b or 0B)
-	if len(str) >= 2 && (strings.HasPrefix(str, "0b") || strings.HasPrefix(str, "0B")) {
-		if i, err := strconv.ParseInt(str[2:], 2, 64); err == nil {
-			return float64(i)
-		}
-		return math.NaN()
+	if first, last := s[0], s[len(s)-1]; first <= ' ' || first >= utf8.RuneSelf || last <= ' ' || last >= utf8.RuneSelf {
+		s = strings.Trim(s, whiteSpace)
 	}
-
-	// Handle octal (0o or 0O)
-	if len(str) >= 2 && (strings.HasPrefix(str, "0o") || strings.HasPrefix(str, "0O")) {
-		if i, err := strconv.ParseInt(str[2:], 8, 64); err == nil {
-			return float64(i)
-		}
-		return math.NaN()
-	}
-
-	// Handle decimal (including scientific notation, Infinity, -Infinity)
-	// Per ECMAScript spec, "Infinity" is case-sensitive (unlike Go's ParseFloat)
-	if str == "Infinity" || str == "+Infinity" {
+	switch s {
+	case "":
+		return 0
+	case "Infinity", "+Infinity":
 		return math.Inf(1)
-	}
-	if str == "-Infinity" {
+	case "-Infinity":
 		return math.Inf(-1)
 	}
 
-	// Check for invalid case variations (e.g., "INFINITY", "infinity")
-	// Go's ParseFloat accepts these but ECMAScript does not
-	strLower := strings.ToLower(str)
-	if strLower == "infinity" || strLower == "+infinity" || strLower == "-infinity" {
+	if len(s) > 2 && s[0] == '0' {
+		base := 0
+		switch s[1] {
+		case 'x', 'X':
+			base = 16
+		case 'o', 'O':
+			base = 8
+		case 'b', 'B':
+			base = 2
+		}
+		if base != 0 {
+			digits := s[2:]
+			if i, err := strconv.ParseUint(digits, base, 64); err == nil {
+				return float64(i)
+			}
+			if i, ok := new(big.Int).SetString(digits, base); ok && digits[0] != '-' && digits[0] != '+' {
+				f, _ := new(big.Float).SetInt(i).Float64()
+				return f
+			}
+			return math.NaN()
+		}
+	}
+
+	// ParseFloat also takes names, separators and hexadecimal.
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case '0' <= c && c <= '9', c == '.', c == 'e', c == 'E', c == '+', c == '-':
+		default:
+			return math.NaN()
+		}
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil && !math.IsInf(f, 0) {
 		return math.NaN()
 	}
-
-	// Try parsing as float
-	if f, err := strconv.ParseFloat(str, 64); err == nil {
-		return f
-	}
-
-	return math.NaN()
+	return f // infinite if it is out of range
 }
 
 func (v Value) ToFloat() float64 {
@@ -1781,75 +1799,28 @@ func (v Value) ToPrimitive(hint string) Value {
 	return NewString(v.ToString())
 }
 
+// ToInteger is ToInt32 (ES 7.1.6) for the bitwise operators: the integer part
+// modulo 2**32.
 func (v Value) ToInteger() int32 {
-	// Fast path: already a number — the overwhelmingly common operand for ToInt32
-	// coercions (bitwise & | ^ << >> >>> ~, asm.js-style `x | 0`). A number is
-	// never an object, so this takes the identical path the switch below would;
-	// short-circuiting here skips the object/ToPrimitive guard entirely.
 	switch v.typ {
 	case TypeIntegerNumber:
 		return v.AsInteger()
 	case TypeFloatNumber:
-		f := v.AsFloat()
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return 0
-		}
+		return float64ToInt32(v.AsFloat())
+	}
+	return float64ToInt32(v.ToFloat())
+}
+
+func float64ToInt32(f float64) int32 {
+	if f > -1<<63 && f < 1<<63 {
 		return int32(uint32(int64(f)))
 	}
-
-	// First apply ToPrimitive if it's an object
-	if v.IsObject() || v.typ == TypeArray || v.typ == TypeArguments || v.typ == TypeRegExp || v.typ == TypeMap || v.typ == TypeSet || v.typ == TypeProxy {
-		v = v.ToPrimitive("number")
-	}
-
-	switch v.typ {
-	case TypeIntegerNumber:
-		return v.AsInteger()
-	case TypeFloatNumber:
-		f := v.AsFloat()
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return 0
-		}
-		// Proper 32-bit wrapping instead of clamping
-		// Convert to int64 first to avoid overflow, then wrap to 32-bit range
-		i64 := int64(f)
-		// Use bitwise AND to wrap to 32-bit range (equivalent to modulo 2^32 for unsigned)
-		// Then convert to signed int32
-		return int32(uint32(i64))
-	case TypeBigInt:
-		if v.AsBigInt().IsInt64() {
-			i64 := v.AsBigInt().Int64()
-			// Apply the same wrapping logic for BigInt
-			return int32(uint32(i64))
-		}
-		return 0
-	case TypeBoolean:
-		if v.AsBoolean() {
-			return 1
-		}
-		return 0
-	case TypeString:
-		str := strings.TrimSpace(v.AsString())
-		if str == "" {
-			return 0
-		}
-		i, err := strconv.ParseInt(str, 0, 32)
-		if err == nil {
-			return int32(i)
-		}
-		f, err := strconv.ParseFloat(str, 64)
-		if err == nil {
-			if math.IsNaN(f) || math.IsInf(f, 0) {
-				return 0
-			}
-			// Apply the same wrapping logic for string-parsed floats
-			i64 := int64(f)
-			return int32(uint32(i64))
-		}
-		return 0
-	default:
+	// Too big for int64, and what Go makes of it depends on the machine. Every
+	// number this big is an integer. Infinity and NaN give NaN here.
+	if f = math.Mod(f, 1<<32); f != f {
 		return 0
 	}
+	return int32(uint32(int64(f)))
 }
 
 // Inspect returns a developer-friendly representation of Value, similar to a REPL.

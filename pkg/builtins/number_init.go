@@ -617,54 +617,7 @@ func (n *NumberInitializer) InitRuntime(ctx *RuntimeContext) error {
 			case vm.TypeFloatNumber, vm.TypeIntegerNumber:
 				primitiveValue = arg.ToFloat()
 			case vm.TypeString:
-				str := arg.ToString()
-				// Trim whitespace (ECMAScript whitespace)
-				str = strings.TrimSpace(str)
-				str = strings.Trim(str, "\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF")
-
-				if str == "" {
-					primitiveValue = 0
-				} else if str == "Infinity" || str == "+Infinity" {
-					// ECMAScript only accepts exact case "Infinity"
-					primitiveValue = math.Inf(1)
-				} else if str == "-Infinity" {
-					primitiveValue = math.Inf(-1)
-				} else if strings.EqualFold(str, "infinity") || strings.EqualFold(str, "+infinity") || strings.EqualFold(str, "-infinity") ||
-					strings.EqualFold(str, "inf") || strings.EqualFold(str, "+inf") || strings.EqualFold(str, "-inf") {
-					// Reject case-insensitive infinity variants that aren't exactly "Infinity"/"+Infinity"/"-Infinity"
-					primitiveValue = math.NaN()
-				} else if len(str) > 2 && (str[0:2] == "0x" || str[0:2] == "0X") {
-					// Parse hex string (0x or 0X prefix)
-					if val, err := strconv.ParseInt(str[2:], 16, 64); err == nil {
-						primitiveValue = float64(val)
-					} else {
-						primitiveValue = math.NaN()
-					}
-				} else if len(str) > 2 && (str[0:2] == "0b" || str[0:2] == "0B") {
-					// Parse binary string (0b or 0B prefix)
-					if val, err := strconv.ParseInt(str[2:], 2, 64); err == nil {
-						primitiveValue = float64(val)
-					} else {
-						primitiveValue = math.NaN()
-					}
-				} else if len(str) > 2 && (str[0:2] == "0o" || str[0:2] == "0O") {
-					// Parse octal string (0o or 0O prefix)
-					if val, err := strconv.ParseInt(str[2:], 8, 64); err == nil {
-						primitiveValue = float64(val)
-					} else {
-						primitiveValue = math.NaN()
-					}
-				} else if strings.Contains(str, "_") {
-					// Numeric separators are not allowed in string parsing (only in literal syntax)
-					primitiveValue = math.NaN()
-				} else if val, err := strconv.ParseFloat(str, 64); err == nil {
-					primitiveValue = val
-				} else if math.IsInf(val, 0) {
-					// Overflow to infinity should be returned, not treated as error
-					primitiveValue = val
-				} else {
-					primitiveValue = math.NaN()
-				}
+				primitiveValue = arg.ToFloat()
 			case vm.TypeBoolean:
 				if arg.AsBoolean() {
 					primitiveValue = 1
