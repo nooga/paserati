@@ -508,7 +508,7 @@ func (vm *VM) agDelegateResult(g *GeneratorObject, r Value, isReturn bool) {
 		}
 		vm.agEndDelegate(g)
 		if isReturn {
-			vm.agAwaitThen(g, v, func(av Value) { vm.agRun(g, agReturn, av) }, func(e Value) { vm.agRun(g, agThrow, e) })
+			vm.agRun(g, agReturn, v)
 			return
 		}
 		vm.agRun(g, agNormal, v)
