@@ -2547,10 +2547,14 @@ func (c *Compiler) compileNode(node parser.Node, hint Register) (Register, error
 		return c.compileConstStatement(node, hint) // TODO: Fix this
 
 	case *parser.ArrayDestructuringDeclaration:
-		return c.compileArrayDestructuringDeclaration(node, hint)
+		reg, err := c.compileArrayDestructuringDeclaration(node, hint)
+		c.trackDestructuredLoopBodyLocals(node, node.Token)
+		return reg, err
 
 	case *parser.ObjectDestructuringDeclaration:
-		return c.compileObjectDestructuringDeclaration(node, hint)
+		reg, err := c.compileObjectDestructuringDeclaration(node, hint)
+		c.trackDestructuredLoopBodyLocals(node, node.Token)
+		return reg, err
 
 	case *parser.DeclarationGroup:
 		// A single let/const/var clause mixing plain bindings with destructuring
@@ -4383,6 +4387,17 @@ func (c *Compiler) trackIfLoopBodyLocal(name string) {
 		c.declareLoopBodyLocalSpill(sym.SpillIndex)
 	} else if sym.Register != nilRegister {
 		c.declareLoopBodyLocalRegister(sym.Register)
+	}
+}
+
+// trackDestructuredLoopBodyLocals is trackIfLoopBodyLocal for the names a
+// let or const pattern declares.
+func (c *Compiler) trackDestructuredLoopBodyLocals(decl parser.Statement, keyword *lexer.Token) {
+	if len(c.loopContextStack) == 0 || isVarDeclToken(keyword) {
+		return
+	}
+	for _, name := range parser.DeclaredNames(decl) {
+		c.trackIfLoopBodyLocal(name)
 	}
 }
 
