@@ -10689,11 +10689,9 @@ startExecution:
 			}
 
 			// If exception was caught within this frame (handleCatchBlock set frame.ip to handler PC),
-			// we need to jump to the handler. This happens when calling undefined as a method.
-			// After line 5906, frame.ip is either callerIP (no exception) or handler.HandlerPC (exception caught).
-			// We only check this for non-callable callees to avoid false positives from recursive calls
-			// that legitimately modify frame.ip.
-			if !wasUnwinding && !vm.unwinding && frame.ip != callerIP && !calleeVal.IsCallable() {
+			// we need to jump to the handler. This happens when the callee is not callable, and when
+			// a class, a generator's parameters or a Proxy's apply trap throw before there is a frame.
+			if !wasUnwinding && !shouldSwitch && !vm.unwinding && frame.ip != callerIP {
 				if debugExceptions {
 					fmt.Printf("[DEBUG vm.go] OpCallMethod: Exception caught in same frame, jumping to handler at frame.ip=%d\n", frame.ip)
 				}
@@ -13308,69 +13306,28 @@ startExecution:
 				return status, Undefined
 			}
 
+			// Whatever throws in the callee looks for a handler from here.
+			frame.ip = callerIP
+			wasUnwinding := vm.unwinding
 			shouldSwitch, err := vm.prepareCall(calleeVal, Undefined, spreadArgs, destReg, callerRegisters, callerIP)
-			if err != nil {
-				// A native callee (e.g. Function.prototype.call/apply invoked via
-				// spread) may recursively invoke a JS closure that throws; that
-				// throw comes back here as a Go error rather than being routed
-				// through vm.throwException by the nested call. Without this,
-				// the error escaped straight out of vm.run() past any enclosing
-				// try/catch (#384). Mirrors OpCallMethod's err handling below.
-				var excVal Value
-				if exceptionErr, ok := err.(ExceptionError); ok {
-					excVal = exceptionErr.GetExceptionValue()
-				} else {
-					if errCtor, ok := vm.GetGlobal("Error"); ok {
-						if res, callErr := vm.Call(errCtor, Undefined, []Value{NewString(err.Error())}); callErr == nil {
-							excVal = res
-						} else {
-							errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-							errObj.SetOwnNonEnumerable("name", NewString("Error"))
-							errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
-							excVal = NewValueFromPlainObject(errObj)
-						}
-					} else {
-						errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-						errObj.SetOwnNonEnumerable("name", NewString("Error"))
-						errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
-						excVal = NewValueFromPlainObject(errObj)
-					}
-				}
-				vm.throwException(excVal)
-				if vm.frameCount == 0 || vm.unwindingCrossedNative {
-					return InterpretRuntimeError, vm.currentException
-				}
-				frame = &vm.frames[vm.frameCount-1]
-				closure = frame.closure
-				function = closure.Fn
-				code = function.Chunk.Code
-				constants = function.Chunk.Constants
-				registers = frame.registers
-				ip = frame.ip
-				continue
+			if !vm.endSpreadCall(err, wasUnwinding) {
+				return InterpretRuntimeError, vm.currentException
 			}
 
 			if shouldSwitch {
 				// Initialize remaining registers to Undefined
-				frame = &vm.frames[vm.frameCount-1]
-				calleeFunc := frame.closure.Fn
+				calleeFrame := &vm.frames[vm.frameCount-1]
+				calleeFunc := calleeFrame.closure.Fn
 				argCount := len(spreadArgs)
-				for i := argCount; i < len(frame.registers); i++ {
-					frame.registers[i] = Undefined
+				for i := argCount; i < len(calleeFrame.registers); i++ {
+					calleeFrame.registers[i] = Undefined
 				}
-				if calleeFunc.Variadic && calleeFunc.Arity < len(frame.registers) && argCount <= calleeFunc.Arity {
-					frame.registers[calleeFunc.Arity] = NewArray()
+				if calleeFunc.Variadic && calleeFunc.Arity < len(calleeFrame.registers) && argCount <= calleeFunc.Arity {
+					calleeFrame.registers[calleeFunc.Arity] = NewArray()
 				}
-
-				// Switch to new frame
-				closure = frame.closure
-				function = closure.Fn
-				code = function.Chunk.Code
-				constants = function.Chunk.Constants
-				registers = frame.registers
-				ip = frame.ip
 			}
-			continue
+			// The callee's first instruction, the next one here, or a handler.
+			goto reloadFrame
 
 		case OpSpreadCallMethod:
 			// Refactored to use centralized prepareCall
@@ -13411,68 +13368,28 @@ startExecution:
 				return status, Undefined
 			}
 
+			// Whatever throws in the callee looks for a handler from here.
+			frame.ip = callerIP
+			wasUnwinding := vm.unwinding
 			shouldSwitch, err := vm.prepareMethodCall(calleeVal, thisVal, spreadArgs, destReg, callerRegisters, callerIP)
-			if err != nil {
-				// See the matching comment in OpSpreadCall above (#384): a native
-				// callee reached via spread (e.g. fn.call(recv, ...args)) may
-				// recursively throw from JS; route that through the exception
-				// table the same way OpCallMethod does instead of escaping past
-				// every enclosing try/catch.
-				var excVal Value
-				if exceptionErr, ok := err.(ExceptionError); ok {
-					excVal = exceptionErr.GetExceptionValue()
-				} else {
-					if errCtor, ok := vm.GetGlobal("Error"); ok {
-						if res, callErr := vm.Call(errCtor, Undefined, []Value{NewString(err.Error())}); callErr == nil {
-							excVal = res
-						} else {
-							errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-							errObj.SetOwnNonEnumerable("name", NewString("Error"))
-							errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
-							excVal = NewValueFromPlainObject(errObj)
-						}
-					} else {
-						errObj := NewObject(vm.ErrorPrototype).AsPlainObject()
-						errObj.SetOwnNonEnumerable("name", NewString("Error"))
-						errObj.SetOwnNonEnumerable("message", NewString(err.Error()))
-						excVal = NewValueFromPlainObject(errObj)
-					}
-				}
-				vm.throwException(excVal)
-				if vm.frameCount == 0 || vm.unwindingCrossedNative {
-					return InterpretRuntimeError, vm.currentException
-				}
-				frame = &vm.frames[vm.frameCount-1]
-				closure = frame.closure
-				function = closure.Fn
-				code = function.Chunk.Code
-				constants = function.Chunk.Constants
-				registers = frame.registers
-				ip = frame.ip
-				continue
+			if !vm.endSpreadCall(err, wasUnwinding) {
+				return InterpretRuntimeError, vm.currentException
 			}
 
 			if shouldSwitch {
 				// Initialize remaining registers to Undefined
-				frame = &vm.frames[vm.frameCount-1]
-				calleeFunc := frame.closure.Fn
+				calleeFrame := &vm.frames[vm.frameCount-1]
+				calleeFunc := calleeFrame.closure.Fn
 				argCount := len(spreadArgs)
-				for i := argCount; i < len(frame.registers); i++ {
-					frame.registers[i] = Undefined
+				for i := argCount; i < len(calleeFrame.registers); i++ {
+					calleeFrame.registers[i] = Undefined
 				}
-				if calleeFunc.Variadic && calleeFunc.Arity < len(frame.registers) && argCount <= calleeFunc.Arity {
-					frame.registers[calleeFunc.Arity] = NewArray()
+				if calleeFunc.Variadic && calleeFunc.Arity < len(calleeFrame.registers) && argCount <= calleeFunc.Arity {
+					calleeFrame.registers[calleeFunc.Arity] = NewArray()
 				}
-
-				// Switch to new frame
-				closure = frame.closure
-				function = closure.Fn
-				code = function.Chunk.Code
-				constants = function.Chunk.Constants
-				registers = frame.registers
-				ip = frame.ip
 			}
-			continue
+			// The callee's first instruction, the next one here, or a handler.
+			goto reloadFrame
 
 		case OpGetOwnKeys:
 			destReg := code[ip]

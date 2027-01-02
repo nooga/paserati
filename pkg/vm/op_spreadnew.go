@@ -417,15 +417,11 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 		frame.ip = callerIP
 		result, nativeErr := vm.constructNative(fn, spreadArgs, newTargetForNative)
 		if nativeErr != nil {
-			if ee, ok := nativeErr.(ExceptionError); ok {
-				vm.throwException(ee.GetExceptionValue())
-				if !vm.unwinding {
-					return InterpretOK, Undefined
-				}
-				return InterpretRuntimeError, Undefined
+			vm.throwException(vm.errorValue(nativeErr))
+			if !vm.unwinding {
+				return InterpretOK, Undefined
 			}
-			status := vm.runtimeError("Native constructor error: %s", nativeErr.Error())
-			return status, Undefined
+			return InterpretRuntimeError, Undefined
 		}
 
 		// An exception the native saw thrown, and left to us.
@@ -448,8 +444,9 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 		callerRegisters[destReg] = result
 		return InterpretOK, Undefined
 
-	case TypeProxy:
-		// [[Construct]] of a Proxy: the construct trap, or the target's
+	case TypeProxy, TypeBoundFunction:
+		// [[Construct]] of a bound function is that of its target. That of a
+		// Proxy is the construct trap, or the target's
 		// [[Construct]] with newTarget forwarded (the Proxy itself for a
 		// direct `new P(...x)`, the caller's new.target for super(...x)).
 		newTarget := constructorVal
@@ -459,15 +456,18 @@ func (vm *VM) handleOpSpreadNew(code []byte, ip *int, frame *CallFrame, register
 		frame.ip = callerIP
 		result, cerr := vm.ConstructWithNewTarget(constructorVal, spreadArgs, newTarget)
 		if cerr != nil {
-			if ee, ok := cerr.(ExceptionError); ok {
-				vm.throwException(ee.GetExceptionValue())
-				if !vm.unwinding {
-					return InterpretOK, Undefined
-				}
-				return InterpretRuntimeError, Undefined
+			vm.throwConstructError(cerr)
+			if !vm.unwinding {
+				return InterpretOK, Undefined
 			}
-			status := vm.runtimeError("%s", cerr.Error())
-			return status, Undefined
+			return InterpretRuntimeError, Undefined
+		}
+		if vm.handlerFound {
+			vm.handlerFound = false
+			return InterpretOK, Undefined
+		}
+		if vm.unwinding {
+			return InterpretRuntimeError, Undefined
 		}
 		callerRegisters[destReg] = result
 		return InterpretOK, Undefined
