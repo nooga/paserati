@@ -7,6 +7,13 @@ import (
 
 type GeneratorInitializer struct{}
 
+// delegating reports whether g is suspended in a yield*. A generator that ended
+// after one still has its iterator.
+func delegating(g *vm.GeneratorObject) bool {
+	t := g.DelegatedIterator.Type()
+	return t != vm.TypeUndefined && t != vm.TypeNull && g.State == vm.GeneratorSuspendedYield
+}
+
 func (g *GeneratorInitializer) Name() string {
 	return "Generator"
 }
@@ -149,7 +156,7 @@ func (g *GeneratorInitializer) InitRuntime(ctx *RuntimeContext) error {
 		}
 
 		// If generator is currently delegating (yield*), forward .return() to delegated iterator
-		if !thisGen.DelegatedIterator.IsUndefined() && thisGen.DelegatedIterator.Type() != vm.TypeNull {
+		if delegating(thisGen) {
 			delegatedIter := thisGen.DelegatedIterator
 
 			// Try to get the .return() method from the delegated iterator
@@ -269,7 +276,7 @@ func (g *GeneratorInitializer) InitRuntime(ctx *RuntimeContext) error {
 		}
 
 		// If generator is currently delegating (yield*), forward .throw() to delegated iterator
-		if !thisGen.DelegatedIterator.IsUndefined() && thisGen.DelegatedIterator.Type() != vm.TypeNull {
+		if delegating(thisGen) {
 			delegatedIter := thisGen.DelegatedIterator
 
 			// Try to get the .throw() method from the delegated iterator

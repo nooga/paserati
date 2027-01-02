@@ -14385,6 +14385,10 @@ startExecution:
 			// Suspend the generator and save its state
 			genObj.State = GeneratorSuspendedYield
 			genObj.YieldedValue = yieldedValue
+			// An earlier yield* is over, throw() and return() are for the body.
+			if !genObj.DelegatedIterator.IsUndefined() {
+				genObj.DelegatedIterator = Undefined
+			}
 
 			// Save the execution frame state
 			if genObj.Frame == nil {
