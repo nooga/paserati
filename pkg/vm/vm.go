@@ -3,7 +3,6 @@ package vm
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/nooga/paserati/pkg/wtf8"
 	"math"
 	"math/big"
 	"os"
@@ -252,6 +251,10 @@ type BytecodeCall struct {
 
 // VM represents the virtual machine state.
 type VM struct {
+	// Strings with room to grow, see ConcatStrings.
+	appendBuffers    [appendBuffers]appendBuffer
+	nextAppendBuffer int
+
 	// The call stack. Allocated once in NewVM (len == MaxFrames) and never
 	// reallocated, so &frames[i] stays stable for the VM's lifetime.
 	frames     []CallFrame
@@ -2873,7 +2876,7 @@ startExecution:
 			// Now convert primitives to strings
 			leftStr := leftVal.ToString()
 			rightStr := rightVal.ToString()
-			registers[destReg] = String(wtf8.Concat(leftStr, rightStr))
+			registers[destReg] = vm.ConcatStrings(leftStr, rightStr)
 
 		case OpAdd, OpSubtract, OpMultiply, OpDivide,
 			OpEqual, OpNotEqual, OpStrictEqual, OpStrictNotEqual,
@@ -2982,6 +2985,10 @@ startExecution:
 			// Type checking specific to operation groups
 			switch opcode {
 			case OpAdd:
+				if leftVal.typ == TypeString && rightVal.typ == TypeString {
+					registers[destReg] = vm.ConcatStrings(leftVal.AsString(), rightVal.AsString())
+					continue
+				}
 				// JS semantics: ToPrimitive on both first (for string check),
 				// then if either is String → concatenate ToString(lhs)+ToString(rhs);
 				// else ToNumeric on both; if both BigInt → BigInt add; else Number add.
@@ -3043,7 +3050,7 @@ startExecution:
 						ip = frame.ip
 						continue
 					}
-					registers[destReg] = String(wtf8.Concat(leftPrim.ToString(), rightPrim.ToString()))
+					registers[destReg] = vm.ConcatStrings(leftPrim.ToString(), rightPrim.ToString())
 				} else if leftPrim.IsBigInt() && rightPrim.IsBigInt() {
 					// Both are BigInt: do BigInt addition
 					result := new(big.Int).Add(leftPrim.AsBigInt(), rightPrim.AsBigInt())

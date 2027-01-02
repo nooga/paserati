@@ -88,12 +88,18 @@ func JoinSurrogatePairs(s string) string {
 // every VM string is), so only the seam needs checking - this is the
 // constant-time helper for the hot concatenation paths.
 func Concat(a, b string) string {
-	if len(a) >= 3 && len(b) >= 3 && isLead(a, len(a)-3) && isTrail(b, 0) {
+	if JoinsAtSeam(a, b) {
 		var buf [4]byte
 		n := utf8.EncodeRune(buf[:], pairToRune(codeUnit(a, len(a)-3), codeUnit(b, 0)))
 		return a[:len(a)-3] + string(buf[:n]) + b[3:]
 	}
 	return a + b
+}
+
+// JoinsAtSeam reports whether a ends with a lead surrogate and b starts with a
+// trail surrogate, which a+b has as one character.
+func JoinsAtSeam(a, b string) bool {
+	return len(a) >= 3 && len(b) >= 3 && isLead(a, len(a)-3) && isTrail(b, 0)
 }
 
 // AppendCodeUnit appends one UTF-16 code unit to buf: BMP characters as
